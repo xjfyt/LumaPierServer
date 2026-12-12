@@ -25,6 +25,7 @@ on:
       - docs/05-maintenance/01-recovery.md
       - docs/05-maintenance/02-operations.md
       - docs/assets/backup.png
+      - docs/assets/backup-failure.png
       - docs/self-signed-client.*.md
   workflow_dispatch:
 

@@ -32,11 +32,11 @@ bundle="$stage/$name"
 mkdir "$bundle"
 git archive "$revision" -- LICENSE deploy/{.gitattributes,.gitignore,prepare.sh,compose.yaml,init-db.sql,backup.sh,restore.py,install-client.sh} \
     deploy/nginx.conf.example docs/{02-getting-started/02-offline,03-config/01-network,03-config/02-proxy,05-maintenance/01-recovery,05-maintenance/02-operations}.md \
-    docs/assets/backup.png | tar -x -C "$bundle"
+    docs/assets/{backup,backup-failure}.png | tar -x -C "$bundle"
 printf '%s\n' "$tag" >"$bundle/deploy/image.txt"
 printf '%s\n' "$revision" >"$bundle/REVISION"
-printf '# 光渡 LumaPier · Linux %s\n\n[离线部署、验收和升级](docs/02-getting-started/02-offline.md) · [源码](https://github.com/xjfyt/lumapier-server/tree/%s)\n' "$arch" "$revision" >"$bundle/README.md"
-printf '# 光渡离线手册\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [HTTPS 和 WSS](03-config/02-proxy.md) · [巡检与容量](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
+printf '# 光渡 LumaPier 服务端 · Linux %s\n\n## 一、安装\n\n[离线部署与校验](docs/02-getting-started/02-offline.md) · [对应源码](https://github.com/xjfyt/lumapier-server/tree/%s)\n\n## 二、维护\n\n[配置与巡检](docs/README.md) · [备份、升级和恢复](docs/05-maintenance/01-recovery.md)\n' "$arch" "$revision" >"$bundle/README.md"
+printf '# 光渡离线手册\n\n## 一、首次部署\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [HTTPS 和 WSS](03-config/02-proxy.md)\n\n## 二、日常维护\n\n[巡检与容量](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
 docker image save "$tag" "$postgres" | gzip -1 >"$bundle/images.tar.gz"
 (cd "$bundle" && sha256sum images.tar.gz > images.tar.gz.sha256)
 tar -C "$stage" -cf - "$name" | gzip -1 >"$stage/$name.tar.gz"

@@ -24,7 +24,10 @@ from urllib.parse import unquote, urlsplit
 
 root = Path.cwd().resolve()
 for page in [root / 'README.md', *root.glob('docs/**/*.md')]:
-    for link in re.findall(r'\]\(([^)\s]+)\)', page.read_text(encoding='utf-8')):
+    text = page.read_text(encoding='utf-8')
+    if page.name == 'README.md':
+        assert re.findall(r'^## ([^、\n]+)、', text, re.M) == ['一', '二']
+    for link in re.findall(r'\]\(([^)\s]+)\)', text):
         url = urlsplit(link)
         if not url.scheme and url.path:
             target = (page.parent / unquote(url.path)).resolve()
