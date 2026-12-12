@@ -1,0 +1,331 @@
+"""Run trusted, local RustDesk res/ entrypoints against a fresh loopback QA instance."""
+
+import contextlib
+import io
+import json
+import re
+import runpy
+import secrets
+import sys
+from unittest.mock import patch
+from urllib.parse import urlsplit
+import uuid
+
+import requests
+
+
+# Numbering follows the M01–M65 RustDesk script compatibility matrix.
+OPERATIONS = {
+    1: "GET /api/users",
+    2: "POST /api/users/{guid}/disable",
+    3: "POST /api/users/{guid}/enable",
+    4: "DELETE /api/users/{guid}",
+    5: "POST /api/users",
+    6: "POST /api/users/invite",
+    7: "PUT /api/users/tfa/totp/enforce",
+    8: "PUT /api/users/disable_login_verification",
+    9: "POST /api/users/force-logout",
+    10: "GET /api/user-groups",
+    11: "POST /api/user-groups",
+    12: "PATCH /api/user-groups/{guid}",
+    13: "DELETE /api/user-groups/{guid}",
+    14: "POST /api/user-groups/{guid}",
+    15: "GET /api/device-groups",
+    16: "POST /api/device-groups",
+    17: "PATCH /api/device-groups/{guid}",
+    18: "DELETE /api/device-groups/{guid}",
+    19: "POST /api/device-groups/{guid}",
+    20: "DELETE /api/device-groups/{guid}/devices",
+    21: "GET /api/devices",
+    22: "POST /api/devices/{guid}/disable",
+    23: "POST /api/devices/{guid}/enable",
+    24: "DELETE /api/devices/{guid}",
+    25: "POST /api/devices/{guid}/assign",
+    26: "GET /api/ab/personal",
+    27: "GET /api/ab/shared/profiles",
+    28: "GET /api/ab/peers",
+    29: "GET /api/ab/tags/{guid}",
+    30: "POST /api/ab/peer/add/{guid}",
+    31: "DELETE /api/ab/peer/{guid}",
+    32: "PUT /api/ab/peer/update/{guid}",
+    33: "POST /api/ab/tag/add/{guid}",
+    34: "PUT /api/ab/tag/update/{guid}",
+    35: "DELETE /api/ab/tag/{guid}",
+    36: "POST /api/ab/shared/add",
+    37: "PUT /api/ab/shared/update/profile",
+    38: "DELETE /api/ab/shared",
+    39: "GET /api/ab/rules",
+    40: "POST /api/ab/rule",
+    41: "PATCH /api/ab/rule",
+    42: "DELETE /api/ab/rules",
+    43: "GET /api/strategies",
+    44: "GET /api/strategies/{guid}",
+    45: "PUT /api/strategies/{guid}/status",
+    46: "POST /api/strategies/assign",
+    47: "GET /api/audits/conn",
+    48: "GET /api/audits/file",
+    49: "GET /api/audits/console",
+    50: "GET /api/audits/alarm",
+    51: "GET /api/admin-roles",
+    52: "GET /api/admin-roles/{guid}",
+    53: "POST /api/admin-roles",
+    54: "PUT /api/admin-roles/{guid}",
+    55: "DELETE /api/admin-roles",
+    56: "POST /api/admin-roles/{guid}/users",
+    57: "DELETE /api/admin-roles/{guid}/users",
+    58: "GET /api/control-roles",
+    59: "GET /api/control-roles/{guid}",
+    60: "POST /api/control-roles",
+    61: "PUT /api/control-roles/{guid}",
+    62: "DELETE /api/control-roles",
+    63: "PUT /api/control-roles/enable",
+    64: "DELETE /api/control-roles/users",
+    65: "POST /api/control-roles/{guid}/users",
+}
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+class OfficialScripts:
+    def __init__(self, qa, scripts):
+        self.qa = qa
+        self.scripts = scripts
+        self.passed = set()
+
+    def __call__(self, number, name, command, *args):
+        """Observe successful HTTP requests, not just the scripts' exit codes."""
+        label = f"M{number:02} {name}.py {command}"
+        expected = OPERATIONS[number].replace("{guid}", "[^/?]+")
+        responses = []
+        original = requests.Session.request
+        last_status = None
+
+        def send(session, method, url, **kwargs):
+            nonlocal last_status
+            check(url.startswith(self.qa.url + "/api/"), "Only the local QA API is allowed")
+            match = re.fullmatch(expected, f"{method.upper()} {urlsplit(url).path}")
+            check(method.upper() == "GET" or (match and not responses), "Unexpected write")
+            session.trust_env = False
+            kwargs.update(timeout=20, allow_redirects=False)
+            response = original(session, method, url, **kwargs)
+            last_status = response.status_code
+            check(last_status == 200, "Unsuccessful API request")
+            if match:
+                payload = response.json() if response.content and "json" in response.headers.get("content-type", "") else None
+                if isinstance(payload, dict):
+                    check("error" not in payload and payload.get("code", 0) == 0, "Business error")
+                responses.append(payload)
+            return response
+
+        script = self.scripts / (name + ".py")
+        # Keep arguments and script output in-process. Never print exception text, URLs or payloads.
+        argv = [str(script), command, *args, "--url", self.qa.url, "--token=" + self.qa.token]
+        log = io.StringIO()
+        try:
+            with (patch.object(sys, "argv", argv),
+                  patch.object(requests.Session, "request", send),
+                  patch("builtins.input", side_effect=RuntimeError("Unexpected batch operation")),
+                  contextlib.redirect_stdout(log), contextlib.redirect_stderr(log)):
+                try:
+                    runpy.run_path(str(script), run_name="__main__")
+                except SystemExit as exc:
+                    check(exc.code in (0, None), "Script exited unsuccessfully")
+            check(responses and "Error:" not in log.getvalue(), "Expected operation was not successful")
+        except Exception as exc:
+            status = f"HTTP {last_status}" if last_status else "no HTTP response"
+            raise RuntimeError(f"{label} failed ({status}, {type(exc).__name__})") from None
+        self.passed.add(number)
+        print("PASS ", label, flush=True)
+        return responses[-1]
+
+
+def check_book(call, stamp, username, device):
+    initial, book = "dispatch-" + stamp, "revised-" + stamp
+    call(26, "ab", "get-personal-ab")
+    call(36, "ab", "add-ab", "--ab-name", initial)
+    call(37, "ab", "update-ab", "--ab-name", initial, "--ab-update-name", book, "--note", "QA")
+    target = ("--ab-name", book)
+    books = call(27, "ab", "view-ab", *target)
+    check(books["total"] == 1 and books["data"][0]["name"] == book, "Book rename not persisted")
+
+    call(33, "ab", "add-tag", *target, "--tag-name", "priority")
+    call(34, "ab", "update-tag", *target, "--tag-name", "priority", "--tag-color", "0xFF00FF00")
+    tags = call(29, "ab", "view-tag", *target)
+    check(len(tags) == 1 and tags[0]["color"] == 0xFF00FF00, "Tag color mismatch")
+    call(30, "ab", "add-peer", *target, "--peer-id", device, "--alias", "Desk", "--tags", "priority")
+    call(32, "ab", "update-peer", *target, "--peer-id", device, "--alias", "Station", "--note", "QA")
+    peers = call(28, "ab", "view-peer", *target, "--peer-id", device)
+    check(peers["total"] == 1 and peers["data"][0]["alias"] == "Station", "Peer update not persisted")
+
+    call(40, "ab", "add-rule", *target, "--rule-user", username, "--rule-permission", "ro")
+    rules = call(39, "ab", "view-rule", *target)
+    check(rules["total"] == 1 and rules["data"][0]["user"] == username, "Wrong rule recipient")
+    rule = ("--rule-guid", rules["data"][0]["guid"])
+    call(41, "ab", "update-rule", *target, *rule, "--rule-permission", "rw")
+    check(call(39, "ab", "view-rule", *target)["data"][0]["rule"] == 2, "Rule did not change")
+    call(42, "ab", "delete-rule", *target, *rule)
+    check(call(39, "ab", "view-rule", *target)["total"] == 0, "Rule still visible")
+
+    call(31, "ab", "delete-peer", *target, "--peer-id", device)
+    check(call(28, "ab", "view-peer", *target)["total"] == 0, "Deleted book entry still visible")
+    call(35, "ab", "delete-tag", *target, "--tag-name", "priority")
+    check(call(29, "ab", "view-tag", *target) == [], "Deleted tag still visible")
+    call(38, "ab", "delete-ab", *target)
+    check(call(27, "ab", "view-ab", *target)["total"] == 0, "Deleted book still visible")
+
+
+def check_roles(call, stamp, username):
+    for script, base, role in [("admin-roles", 51, "qa-audit-"), ("control-roles", 58, "qa-control-")]:
+        admin = script == "admin-roles"
+        target = ("--name", role + stamp)
+        extra = ("--type", "global", "--permissions", "audits.view") if admin else ()
+        call(base + 2, script, "add", *target, *extra)
+        rows = call(base, script, "view", *target)
+        check(rows["total"] == 1 and rows["data"][0]["name"] == target[1], "Missing role")
+        guid = ("--guid", rows["data"][0]["guid"])
+        call(base + 3, script, "update", *guid, "--note", "QA")
+        detail = call(base + 1, script, "view", *guid)
+        check(detail["note"] == "QA", "Role update not persisted")
+        if admin:
+            call(56, script, "add-users", *target, "--users", username)
+        else:
+            call(65, script, "assign-users", *target, "--users", username)
+        members = call(1, script, "view-users", *target)
+        check(members["total"] == 1 and members["data"][0]["name"] == username, "Wrong role membership")
+        if admin:
+            call(57, script, "remove-users", *target, "--users", username)
+        else:
+            call(64, script, "remove-users", "--users", username)
+            for command, status in [("disable", 0), ("enable", 1)]:
+                call(63, script, command, *target)
+                check(call(59, script, "view", *guid)["status"] == status, "Control role status mismatch")
+        check(call(1, script, "view-users", *target)["total"] == 0, "Role removal did not persist")
+        call(base + 4, script, "delete", *target)
+        check(call(base, script, "view", *target)["total"] == 0, "Deleted role still visible")
+
+
+def check_account(qa, call, username, team, other_team):
+    name = ("--name", username)
+    password = secrets.token_urlsafe(20)
+    call(5, "users", "new", *name, "--group_name", team, "--password=" + password)
+    row = qa.find("user", "username", username)
+    check(row["group_id"] == qa.find("group", "name", team)["id"], "Account has wrong group")
+    for action, number, status in [("disable", 2, 2), ("enable", 3, 1)]:
+        call(number, "users", action, *name)
+        check(qa.find("user", "username", username)["status"] == status, "Account status not persisted")
+    for dest in [other_team, team]:
+        call(14, "user-groups", "add-users", "--name", dest, "--users", username)
+        members = call(1, "user-groups", "view-users", "--name", dest)
+        check(any(u["name"] == username for u in members["data"]), "Group assignment not persisted")
+    qa.signin({"username": username, "password": password})
+    sessions = f"user_token/list?user_id={row['id']}&page=1&page_size=1"
+    check(qa.admin(sessions)["total"] == 1, "Expected one synthetic login")
+    call(9, "users", "force-logout", *name)
+    check(qa.admin(sessions)["total"] == 0, "Synthetic login was not revoked")
+    qa.admin("user/security", {"id": row["id"], "email_verification_enabled": True,
+                               "login_device_verification_enabled": True})
+    call(7, "users", "enable-2fa-enforce", *name, "--web-console-url", qa.url)
+    call(8, "users", "disable-email-verification", *name)
+    for reset in [False, True]:
+        if reset:
+            call(8, "users", "reset-2fa", *name)
+        security = qa.find("user", "username", username)
+        check(not security["email_verification_enabled"] and security["tfa_enforced"]
+              and security["login_device_verification_enabled"], "Account policies changed unexpectedly")
+    call(7, "users", "disable-2fa-enforce", *name)
+    check(not qa.find("user", "username", username)["tfa_enforced"], "TOTP policy not removed")
+
+
+def check_device(qa, call, stamp, username, stations, policy):
+    # Never delete the first QA device. It owns previous audit and personal address book fixtures.
+    device = str(100000000 + secrets.randbelow(800000000))
+    target = ("--id", device)
+    check(call(21, "devices", "view", *target)["total"] == 0, "Device ID already exists")
+    result = qa.request("/api/sysinfo", {"id": device, "uuid": str(uuid.uuid4()), "hostname": "qa",
+                        "os": "Windows", "username": "qa", "version": "1.5.5"})
+    check(result == "SYSINFO_UPDATED", "Synthetic device unavailable")
+    call(19, "device-groups", "add-devices", "--name", stations, "--ids", device)
+    row = qa.find("peer", "id", device)
+    check(row["group_id"] == qa.find("device_group", "name", stations)["id"], "Wrong device group")
+    for field, value in [("device_name", "station-" + stamp), ("user_name", username)]:
+        call(25, "devices", "assign", *target, "--assign_to", field + "=" + value)
+        rows = call(21, "devices", "view", *target)
+        check(rows["total"] == 1 and rows["data"][0][field] == value, "Assignment did not persist")
+
+    call(43, "strategies", "list")
+    check(call(44, "strategies", "view", "--name", policy)["name"] == policy, "Missing policy detail")
+    for command, status in [("disable", 2), ("enable", 1)]:
+        call(22 if command == "disable" else 23, "devices", command, *target)
+        check(qa.find("peer", "id", device)["status"] == status, "Device status not persisted")
+        call(45, "strategies", command, "--name", policy)
+        check(qa.find("strategy", "name", policy)["status"] == status, "Policy status not persisted")
+    assignments = ("--peers", device, "--users", username, "--device-groups", stations)
+    call(46, "strategies", "assign", "--name", policy, *assignments)
+    effective = f"peer/effective-strategy/{row['row_id']}"
+    for source, option, value in [
+        ("peer", "--peers", device),
+        ("user", "--users", username),
+        ("device_group", "--device-groups", stations),
+    ]:
+        check(qa.admin(effective)["source"] == source, f"Missing {source} policy assignment")
+        call(46, "strategies", "unassign", option, value)
+    check(qa.admin(effective) is None, "Policy still assigned")
+
+    check_book(call, stamp, username, device)
+    call(20, "device-groups", "remove-devices", "--name", stations, "--ids", device)
+    check(qa.find("peer", "id", device)["group_id"] == 0, "Device still assigned")
+    call(24, "devices", "delete", *target)
+    check(call(21, "devices", "view", *target)["total"] == 0, "Deleted device still visible")
+
+
+def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
+    url = urlsplit(qa.url)
+    check(qa.initialized_here and url.hostname == "127.0.0.1" and url.port and qa.token,
+          "Official scripts require a freshly initialized loopback QA instance")
+    call = OfficialScripts(qa, scripts)
+    team, other, stations = "ops-" + stamp, "desk-" + stamp, "fleet-" + stamp
+    username = "tech-" + stamp
+    for number, kind in [(47, "conn"), (48, "file"), (49, "console"), (50, "alarm")]:
+        call(number, "audits", "view-" + kind)
+    for group in [team, other]:
+        call(11, "user-groups", "add", "--name", group)
+    call(16, "device-groups", "add", "--name", stations)
+    call(12, "user-groups", "update", "--name", team, "--access-to", json.dumps([{"type": 1, "name": stations}]))
+    call(17, "device-groups", "update", "--name", stations, "--note", "QA")
+    fleet = call(15, "device-groups", "view", "--name", stations)["data"][0]
+    check(fleet["note"] == "QA" and {"type": 0, "name": team} in fleet["allowed_incomings"],
+          "Device group note or incoming grant did not persist")
+    check_account(qa, call, username, team, other)
+    check_roles(call, stamp, username)
+    check_device(qa, call, stamp, username, stations, policy)
+
+    accounts = [username]
+    if qa_mail_sink:
+        smtp = qa.admin("config/smtp", {"name": "Isolated QA inbox", "host": "lumapier-qa-mail",
+                                       "port": 1025, "from": "admin@example.test", "tls": "none"})
+        qa.admin("config/smtp/enable", {"id": smtp["id"]})
+        invitee = "invite-" + stamp
+        result = call(6, "users", "invite", "--email", invitee + "@example.test", "--name", invitee,
+                      "--group_name", team)
+        check(result["delivered"] and qa.find("user", "username", invitee)["must_change_password"],
+              "Invitation was not delivered to the isolated inbox")
+        accounts.append(invitee)
+    else:
+        print("SKIP  M06 users.py invite requires --qa-mail-sink and the isolated SMTP capture service", flush=True)
+
+    # Remove grants and members before their groups. Only delete these freshly created records.
+    call(12, "user-groups", "update", "--name", team, "--access-to", "[]")
+    for account in accounts:
+        call(4, "users", "delete", "--name", account)
+        check(call(1, "users", "view", "--name", account)["total"] == 0, "Deleted account still visible")
+    call(18, "device-groups", "delete", "--name", stations)
+    check(call(15, "device-groups", "view", "--name", stations)["total"] == 0, "Deleted device group still visible")
+    for group in [other, team]:
+        call(13, "user-groups", "delete", "--name", group)
+        check(call(10, "user-groups", "view", "--name", group)["total"] == 0, "Deleted group still visible")
+    missing = set(OPERATIONS) - call.passed
+    check(missing == (set() if qa_mail_sink else {6}), f"Missing official operations: {sorted(missing)}")
+    print(f"PASS  {len(call.passed)}/65 distinct operations via 9 original RustDesk scripts", flush=True)

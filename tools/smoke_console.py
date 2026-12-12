@@ -1,0 +1,224 @@
+"""Exercise an empty, disposable LumaPier on a forwarded loopback QA port."""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import secrets
+import struct
+import time
+import uuid
+
+import requests
+
+if __package__:
+    from .smoke_operations import verify_operations
+    from .smoke_roles import verify_roles
+else:
+    from smoke_operations import verify_operations
+    from smoke_roles import verify_roles
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def code_for_test_account(secret):
+    # The disposable test account enrolls through the same flow as the console.
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+    index = digest[-1] & 15
+    value = int.from_bytes(digest[index:index + 4], "big") & 0x7fffffff
+    return f"{value % 1_000_000:06d}"
+
+
+class Console:
+    def __init__(self, port):
+        check(22000 <= port <= 65535, "Use a dedicated, high-numbered QA port")
+        self.url = f"http://127.0.0.1:{port}"
+        self.http = requests.Session()
+        self.http.trust_env = False
+        self.token = ""
+        self.initialized_here = False
+
+    def request(self, path, body=None, *, method=None, bearer="", admin=False):
+        headers = {"Accept-Language": "en"}
+        if admin and self.token:
+            headers["api-token"] = self.token
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        verb = method or ("GET" if body is None else "POST")
+        response = self.http.request(verb, self.url + path, json=body, headers=headers,
+                                     allow_redirects=False, timeout=20)
+        check(200 <= response.status_code < 300, f"{verb} {path.split('?')[0]} HTTP {response.status_code}")
+        if not response.content:
+            return None
+        if "json" not in response.headers.get("content-type", ""):
+            return response.text
+        return response.json()
+
+    def admin(self, action, body=None, method=None):
+        result = self.request("/api/admin/" + action, body, method=method, admin=True)
+        check(result["code"] == 0, f"{action} returned business code {result['code']}")
+        return result["data"]
+
+    def setup(self):
+        health = self.request("/health")
+        check(health["status"] == health["database"]["status"] == "ok", "Unhealthy instance")
+        check("LumaPier" in self.request("/_admin/"), "Missing built console")
+        check(self.admin("setup/status")["can_initialize"], "Refusing to change an initialized server")
+        password = secrets.token_urlsafe(24)
+        login = {"username": "qa-" + secrets.token_hex(5), "password": password}
+        info = self.admin("setup/initialize", dict(login, confirmPassword=password))
+        self.token = info["token"]
+        if info["must_enroll_totp"]:
+            enrollment = self.admin("user/myTfaSetup", {})
+            secret = enrollment["secret"]
+            step = int(time.time()) // 30
+            self.admin("user/myTfaEnable", {"secret": secret, "code": code_for_test_account(secret)})
+            self.token = ""
+            # Wait for a genuinely new code after enrollment.
+            while int(time.time()) // 30 <= step:
+                time.sleep(0.5)
+            challenge = self.admin("login", login)
+            check(challenge.get("tfa_type") == "tfa_check", "Missing TOTP challenge")
+            self.token = self.admin("login", {
+                "type": "tfa_check", "secret": challenge["secret"], "tfaCode": code_for_test_account(secret)
+            })["token"]
+        self.admin("overview")
+        self.initialized_here = True
+        print("PASS  setup, administrator login and overview", flush=True)
+
+    def find(self, category, field, value):
+        rows = self.admin(category + "/list?page=1&page_size=100")["list"]
+        found = [row for row in rows if row[field] == value]
+        check(len(found) == 1, f"{category}: expected one matching item")
+        return found[0]
+
+    def account(self, name, group_id):
+        login = {"username": name, "password": secrets.token_urlsafe(18)}
+        self.admin("user/create", dict(login, nickname=name, group_id=group_id, status=1, is_admin=False))
+        row = self.find("user", "username", name)
+        return login, row["id"]
+
+    def signin(self, login):
+        result = self.request("/api/login", dict(login, type="account", id=str(100000000 + secrets.randbelow(800000000)),
+                             uuid=str(uuid.uuid4()), deviceInfo={"os": "Windows", "name": "QA", "type": "desktop"}))
+        check(result.get("access_token"), "Client login failed")
+        return result["access_token"]
+
+    def verify(self, scripts=None, *, qa_mail_sink=False):
+        check(self.initialized_here, "Refusing to run outside a newly initialized QA instance")
+        stamp = secrets.token_hex(3)
+        team = "support-" + stamp
+        devices = "stations-" + stamp
+        self.admin("group/create", {"name": team})
+        group_id = self.find("group", "name", team)["id"]
+        self.admin("device_group/create", {"name": devices})
+        device_group = self.find("device_group", "name", devices)["id"]
+        owner, owner_id = self.account("owner-" + stamp, 1)
+        member, _ = self.account("agent-" + stamp, group_id)
+        owner_token = self.signin(owner)
+        member_token = self.signin(member)
+        device = {"id": str(100000000 + secrets.randbelow(800000000)), "uuid": str(uuid.uuid4())}
+        version = "1.5.5"
+        result = self.request("/api/sysinfo", dict(device, hostname="test-station", os="Windows",
+                                                   username="test-user", version=version))
+        check(result == "SYSINFO_UPDATED", "Stock device report not accepted")
+        row_id = self.find("peer", "id", device["id"])["row_id"]
+        self.admin("peer/update", {"row_id": row_id, "user_id": owner_id, "group_id": device_group})
+        print("PASS  account, user group, device group, native login and inventory", flush=True)
+
+        def allowed(token):
+            return self.request("/api/server/authorize-connection", {"id": device["id"]}, bearer=token)["allowed"]
+
+        grant = f"connection-grants/{group_id}/{device_group}"
+        check(allowed(owner_token) and not allowed(member_token), "Unexpected initial grant")
+        self.admin(grant, method="PUT")
+        check(allowed(member_token), "Group membership did not take effect")
+        visible = "/api/device-group/accessible?current=1&pageSize=100"
+        peers = "/api/peers?accessible=&status=1&current=1&pageSize=100"
+        check({"name": devices} in self.request(visible, bearer=member_token)["data"], "Missing granted group")
+        device_list = self.request(peers, bearer=member_token)["data"]
+        check(any(row["id"] == device["id"] for row in device_list), "Missing granted device")
+        self.admin(grant, method="DELETE")
+        check(not allowed(member_token), "Revocation did not take effect")
+        check(not self.request(visible, bearer=member_token)["data"], "Revoked group still listed")
+        check(not self.request(peers, bearer=member_token)["data"], "Revoked device still listed")
+        print("PASS  connection decision before grant, after grant and after revocation", flush=True)
+
+        guid = self.request("/api/ab/personal", bearer=member_token)["guid"]
+        self.request(f"/api/ab/peer/add/{guid}", {"id": device["id"], "alias": "Test PC"}, bearer=member_token)
+        book = self.request(f"/api/ab/peers?ab={guid}", bearer=member_token)
+        check(any(row["id"] == device["id"] for row in book["data"]), "Address book entry missing")
+        check(not allowed(member_token), "Address book unexpectedly granted access")
+        print("PASS  personal address book round trip and authority separation", flush=True)
+
+        def make_policy(name, options):
+            data = {"name": name + stamp, "status": 1, "config_options": options}
+            self.admin("strategy/create", data)
+            data["id"] = self.find("strategy", "name", data["name"])["id"]
+            return data
+
+        def assign(policy_id, kind, target):
+            self.admin("strategy/assign", {"strategy_id": policy_id, "target_type": kind, "target_id": target})
+
+        def beat(revision=0, conns=None):
+            body = dict(device, version=version, modified_at=revision)
+            if conns:
+                body["conns"] = conns
+            return self.request("/api/heartbeat", body)
+
+        group_policy = make_policy("base-", {"allow-remove-wallpaper": "Y"})
+        custom = make_policy("specific-", {"enable-clipboard": "N"})
+        assign(group_policy["id"], "device_group", device_group)
+        assign(custom["id"], "peer", device["id"])
+        policy_path = f"peer/effective-strategy/{row_id}"
+        check(self.admin(policy_path)["source"] == "peer", "Wrong high-priority policy")
+        first = beat()
+        check(first["strategy"]["config_options"]["enable-clipboard"] == "N", "Missing policy payload")
+        rev = first["modified_at"]
+        check(not beat(rev)["strategy"]["config_options"], "Unchanged policy repeated")
+        self.admin("strategy/update", dict(custom, status=2))
+        check(self.admin(policy_path) is None and beat(rev)["modified_at"] == 0, "Disabled policy inherited")
+        assign(0, "peer", device["id"])
+        check(self.admin(policy_path)["source"] == "device_group", "Removed policy did not restore inheritance")
+        print("PASS  heartbeat delivery, acknowledgement, pause and inheritance", flush=True)
+
+        connection_id = secrets.randbelow(1000000) + 1
+        session_id = secrets.randbits(60)
+        conn = dict(device, conn_id=connection_id)
+        self.request("/api/audit/conn", dict(conn, action="new", session_id=0, ip="192.0.2.1"))
+        self.request("/api/audit/conn", dict(conn, peer=["test", "operator"], session_id=session_id, type=0))
+        beat(conns=[connection_id])
+        self.admin("peer/disconnect", {"row_id": row_id, "conn_ids": [connection_id]})
+        check(beat(conns=[connection_id]).get("disconnect") == [connection_id], "Disconnect not delivered")
+        self.request("/api/audit/conn", dict(conn, action="close", session_id=session_id))
+        check(not beat().get("disconnect"), "Closed session still pending")
+        self.request("/api/audit/file", dict(conn, peer_id="test", type=1, path="/tmp/fixture.txt", is_file=True,
+                     info=json.dumps({"ip": "192.0.2.1", "name": "QA", "num": 1, "files": [["fixture.txt", 7]]})))
+        self.request("/api/audit/alarm", dict(conn, typ=1, info="{}"))
+        for kind in ["conn", "file", "alarm", "console"]:
+            history = self.request(f"/api/audits/{kind}", bearer=self.token)
+            check(history["total"] > 0, "Missing " + kind + " history")
+        print("PASS  simulated session heartbeat, disconnect receipt and four audit feeds", flush=True)
+        if scripts:
+            verify_operations(self, scripts, stamp, group_policy["name"], qa_mail_sink=qa_mail_sink)
+        verify_roles(self)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--empty-qa-port", type=int, required=True, help="Forwarded port on the empty QA instance")
+    parser.add_argument("--rustdesk-res", type=Path, help="Trusted local checkout of RustDesk res/ to execute")
+    parser.add_argument("--qa-mail-sink", action="store_true",
+                        help="Requires isolated lumapier-qa-mail:1025. Enable the M06 invitation test")
+    args = parser.parse_args()
+    if args.qa_mail_sink and not args.rustdesk_res:
+        parser.error("--qa-mail-sink requires --rustdesk-res")
+    qa = Console(args.empty_qa_port)
+    qa.setup()
+    qa.verify(args.rustdesk_res, qa_mail_sink=args.qa_mail_sink)
