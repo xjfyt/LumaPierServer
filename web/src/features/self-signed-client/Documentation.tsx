@@ -10,7 +10,7 @@ function inline(text: string): ReactNode {
 }
 
 function Markdown({ text }: { text: string }) {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let position = 0;
   while (position < lines.length) {

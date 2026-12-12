@@ -26,6 +26,16 @@
 
 ## 二、对照资料
 
-[Windows 工具与客户端源码](https://github.com/xjfyt/lumapier)由客户端仓维护。[自有签名配置](self-signed-client.zh-CN.md)、[开发者访问](developer-access.zh-CN.md)和[通知路由](notification-routing.zh-CN.md)沿用上游专题说明，涉及部署和数据库的步骤以当前编号文档为准。归档中的候选版本、静态接口差距与空仓状态只反映立项当天的调研阶段。
+[Windows 工具与客户端源码](https://github.com/xjfyt/lumapier)由客户端仓维护。以下中文专题沿用上游文件名，按光渡现行实现补充适用条件。安装、升级和恢复请先读上表中的 02 和 05 章。
+
+| 需要核对的内容 | 中文专题 |
+| --- | --- |
+| 开发者密钥、权限、分页和 SDK 示例 | [开发者接入](developer-access.zh-CN.md) |
+| 设备上下线、通知渠道、模板与投递结果 | [通知路由](notification-routing.zh-CN.md) |
+| 预配置包、自建客户端签名与下载门户的区别 | [自有签名客户端](self-signed-client.zh-CN.md) |
+| 数据库状态、独立 SQLite 快照和远程备份 | [本地运维命令](local-maintenance.zh-CN.md) |
+| 现行连接授权、原版客户端上报和上游升级记录 | [安全升级与客户端兼容性](security-upgrade.zh-CN.md) |
+
+归档中的候选版本、静态接口差距与空仓状态只反映立项当天的调研阶段。
 
 [界面图和采集说明](assets/README.md)均使用合成数据，图中地址、名称和统计量仅用于解释交互。
