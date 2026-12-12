@@ -82,9 +82,9 @@ pub async fn authorize_connection(
     if !allowed {
         return Json(json!({"allowed": false})).into_response();
     }
-    match services::device_admission::control_role(&state.db, caller.user.id).await {
-        Ok(role) if role.mask() == 0 => Json(json!({"allowed": true})).into_response(),
-        Ok(role) => Json(json!({"allowed": true, "control_permissions": role.mask()})).into_response(),
+    match services::pro_roles::control_mask(&state.db, caller.user.id).await {
+        Ok(0) => Json(json!({"allowed": true})).into_response(),
+        Ok(mask) => Json(json!({"allowed": true, "control_permissions": mask})).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -127,20 +127,25 @@ pub(crate) async fn evaluate_connection(
     else {
         return Ok(DeviceUnavailable);
     };
+    let owner_group = if device.user_id != 0 {
+        let Some(owner) = services::user::info_by_id(&state.db, device.user_id).await? else {
+            return Ok(OwnerUnavailable);
+        };
+        if !owner.is_enabled() {
+            return Ok(OwnerUnavailable);
+        }
+        owner.group_id
+    } else {
+        0
+    };
     if caller.is_admin() {
         return Ok(Administrator);
     }
-    if device.user_id <= 0 {
-        return Ok(OwnerUnavailable);
-    }
-    let Some(owner) = services::user::info_by_id(&state.db, device.user_id).await? else {
-        return Ok(OwnerUnavailable);
-    };
-    if !owner.is_enabled() {
-        return Ok(OwnerUnavailable);
-    }
-    if owner.id == caller.id {
+    if device.user_id > 0 && device.user_id == caller.id {
         return Ok(Owner);
+    }
+    if device.user_id == 0 && device.group_id <= 0 {
+        return Ok(OwnerUnavailable);
     }
     // Address books are editable inventory. Their membership or sharing rules
     // cannot establish a device-level connection grant.
@@ -150,11 +155,18 @@ pub(crate) async fn evaluate_connection(
     {
         return Ok(GroupGrant);
     }
+    if services::connection_rules::allows(&state.db, caller, owner_group, device.group_id).await? {
+        return Ok(GroupGrant);
+    }
     Ok(NoGrant)
 }
 
 #[cfg(test)]
 mod tests {
+    mod connection_rules;
+    mod pro_groups;
+    mod pro_roles;
+
     use super::*;
     use axum::{
         body::{to_bytes, Body},
@@ -388,6 +400,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invitations_require_a_valid_recipient_and_enabled_smtp_before_creation() {
+        let state = fixture().await;
+        let schema = Schema::new(DbBackend::Sqlite);
+        let table = schema.create_table_from_entity(entity::smtp_email_config::Entity);
+        state.db.execute(DbBackend::Sqlite.build(&table)).await.unwrap();
+        let url = "/api/admin/user/invite";
+        let form = json!({"name":"invited", "email":"new@example.test"});
+        let (_, invalid) = json_request(
+            &state, "POST", url, json!({"name":"invited","email":"missing-address"}), Some("token-3"),
+        ).await;
+        assert_eq!(invalid["code"], 101);
+        let (_, unavailable) = json_request(&state, "POST", url, form.clone(), Some("token-3")).await;
+        assert!(unavailable["message"].as_str().unwrap().contains("SMTP"));
+        let (status, _) = json_request(&state, "POST", "/api/users/invite", form, Some("token-3")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(services::user::info_by_username(&state.db, "invited").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn connection_grants_share_preview_and_runtime_and_revoke() {
         use entity::{device_group, group};
         let state = fixture().await;
@@ -418,6 +449,14 @@ mod tests {
             json!({"username": "user-2", "device_id": "device-1"}), Some("token-3"),
         ).await;
         assert_eq!(response["data"], json!({"allowed": true, "reason": "group_grant"}));
+
+        user::Entity::update_many().filter(user::Column::Id.eq(1))
+            .col_expr(user::Column::Status, user::STATUS_DISABLED.into()).exec(&state.db).await.unwrap();
+        assert!(!allowed(&state, "token-2", "device-1").await);
+        assert!(!allowed(&state, "token-3", "device-1").await);
+        peer::Entity::update_many().filter(peer::Column::Id.eq("device-1"))
+            .col_expr(peer::Column::UserId, 0.into()).exec(&state.db).await.unwrap();
+        assert!(allowed(&state, "token-2", "device-1").await);
 
         peer::Entity::update_many().filter(peer::Column::Id.eq("device-1"))
             .col_expr(peer::Column::Status, 0.into()).exec(&state.db).await.unwrap();
@@ -997,6 +1036,93 @@ mod tests {
         let json =
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn script_audits_filter_before_counting_and_report_unix_times() {
+        let state = fixture().await;
+        let schema = Schema::new(DbBackend::Sqlite);
+        for table in [
+            schema.create_table_from_entity(entity::audit_file::Entity),
+            schema.create_table_from_entity(entity::audit_alarm::Entity),
+        ] {
+            state.db.execute(DbBackend::Sqlite.build(&table)).await.unwrap();
+        }
+        for (target, day) in [("host", 1), ("other", 2), ("host", 2)] {
+            let time = Some(chrono::NaiveDate::from_ymd_opt(2026, 1, day)
+                .unwrap().and_hms_opt(0, 0, 0).unwrap());
+            for kind in [1, 4] {
+                entity::audit_conn::ActiveModel {
+                    peer_id: Set(target.into()),
+                    from_peer: Set("caller".into()),
+                    r#type: Set(kind),
+                    created_at: Set(time),
+                    close_time: Set(1767312020),
+                    ..Default::default()
+                }.insert(&state.db).await.unwrap();
+            }
+            entity::audit_alarm::ActiveModel {
+                id: Set(target.into()),
+                created_at: Set(time),
+                ..Default::default()
+            }.insert(&state.db).await.unwrap();
+            entity::audit_file::ActiveModel {
+                peer_id: Set(target.into()),
+                created_at: Set(time),
+                ..Default::default()
+            }.insert(&state.db).await.unwrap();
+        }
+        for (kind, field) in [("conn","remote"),("file","remote"),("alarm","device")] {
+            let path = format!("/api/audits/{kind}?{field}=%25ost%25&created_at=2026-01-02+00%3A00%3A00.000&current=1&pageSize=1&conn_type=4");
+            let (status, page) = json_request(&state, "GET", &path, json!(null), Some("token-3")).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(page["total"],1,"{page}");
+            let row = &page["data"][0];
+            assert_eq!(row[field], "host");
+            assert_eq!(row["created_at"],1767312000);
+            if kind == "conn" {
+                assert_eq!(row["conn_type"], 4);
+                assert_eq!(row["end_time"], 1767312020);
+            }
+            let (status, _) = json_request(&state, "GET", &path, json!(null), Some("token-1")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn script_console_audit_uses_actor_time_filters_and_stable_pages() {
+        let state = fixture().await;
+        for (id, actor, day) in [(1, 3, 1), (2, 3, 2), (3, 3, 2), (4, 1, 2), (5, 42, 2)] {
+            entity::console_audit::ActiveModel {
+                id: Set(id),
+                actor_id: Set(actor),
+                subject_id: Set(Some(2)),
+                action: Set("users.create".into()),
+                result: Set("success".into()),
+                created_at: Set(chrono::NaiveDate::from_ymd_opt(2026, 1, day)
+                    .unwrap().and_hms_opt(0, 0, 0).unwrap()),
+            }
+            .insert(&state.db).await.unwrap();
+        }
+        let path = "/api/audits/console?operator=%25ser-3%25&created_at=2026-01-02+00%3A00%3A00.000&current=2&pageSize=1";
+        let (status, result) = json_request(&state, "GET", path, json!(null), Some("token-3")).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result, json!({"total":2,"data":[{
+            "id":2,"actor_id":3,"operator":"user-3","subject_id":2,
+            "action":"users.create","result":"success","created_at":1767312000,"typ":1,"iop":2
+        }]}));
+        let (_, missing) = json_request(
+            &state, "GET", "/api/audits/console?operator=-", json!(null), Some("token-3"),
+        ).await;
+        assert_eq!(missing["total"], 1);
+        assert_eq!(missing["data"][0]["actor_id"], 42);
+        for (target, token) in [
+            (path, "token-1"),
+            ("/api/audits/console?created_at=bad", "token-3"),
+        ] {
+            let (status, body) = json_request(&state, "GET", target, json!(null), Some(token)).await;
+            assert!(!status.is_success() && body.get("data").is_none(), "{body}");
+        }
     }
 
     #[tokio::test]

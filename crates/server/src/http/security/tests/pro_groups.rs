@@ -1,0 +1,550 @@
+use super::*;
+use serde_json::Value;
+
+const USERS: &str = "/api/user-groups";
+const DEVICES: &str = "/api/device-groups";
+
+#[tokio::test]
+async fn shared_book_specific_rules_override_broader_grants_and_tags_intersect() {
+    let state = fixture().await;
+    for name in ["Team", "Editors"] {
+        script(&state, "POST", USERS, json!({"name":name})).await;
+    }
+    let created = script(
+        &state,
+        "POST",
+        "/api/ab/shared/add",
+        json!({"name":"Fleet"}),
+    )
+    .await;
+    let guid = created["guid"].as_str().unwrap();
+    let rule = "/api/ab/rule";
+    script(&state, "POST", rule, json!({"guid":guid,"rule":3})).await;
+    script(
+        &state,
+        "POST",
+        rule,
+        json!({"guid":guid,"group":"Editors","rule":2}),
+    )
+    .await;
+    let (_, group) = json_request(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles",
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(group["data"][0]["rule"], 2);
+    script(
+        &state,
+        "POST",
+        rule,
+        json!({"guid":guid,"user":"user-2","rule":1}),
+    )
+    .await;
+    let (_, personal) = json_request(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles",
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(personal["data"][0]["rule"], 1);
+    let (_, profile) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/shared/profile?ab={guid}"),
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(profile["rule"], 1);
+    let (status, _) = json_request(
+        &state,
+        "POST",
+        &format!("/api/ab/peer/add/{guid}"),
+        json!({"id":"unauthorized"}),
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = json_request(
+        &state,
+        "POST",
+        rule,
+        json!({"guid":guid,"user":"user-1","rule":3}),
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (id, tags) in [
+        ("a", json!(["red", "lab"])),
+        ("b", json!(["red"])),
+        ("c", json!([])),
+    ] {
+        address_book::ActiveModel {
+            user_id: Set(3),
+            collection_id: Set(1),
+            id: Set(id.into()),
+            tags: Set(tags),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    for (filter, total) in [
+        ("tag=red", 2),
+        ("tags=%5B%22red%22%2C%22lab%22%5D", 1),
+        ("tags=%5B%5D", 1),
+        ("tag=", 1),
+    ] {
+        let path = format!("/api/ab/peers?ab={guid}&{filter}&pageSize=1");
+        let (_, list) = json_request(&state, "GET", &path, Value::Null, Some("token-2")).await;
+        assert_eq!(list["total"], total, "{path}: {list}");
+    }
+    let (status, _) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/peers?ab={guid}&tags=oops"),
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() {
+    let state = fixture().await;
+    script(&state, "POST", DEVICES, json!({"name":"Lab"})).await;
+    for (id, group_id, online) in [
+        ("device-3", 1, true),
+        ("device-2", 1, true),
+        ("device-4", 2, true),
+        ("device-5", 1, false),
+    ] {
+        peer::ActiveModel {
+            id: Set(id.into()),
+            user_id: Set(if id == "device-4" { 2 } else { 0 }),
+            group_id: Set(group_id),
+            version: Set("1.5.3".into()),
+            os: Set("Linux 6".into()),
+            last_online_time: Set(if online {
+                chrono::Utc::now().timestamp()
+            } else {
+                0
+            }),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    let (_, grant) = json_request(
+        &state,
+        "PUT",
+        "/api/admin/console-role/1",
+        json!({"role":"device_group_operator","group_ids":[1]}),
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(grant["code"], 0);
+    let path = "/api/admin/peer/list";
+    let (_, body) = json_request(&state,"GET",
+        &format!("{path}?group_id=1&online=true&os=Linux&version=1.5&order_by=id&order=desc&page_size=1&page=2"),
+        Value::Null,Some("token-1")).await;
+    assert_eq!(body["data"]["total"], 2, "{body}");
+    assert_eq!(body["data"]["list"][0]["id"], "device-2");
+    assert_eq!(body["data"]["list"][0]["group_name"], "Lab");
+    for (filter, total) in [
+        ("group_id=2", 0),
+        ("group_id=0", 0),
+        ("online=false", 1),
+        ("version=1.4", 0),
+    ] {
+        let (_, body) = json_request(
+            &state,
+            "GET",
+            &format!("{path}?{filter}&page_size=1"),
+            Value::Null,
+            Some("token-1"),
+        )
+        .await;
+        assert_eq!(body["data"]["total"], total, "{body}");
+    }
+    let (_, body) = json_request(
+        &state,
+        "GET",
+        &format!("{path}?order_by=unknown"),
+        Value::Null,
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(body["code"], 101);
+    let (_, body) = json_request(
+        &state,
+        "GET",
+        "/api/admin/my/peer/list?online=true&os=Linux&version=1.5&order_by=id&order=desc",
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(body["data"]["total"], 1, "{body}");
+    assert_eq!(body["data"]["list"][0]["id"], "device-4");
+    assert_eq!(body["data"]["list"][0]["group_name"], "");
+}
+
+#[tokio::test]
+async fn script_shared_address_book_names_and_unsupported_shared_passwords_are_explicit() {
+    let state = fixture().await;
+    for bad in ["3-3-invalid", "3-3-1-extra"] {
+        let (status, _) = json_request(
+            &state,
+            "GET",
+            &format!("/api/ab/peers?ab={bad}"),
+            Value::Null,
+            Some("token-3"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let add = "/api/ab/shared/add";
+    let book = script(&state, "POST", add, json!({"name":"Team","note":null})).await;
+    script(&state, "POST", add, json!({"name":"Team two"})).await;
+    for (method, path) in [("POST", add), ("PUT", "/api/ab/shared/update/profile")] {
+        let (status,_) = json_request(&state,method,path,json!({
+            "guid": book["guid"],"name":"Unexpected","info":{"password":"unsupported-test-value"}
+        }),Some("token-3")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let exact = script(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles?name=Team",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(exact["total"], 1);
+    assert_eq!(exact["data"][0]["guid"], book["guid"]);
+    let second = script(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles?name=%25eam%25&current=2&pageSize=1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["data"][0]["name"], "Team two");
+    let (_, other) = json_request(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles",
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(other["total"], 0);
+}
+
+async fn script(state: &AppState, method: &str, path: &str, input: Value) -> Value {
+    let (status, result) = json_request(state, method, path, input, Some("token-3")).await;
+    assert_eq!(status, StatusCode::OK, "{method} {path}: {result}");
+    result
+}
+
+#[tokio::test]
+async fn shared_book_rules_transfer_and_batch_deletion_keep_entries_together() {
+    let state = fixture().await;
+    script(&state, "POST", USERS, json!({"name":"Owners"})).await;
+    script(&state, "POST", USERS, json!({"name":"Editors"})).await;
+    let create = "/api/ab/shared/add";
+    let (_, first) = json_request(
+        &state,
+        "POST",
+        create,
+        json!({"name":"First"}),
+        Some("token-1"),
+    )
+    .await;
+    let (_, second) = json_request(
+        &state,
+        "POST",
+        create,
+        json!({"name":"Second"}),
+        Some("token-2"),
+    )
+    .await;
+    let first = first["guid"].as_str().unwrap();
+    let second = second["guid"].as_str().unwrap();
+    let rule = "/api/ab/rule";
+    for input in [
+        json!({"guid":first,"rule":1}),
+        json!({"guid":first,"group":"Editors","rule":2}),
+    ] {
+        let (status, _) = json_request(&state, "POST", rule, input, Some("token-1")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (_, profile) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/shared/profile?ab={first}"),
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(profile["rule"], 2);
+    let mutate = |method: &'static str, path: String, input: Value, actor: i32| {
+        let state = state.clone();
+        async move {
+            crate::http::router::build(state)
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("authorization", format!("Bearer token-{actor}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(input.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(
+        mutate(
+            "POST",
+            format!("/api/ab/tag/add/{first}"),
+            json!({"name":"Lab","color":4294967295_u64}),
+            2
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        mutate(
+            "POST",
+            format!("/api/ab/peer/add/{first}"),
+            json!({"id":"device-1","tags":["Lab"],"alias":"Example","note":"test"}),
+            2
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        mutate("DELETE", "/api/ab/shared".into(), json!([first, second]), 1).await,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, peers) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/peers?ab={first}&alias=Ex"),
+        Value::Null,
+        Some("token-1"),
+    )
+    .await;
+    assert_eq!(peers["total"], 1);
+    assert_eq!(peers["data"][0]["tags"], json!(["Lab"]));
+    assert_eq!(
+        mutate(
+            "PUT",
+            "/api/ab/shared/update/profile".into(),
+            json!({"guid":first,"owner":"user-2"}),
+            1
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let updated = script(
+        &state,
+        "PUT",
+        "/api/ab/shared/update/profile",
+        json!({"guid":first,"owner":"user-2","note":"Transferred"}),
+    )
+    .await;
+    let current = updated["guid"].as_str().unwrap();
+    assert_ne!(first, current);
+    let (status, _) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/peers?ab={first}"),
+        Value::Null,
+        Some("token-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, tags) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/tags/{current}"),
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(tags[0]["name"], "Lab");
+    let (_, readers) = json_request(
+        &state,
+        "GET",
+        &format!("/api/ab/shared/profile?ab={current}"),
+        Value::Null,
+        Some("token-1"),
+    )
+    .await;
+    assert_eq!(readers["rule"], 1);
+    assert_eq!(readers["note"], "Transferred");
+    assert_eq!(
+        mutate(
+            "PUT",
+            format!("/api/ab/peer/update/{current}"),
+            json!({"id":"device-1","alias":"No"}),
+            1
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        mutate(
+            "DELETE",
+            "/api/ab/shared".into(),
+            json!([current, second]),
+            2
+        )
+        .await,
+        StatusCode::OK
+    );
+    let (_, remaining) = json_request(
+        &state,
+        "GET",
+        "/api/ab/shared/profiles",
+        Value::Null,
+        Some("token-2"),
+    )
+    .await;
+    assert_eq!(remaining["total"], 0);
+    assert!(entity::tag::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn script_group_edits_keep_name_note_and_grants_consistent() {
+    let state = fixture().await;
+    let first = script(
+        &state,
+        "POST",
+        USERS,
+        json!({"name":"Owners","note":"Initial"}),
+    )
+    .await;
+    let second = script(
+        &state,
+        "POST",
+        USERS,
+        json!({"name":"Helpers","allowed_outgoings":[{"type":0,"name":"Owners"}]}),
+    )
+    .await;
+    assert!(allowed(&state, "token-2", "device-1").await);
+    let path = format!("{USERS}/{}", first["guid"].as_str().unwrap());
+    script(&state, "PATCH", &path, json!({"note":"Edited"})).await;
+    let row = script(&state, "GET", "/api/user-groups?name=Owners", Value::Null).await;
+    let row = &row["data"][0];
+    assert_eq!(row["note"], "Edited");
+    assert_eq!(
+        row["allowed_incomings"],
+        json!([{"type":0,"name":"Helpers"}])
+    );
+    for invalid in [
+        json!({"name":"Helpers"}),
+        json!({"name":"   "}),
+        json!({"name":"Renamed","note":"Wrong","allowed_incomings":[{"type":2,"name":"missing"}]}),
+    ] {
+        let (status, _) = json_request(&state, "PATCH", &path, invalid, Some("token-3")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let unchanged = script(&state, "GET", "/api/user-groups?name=Owners", Value::Null).await;
+    assert_eq!(&unchanged["data"][0], row);
+    script(&state, "PATCH", &path, json!({"allowed_incomings":[]})).await;
+    assert!(!allowed(&state, "token-2", "device-1").await);
+    let device = script(
+        &state,
+        "POST",
+        DEVICES,
+        json!({
+            "name":"Lab","note":"Restricted","allowed_incomings":[{"type":2,"name":"user-2"}]
+        }),
+    )
+    .await;
+    let lab = format!("{DEVICES}/{}", device["guid"].as_str().unwrap());
+    script(&state, "POST", &lab, json!(["device-1"])).await;
+    assert!(allowed(&state, "token-2", "device-1").await);
+    script(
+        &state,
+        "PATCH",
+        &lab,
+        json!({"note":"","allowed_incomings":[]}),
+    )
+    .await;
+    assert!(!allowed(&state, "token-2", "device-1").await);
+    script(
+        &state,
+        "PATCH",
+        &format!("{USERS}/{}", second["guid"].as_str().unwrap()),
+        json!({"allowed_outgoings":[{"type":1,"name":"Lab"}]}),
+    )
+    .await;
+    let labs = script(&state, "GET", DEVICES, Value::Null).await;
+    assert_eq!(labs["data"][0]["note"], "");
+    assert_eq!(labs["data"][0]["name"], "Lab");
+    assert_eq!(
+        labs["data"][0]["allowed_incomings"],
+        json!([{"type":0,"name":"Helpers"}])
+    );
+    assert!(allowed(&state, "token-2", "device-1").await);
+    script(
+        &state,
+        "DELETE",
+        &format!("{lab}/devices"),
+        json!(["device-1"]),
+    )
+    .await;
+    assert!(!allowed(&state, "token-2", "device-1").await);
+}
+
+#[tokio::test]
+async fn script_membership_filters_run_before_pagination_and_batch_updates_roll_back() {
+    let state = fixture().await;
+    script(&state, "POST", USERS, json!({"name":"Team Beta"})).await;
+    script(&state, "POST", USERS, json!({"name":"Team"})).await;
+    let exact = "/api/users?group_name=Team&current=1&pageSize=1";
+    let members = script(&state, "GET", exact, Value::Null).await;
+    assert_eq!(members["total"], 1);
+    assert_eq!(members["data"][0]["name"], "user-2");
+    let (status, _) = json_request(
+        &state,
+        "POST",
+        "/api/user-groups/2",
+        json!(["1", "999"]),
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(script(&state, "GET", exact, Value::Null).await["total"], 1);
+    script(&state, "POST", "/api/user-groups/2", json!(["1"])).await;
+    let second = script(
+        &state,
+        "GET",
+        "/api/users?group_name=%25eam%25&current=2&pageSize=1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["data"][0]["name"], "user-2");
+    let (_, member) = json_request(&state, "GET", exact, Value::Null, Some("token-1")).await;
+    assert_eq!(member["total"], 1, "{member}");
+    assert_eq!(member["data"][0]["name"], "user-1");
+}

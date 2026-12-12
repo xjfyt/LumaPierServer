@@ -10,11 +10,15 @@ use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use ::entity::{device_group, group, peer, strategy, strategy_assignment, user};
+use ::entity::{console_audit, device_group, group, peer, strategy, strategy_assignment, user};
 
-use crate::http::middleware::RustClientUser;
+use crate::http::{
+    middleware::{AcceptLang, AdminUser, ClientIp, RustClientUser},
+    pro_roles::global_access,
+    security_audit::AuditContext,
+};
 use crate::http::response as resp;
-use crate::services;
+use crate::services::{self, pro_roles};
 use crate::state::AppState;
 
 #[derive(Deserialize, Default)]
@@ -22,7 +26,7 @@ pub struct ProPageQuery {
     #[serde(default)]
     #[serde(alias = "current")]
     pub page: Option<u64>,
-    #[serde(default, rename = "pageSize")]
+    #[serde(default, rename = "pageSize", alias = "page_size")]
     pub page_size: Option<u64>,
     #[serde(default)]
     pub id: Option<String>,
@@ -46,6 +50,7 @@ pub struct ProPageQuery {
     pub operator: Option<String>,
     #[serde(default)]
     pub conn_type: Option<i32>,
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,15 +64,6 @@ struct ProDevice {
     device_username: String,
     last_online: String,
     status: i32,
-}
-
-#[derive(Debug, Serialize)]
-struct ProGroup {
-    guid: String,
-    name: String,
-    note: String,
-    allowed_incomings: Value,
-    allowed_outgoings: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,16 +81,20 @@ pub async fn devices(
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
+    let Ok(Some(scope)) = pro_roles::scope(&state.db, &user.user, pro_roles::DEVICE_VIEW).await
+    else {
         return resp::error("Permission denied");
-    }
+    };
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(30).max(1);
-    let peers = peer::Entity::find()
+    let Ok(peers) = peer::Entity::find()
+        .filter(scope.device_filter())
         .order_by_desc(peer::Column::RowId)
         .all(&state.db)
         .await
-        .unwrap_or_default();
+    else {
+        return resp::error("Unable to load device directory");
+    };
     let users = user::Entity::find()
         .all(&state.db)
         .await
@@ -141,8 +141,8 @@ pub async fn devices(
         .filter(|d| matches_like(&d.id, q.id.as_deref()))
         .filter(|d| matches_like(&d.device_name, q.device_name.as_deref()))
         .filter(|d| matches_like(&d.user_name, q.user_name.as_deref()))
-        .filter(|d| matches_like(&d.group_name, q.group_name.as_deref()))
-        .filter(|d| matches_like(&d.device_group_name, q.device_group_name.as_deref()))
+        .filter(|d| group_matches(&d.group_name, q.group_name.as_deref()))
+        .filter(|d| group_matches(&d.device_group_name, q.device_group_name.as_deref()))
         .filter(|d| matches_like(&d.device_username, q.device_username.as_deref()))
         .collect();
     let total = filtered.len() as i64;
@@ -203,7 +203,10 @@ pub async fn device_assign(
     Json(f): Json<DeviceAssignForm>,
 ) -> Response {
     if !user.user.is_admin() {
-        return resp::error("Permission denied");
+        let change = pro_roles::DeviceEdit::Assignment(&f.assign_type, &f.value);
+        return scoped_write(
+            pro_roles::edit_device(&state.db, user.user.id, &user.token, &guid, change).await,
+        );
     }
     let Some(p) = find_peer_by_guidish(&state.db, &guid).await else {
         return resp::error("device not found");
@@ -214,77 +217,100 @@ pub async fn device_assign(
     }
 }
 
+fn group_error(error: DbErr) -> Response {
+    match error {
+        DbErr::Custom(message) => resp::error(message),
+        error => {
+            tracing::warn!(%error, "Group operation failed");
+            resp::error("Unable to complete group operation")
+        }
+    }
+}
+
+async fn list_groups(
+    state: AppState,
+    user: RustClientUser,
+    q: ProPageQuery,
+    kind: i32,
+) -> Response {
+    let permission = if kind == services::connection_rules::USER_GROUP {
+        pro_roles::USER_GROUP_VIEW
+    } else {
+        pro_roles::DEVICE_GROUP_VIEW
+    };
+    let Ok(Some(scope)) = pro_roles::scope(&state.db, &user.user, permission).await else {
+        return resp::error("Permission denied");
+    };
+    match services::pro_groups::list(
+        &state.db,
+        kind,
+        (!user.user.is_admin()).then_some(&scope),
+        q.page.unwrap_or(1),
+        q.page_size.unwrap_or(50),
+        q.name,
+    )
+    .await
+    {
+        Ok((total, rows)) => resp::no_store(resp::data_response(total, rows)),
+        Err(error) => group_error(error),
+    }
+}
+
+async fn save_group(
+    state: AppState,
+    user: RustClientUser,
+    kind: i32,
+    guid: Option<&str>,
+    form: services::pro_groups::Change,
+) -> Response {
+    if !user.user.is_admin() {
+        return resp::error("Permission denied");
+    }
+    match services::pro_groups::save(&state.db, user.user.id, kind, guid, form).await {
+        Ok((id, name)) => {
+            Json(json!({"success": true, "guid": id.to_string(), "name": name})).into_response()
+        }
+        Err(error) => group_error(error),
+    }
+}
+
 pub async fn device_groups(
     State(state): State<AppState>,
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    let page = q.page.unwrap_or(1).max(1);
-    let page_size = q.page_size.unwrap_or(50).max(1);
-    let mut rows: Vec<ProGroup> = device_group::Entity::find()
-        .order_by_desc(device_group::Column::Id)
-        .all(&state.db)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| ProGroup {
-            guid: g.id.to_string(),
-            name: g.name,
-            note: String::new(),
-            allowed_incomings: Value::Array(vec![]),
-            allowed_outgoings: Value::Array(vec![]),
-        })
-        .filter(|g| matches_like(&g.name, q.name.as_deref()))
-        .collect();
-    let total = rows.len() as i64;
-    let start = usize::try_from((page - 1).saturating_mul(page_size)).unwrap_or(usize::MAX);
-    rows = rows
-        .into_iter()
-        .skip(start)
-        .take(usize::try_from(page_size).unwrap_or(usize::MAX))
-        .collect();
-    resp::data_response(total, rows)
-}
-
-#[derive(Deserialize, Default)]
-pub struct GroupForm {
-    #[serde(default)]
-    pub name: String,
+    list_groups(state, user, q, services::connection_rules::DEVICE_GROUP).await
 }
 
 pub async fn device_group_create(
     State(state): State<AppState>,
     user: RustClientUser,
-    Json(f): Json<GroupForm>,
+    Json(form): Json<services::pro_groups::Change>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    match services::group::device_group_create(&state.db, &f.name).await {
-        Ok(row) => Json(json!({ "guid": row.id.to_string(), "name": row.name })).into_response(),
-        Err(e) => resp::error(e.to_string()),
-    }
+    save_group(
+        state,
+        user,
+        services::connection_rules::DEVICE_GROUP,
+        None,
+        form,
+    )
+    .await
 }
 
 pub async fn device_group_update(
     State(state): State<AppState>,
     user: RustClientUser,
     Path(guid): Path<String>,
-    Json(f): Json<GroupForm>,
+    Json(form): Json<services::pro_groups::Change>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    let Some(row) = find_device_group_by_guidish(&state.db, &guid).await else {
-        return resp::error("device group not found");
-    };
-    match services::group::device_group_update(&state.db, row.id, f.name).await {
-        Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => resp::error(e.to_string()),
-    }
+    save_group(
+        state,
+        user,
+        services::connection_rules::DEVICE_GROUP,
+        Some(&guid),
+        form,
+    )
+    .await
 }
 
 pub async fn device_group_delete(
@@ -322,16 +348,34 @@ pub async fn device_group_remove_devices(
     set_devices_group(state, user, guid, ids, false).await
 }
 
+fn strategy_record(row: strategy::Model, admin: bool) -> Value {
+    let mut record = json!(row);
+    if !admin {
+        // Raw client options can include proxy credentials.
+        if let Some(object) = record.as_object_mut() {
+            object.remove("config_options");
+            object.remove("extra");
+        }
+    }
+    record
+}
+
 pub async fn strategies(State(state): State<AppState>, user: RustClientUser) -> Response {
-    if !user.user.is_admin() {
+    if !global_access(&state, &user, pro_roles::STRATEGY_VIEW).await {
         return resp::error("Permission denied");
     }
-    let rows = strategy::Entity::find()
+    let Ok(rows) = strategy::Entity::find()
         .order_by_desc(strategy::Column::Id)
         .all(&state.db)
         .await
-        .unwrap_or_default();
-    Json(rows).into_response()
+    else {
+        return resp::error("Unable to load strategies");
+    };
+    let data = rows
+        .into_iter()
+        .map(|row| strategy_record(row, user.user.is_admin()))
+        .collect::<Vec<_>>();
+    resp::no_store(Json(data).into_response())
 }
 
 pub async fn strategy_detail(
@@ -339,11 +383,13 @@ pub async fn strategy_detail(
     user: RustClientUser,
     Path(guid): Path<String>,
 ) -> Response {
-    if !user.user.is_admin() {
+    if !global_access(&state, &user, pro_roles::STRATEGY_VIEW).await {
         return resp::error("Permission denied");
     }
     match services::strategy::info_by_guid(&state.db, &guid).await {
-        Ok(Some(row)) => Json(row).into_response(),
+        Ok(Some(row)) => {
+            resp::no_store(Json(strategy_record(row, user.user.is_admin())).into_response())
+        }
         _ => resp::error("strategy not found"),
     }
 }
@@ -450,66 +496,38 @@ pub async fn user_groups(
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    let page = q.page.unwrap_or(1).max(1);
-    let page_size = q.page_size.unwrap_or(50).max(1);
-    let mut rows: Vec<ProGroup> = group::Entity::find()
-        .order_by_desc(group::Column::Id)
-        .all(&state.db)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| ProGroup {
-            guid: g.id.to_string(),
-            name: g.name,
-            note: String::new(),
-            allowed_incomings: Value::Array(vec![]),
-            allowed_outgoings: Value::Array(vec![]),
-        })
-        .filter(|g| matches_like(&g.name, q.name.as_deref()))
-        .collect();
-    let total = rows.len() as i64;
-    let start = usize::try_from((page - 1).saturating_mul(page_size)).unwrap_or(usize::MAX);
-    rows = rows
-        .into_iter()
-        .skip(start)
-        .take(usize::try_from(page_size).unwrap_or(usize::MAX))
-        .collect();
-    resp::data_response(total, rows)
+    list_groups(state, user, q, services::connection_rules::USER_GROUP).await
 }
 
 pub async fn user_group_create(
     State(state): State<AppState>,
     user: RustClientUser,
-    Json(f): Json<GroupForm>,
+    Json(form): Json<services::pro_groups::Change>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    match services::group::create(&state.db, &f.name, group::TYPE_DEFAULT).await {
-        Ok(row) => Json(json!({ "guid": row.id.to_string(), "name": row.name })).into_response(),
-        Err(e) => resp::error(e.to_string()),
-    }
+    save_group(
+        state,
+        user,
+        services::connection_rules::USER_GROUP,
+        None,
+        form,
+    )
+    .await
 }
 
 pub async fn user_group_update(
     State(state): State<AppState>,
     user: RustClientUser,
     Path(guid): Path<String>,
-    Json(f): Json<GroupForm>,
+    Json(form): Json<services::pro_groups::Change>,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
-    }
-    let Some(row) = find_user_group_by_guidish(&state.db, &guid).await else {
-        return resp::error("user group not found");
-    };
-    match services::group::update(&state.db, row.id, f.name, row.r#type).await {
-        Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => resp::error(e.to_string()),
-    }
+    save_group(
+        state,
+        user,
+        services::connection_rules::USER_GROUP,
+        Some(&guid),
+        form,
+    )
+    .await
 }
 
 pub async fn user_group_delete(
@@ -538,21 +556,10 @@ pub async fn user_group_add_users(
     if !user.user.is_admin() {
         return resp::error("Permission denied");
     }
-    let Some(group) = find_user_group_by_guidish(&state.db, &guid).await else {
-        return resp::error("user group not found");
-    };
-    for user_guid in user_guids {
-        let Some(u) = find_user_by_guidish(&state.db, &user_guid).await else {
-            return resp::error(format!("user not found: {user_guid}"));
-        };
-        let mut am: user::ActiveModel = u.into();
-        am.group_id = Set(group.id);
-        am.updated_at = Set(services::now());
-        if let Err(e) = am.update(&state.db).await {
-            return resp::error(e.to_string());
-        }
+    match services::pro_groups::assign_users(&state.db, user.user.id, &guid, user_guids).await {
+        Ok(()) => Json(json!({"success":true})).into_response(),
+        Err(error) => group_error(error),
     }
-    Json(json!({ "success": true })).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -639,32 +646,66 @@ pub struct UserInviteForm {
 pub async fn user_invite(
     State(state): State<AppState>,
     user: RustClientUser,
+    AcceptLang(lang): AcceptLang,
+    ClientIp(ip): ClientIp,
+    audit: AuditContext,
     Json(f): Json<UserInviteForm>,
 ) -> Response {
     if !user.user.is_admin() {
         return resp::error("Permission denied");
     }
+    match invite(&state, &lang, &ip, &audit, f).await {
+        Ok(data) => Json(data).into_response(),
+        Err(key) => resp::error(state.tr(&lang, key)),
+    }
+}
+
+pub(crate) async fn console_invite(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    AcceptLang(lang): AcceptLang,
+    ClientIp(ip): ClientIp,
+    audit: AuditContext,
+    Json(f): Json<UserInviteForm>,
+) -> Response {
+    match invite(&state, &lang, &ip, &audit, f).await {
+        Ok(data) => resp::success(data),
+        Err(key) => resp::fail(101, state.tr(&lang, key)),
+    }
+}
+
+async fn invite(
+    state: &AppState,
+    lang: &str,
+    ip: &str,
+    audit: &AuditContext,
+    f: UserInviteForm,
+) -> Result<Value, &'static str> {
+    let username = services::user::format_username(f.name.trim());
+    if !(2..=128).contains(&username.len()) || username.chars().any(char::is_control) {
+        return Err("InviteInvalidName");
+    }
+    let email = f.email.trim().to_owned();
+    services::login_security::validate_invitation(&state.db, &email).await?;
     let group_id = if f.group_name.trim().is_empty() {
         1
     } else {
-        match group::Entity::find()
+        let matches = group::Entity::find()
             .filter(group::Column::Name.eq(f.group_name.trim()))
-            .one(&state.db)
+            .limit(2)
+            .all(&state.db)
             .await
-        {
-            Ok(Some(row)) => row.id,
-            _ => return resp::error("user group not found"),
-        }
+            .map_err(|_| "OperationFailed")?;
+        let [row] = matches.as_slice() else {
+            return Err("InviteUnknownGroup");
+        };
+        row.id
     };
-    if let Ok(Some(existing)) = services::user::info_by_username(&state.db, f.name.trim()).await {
-        return Json(json!({ "guid": existing.id.to_string(), "name": existing.username }))
-            .into_response();
-    }
     let model = user::Model {
         id: 0,
-        username: f.name,
-        email: f.email,
-        password: format!("invite-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)),
+        username,
+        email,
+        password: crate::support::random::random_string(48),
         nickname: String::new(),
         avatar: String::new(),
         group_id,
@@ -680,12 +721,14 @@ pub async fn user_invite(
         created_at: None,
         updated_at: None,
     };
-    match services::user::create(&state.db, model).await {
-        Ok(row) => {
-            Json(json!({ "guid": row.id.to_string(), "name": row.username })).into_response()
-        }
-        Err(e) => resp::error(e),
-    }
+    let row = services::user::create(&state.db, model).await.map_err(|error| {
+        if error == "UsernameExists" { "InviteAlreadyExists" } else { "OperationFailed" }
+    })?;
+    audit.subject(row.id);
+    services::login_security::invite_user(&state.db, &row, ip, lang)
+        .await
+        .map_err(|_| "InviteDeliveryFailed")?;
+    Ok(json!({ "guid": row.id.to_string(), "name": row.username, "delivered": true }))
 }
 
 #[derive(Deserialize, Default)]
@@ -730,24 +773,39 @@ pub async fn user_tfa_enforce(
 pub async fn user_disable_login_verification(
     State(state): State<AppState>,
     user: RustClientUser,
+    audit: AuditContext,
     Json(f): Json<UserGuidListForm>,
 ) -> Response {
+    use services::login_security::{change_verification, VerificationChange};
     if !user.user.is_admin() {
         return resp::error("Permission denied");
     }
-    for guid in f.user_guids {
-        let Some(row) = find_user_by_guidish(&state.db, &guid).await else {
-            return resp::error(format!("user not found: {guid}"));
-        };
-        if let Err(e) = services::login_security::update_user_login_security(
-            &state.db, &row, false, false, false,
-        )
-        .await
-        {
-            return resp::error(e);
+    let change = match f.verification_type.as_str() {
+        "email" => VerificationChange::DisableEmail,
+        "2fa" => {
+            audit.management("login_security.reset_totp");
+            VerificationChange::ResetTotp
         }
+        _ => return resp::error("Unsupported verification type"),
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for guid in f.user_guids {
+        let Some(id) = guid.parse::<i32>().ok().filter(|id| *id > 0) else {
+            return resp::error("Invalid user GUID");
+        };
+        ids.insert(id);
     }
-    Json(json!({ "success": true })).into_response()
+    if ids.is_empty() {
+        return resp::error("No users specified");
+    }
+    if let Some(id) = ids.first().filter(|_| ids.len() == 1) {
+        audit.subject(*id);
+    }
+    match change_verification(&state.db, user.user.id, &user.token, &ids, change).await {
+        Ok(()) => Json(json!({ "success": true })).into_response(),
+        Err(DbErr::Custom(message)) => resp::error(message),
+        Err(_) => resp::error("Unable to update verification"),
+    }
 }
 
 pub async fn user_force_logout(
@@ -804,26 +862,72 @@ pub async fn user_delete(
     }
 }
 
+impl ProPageQuery {
+    fn audit_search(self, alarm: bool) -> Result<services::audit::ScriptSearch, &'static str> {
+        let created_at = self
+            .created_at
+            .as_deref()
+            .map(|start| NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S%.f"))
+            .transpose()
+            .map_err(|_| "Invalid created_at")?;
+        let remote = self.remote.or(self.id);
+        Ok(services::audit::ScriptSearch {
+            page: self.page.unwrap_or_default(),
+            page_size: self.page_size.unwrap_or_default(),
+            target: if alarm {
+                self.device.or(remote)
+            } else {
+                remote
+            },
+            created_at,
+        })
+    }
+}
+
+fn dated_audit(row: &impl Serialize, created_at: Option<NaiveDateTime>, admin: bool) -> Value {
+    let mut record = json!(row);
+    if !admin {
+        if let Some(object) = record.as_object_mut() {
+            for key in ["session_id", "uuid", "nonce", "conn_audit_ref"] {
+                object.remove(key);
+            }
+        }
+    }
+    record["created_at"] = json!(created_at.map(|t| t.and_utc().timestamp()));
+    record
+}
+
 pub async fn audits_conn(
     State(state): State<AppState>,
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
+    if !global_access(&state, &user, pro_roles::AUDIT_VIEW).await {
         return resp::error("Permission denied");
     }
-    let remote = q.remote.or(q.id);
-    match services::audit::conn_list(
-        &state.db,
-        q.page.unwrap_or(0),
-        q.page_size.unwrap_or(0),
-        remote,
-        None,
-    )
-    .await
-    {
-        Ok(r) => resp::data_response(r.total, r.list),
-        Err(e) => resp::error(e.to_string()),
+    let conn_type = q.conn_type;
+    let search = match q.audit_search(false) {
+        Ok(search) => search,
+        Err(msg) => return resp::error(msg),
+    };
+    match services::audit::conn_list(&state.db, search, conn_type).await {
+        Ok(r) => {
+            let rows = r
+                .list
+                .iter()
+                .map(|row| {
+                    let mut record = dated_audit(row, row.created_at, user.user.is_admin());
+                    record["remote"] = json!(row.peer_id);
+                    if !row.from_peer.is_empty() {
+                        record["conn_type"] = json!(row.r#type);
+                    }
+                    record["end_time"] = json!((row.close_time > 0).then_some(row.close_time));
+                    record
+                })
+                .collect::<Vec<_>>();
+            resp::no_store(resp::data_response(r.total, rows))
+        }
+        Err(_) => resp::error("Unable to load connection audit records"),
     }
 }
 
@@ -832,21 +936,27 @@ pub async fn audits_file(
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
+    if !global_access(&state, &user, pro_roles::AUDIT_VIEW).await {
         return resp::error("Permission denied");
     }
-    let remote = q.remote.or(q.id);
-    match services::audit::file_list(
-        &state.db,
-        q.page.unwrap_or(0),
-        q.page_size.unwrap_or(0),
-        remote,
-        None,
-    )
-    .await
-    {
-        Ok(r) => resp::data_response(r.total, r.list),
-        Err(e) => resp::error(e.to_string()),
+    let search = match q.audit_search(false) {
+        Ok(search) => search,
+        Err(msg) => return resp::error(msg),
+    };
+    match services::audit::file_list(&state.db, search).await {
+        Ok(r) => {
+            let rows = r
+                .list
+                .iter()
+                .map(|row| {
+                    let mut record = dated_audit(row, row.created_at, user.user.is_admin());
+                    record["remote"] = json!(row.peer_id);
+                    record
+                })
+                .collect::<Vec<_>>();
+            resp::no_store(resp::data_response(r.total, rows))
+        }
+        Err(_) => resp::error("Unable to load file audit records"),
     }
 }
 
@@ -855,27 +965,154 @@ pub async fn audits_alarm(
     user: RustClientUser,
     Query(q): Query<ProPageQuery>,
 ) -> Response {
-    if !user.user.is_admin() {
+    if !global_access(&state, &user, pro_roles::AUDIT_VIEW).await {
         return resp::error("Permission denied");
     }
-    match services::audit_alarm::list(
-        &state.db,
-        q.page.unwrap_or(0),
-        q.page_size.unwrap_or(0),
-        q.remote.or(q.id),
-    )
-    .await
-    {
-        Ok(result) => resp::data_response(result.total, result.list),
-        Err(error) => resp::error(error.to_string()),
+    let search = match q.audit_search(true) {
+        Ok(search) => search,
+        Err(msg) => return resp::error(msg),
+    };
+    match services::audit_alarm::list(&state.db, search).await {
+        Ok(r) => {
+            let rows = r
+                .list
+                .iter()
+                .map(|row| {
+                    let mut record = dated_audit(row, row.created_at, user.user.is_admin());
+                    record["device"] = json!(row.id);
+                    record
+                })
+                .collect::<Vec<_>>();
+            resp::no_store(resp::data_response(r.total, rows))
+        }
+        Err(_) => resp::error("Unable to load alarm audit records"),
     }
 }
 
-pub async fn audits_empty(user: RustClientUser) -> Response {
-    if !user.user.is_admin() {
+#[derive(FromQueryResult)]
+struct ConsoleAuditRow {
+    #[sea_orm(nested)]
+    audit: console_audit::Model,
+    operator: Option<String>,
+}
+
+impl ConsoleAuditRow {
+    fn script_record(self) -> Value {
+        let row = self.audit;
+        let mut record = json!({
+            "id": row.id,
+            "operator": self.operator.unwrap_or_default(),
+            "actor_id": row.actor_id,
+            "subject_id": row.subject_id,
+            "created_at": row.created_at.and_utc().timestamp(),
+            "action": row.action,
+            "result": row.result,
+        });
+        // Some native operations have no exact counterpart in res/audits.py.
+        let (typ, iop) = match row.action.as_str() {
+            "roles.user_group" | "roles.device_group" => (0, None),
+            "user_groups.create" | "device_groups.create" => (0, Some(1)),
+            "user_groups.delete" | "device_groups.delete" => (0, Some(4)),
+            "user_groups.update" | "device_groups.update" => (0, Some(10)),
+            "users.create" => (1, Some(2)),
+            "users.enable" => (1, Some(6)),
+            "users.disable" => (1, Some(7)),
+            "users.update" => (1, Some(11)),
+            "users.delete" => (1, Some(13)),
+            "users.invite" | "delegation.user_status" => (1, None),
+            "devices.create" => (2, Some(3)),
+            "devices.disconnect_requested" => (2, Some(5)),
+            "devices.enable" => (2, Some(8)),
+            "devices.disable" => (2, Some(9)),
+            "devices.update" => (2, Some(12)),
+            "devices.delete" => (2, Some(14)),
+            "address_book.create" => (3, Some(15)),
+            "address_book.delete" => (3, Some(16)),
+            "address_book.update" => (3, None),
+            "address_book.rename" => (3, Some(17)),
+            "address_book.trash_delete" => (3, Some(18)),
+            "address_book.trash_clear" => (3, Some(19)),
+            "address_book.grant_create" => (3, Some(20)),
+            "address_book.grant_delete" => (3, Some(21)),
+            "address_book.grant_update" => (3, Some(22)),
+            _ => return record,
+        };
+        record["typ"] = json!(typ);
+        if let Some(code) = iop {
+            record["iop"] = json!(code);
+        }
+        record
+    }
+}
+
+pub async fn audits_console(
+    State(state): State<AppState>,
+    user: RustClientUser,
+    Query(mut q): Query<ProPageQuery>,
+) -> Response {
+    if !global_access(&state, &user, pro_roles::AUDIT_VIEW).await {
         return resp::error("Permission denied");
     }
-    resp::data_response(0, Vec::<Value>::new())
+    let operator = q.operator.take();
+    let search = match q.audit_search(false) {
+        Ok(search) => search,
+        Err(msg) => return resp::error(msg),
+    };
+    let (page, size) = services::paginate(search.page, search.page_size.min(100));
+    let mut query = console_audit::Entity::find()
+        .join(
+            JoinType::LeftJoin,
+            console_audit::Entity::belongs_to(user::Entity)
+                .from(console_audit::Column::ActorId)
+                .to(user::Column::Id)
+                .into(),
+        )
+        .column_as(user::Column::Username, "operator");
+    if let Some(pattern) = operator.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        query = match pattern {
+            "-" => query.filter(
+                Condition::any()
+                    .add(user::Column::Username.is_null())
+                    .add(user::Column::Username.eq("")),
+            ),
+            _ if pattern.contains('%') => query.filter(user::Column::Username.like(pattern)),
+            _ => query.filter(user::Column::Username.contains(pattern)),
+        };
+    }
+    if let Some(time) = search.created_at {
+        query = query.filter(console_audit::Column::CreatedAt.gte(time));
+    }
+    let Ok(total) = query.clone().count(&state.db).await else {
+        return resp::error("Unable to count Console audit records");
+    };
+    match query
+        .order_by_desc(console_audit::Column::CreatedAt)
+        .order_by_desc(console_audit::Column::Id)
+        .offset((page - 1) * size)
+        .limit(size)
+        .into_model::<ConsoleAuditRow>()
+        .all(&state.db)
+        .await
+    {
+        Ok(rows) => resp::no_store(resp::data_response(
+            total as i64,
+            rows.into_iter()
+                .map(ConsoleAuditRow::script_record)
+                .collect::<Vec<_>>(),
+        )),
+        Err(_) => resp::error("Unable to load Console audit records"),
+    }
+}
+
+fn scoped_write(result: Result<(), DbErr>) -> Response {
+    match result {
+        Ok(()) => Json(json!({"success": true})).into_response(),
+        Err(DbErr::Custom(_)) => resp::error("Permission denied"),
+        Err(error) => {
+            tracing::warn!(%error, "Delegated operation failed");
+            resp::error("Unable to complete operation")
+        }
+    }
 }
 
 async fn set_device_status(
@@ -885,7 +1122,16 @@ async fn set_device_status(
     status: i32,
 ) -> Response {
     if !user.user.is_admin() {
-        return resp::error("Permission denied");
+        return scoped_write(
+            pro_roles::edit_device(
+                &state.db,
+                user.user.id,
+                &user.token,
+                &guid,
+                pro_roles::DeviceEdit::Status(status),
+            )
+            .await,
+        );
     }
     let Some(p) = find_peer_by_guidish(&state.db, &guid).await else {
         return resp::error("device not found");
@@ -906,7 +1152,9 @@ async fn set_user_status(
     status: i32,
 ) -> Response {
     if !admin.user.is_admin() {
-        return resp::error("Permission denied");
+        return scoped_write(
+            pro_roles::set_user_status(&state.db, admin.user.id, &admin.token, &guid, status).await,
+        );
     }
     let Some(mut row) = find_user_by_guidish(&state.db, &guid).await else {
         return resp::error("user not found");
@@ -925,28 +1173,19 @@ async fn set_devices_group(
     ids: Vec<String>,
     assign: bool,
 ) -> Response {
-    if !user.user.is_admin() {
-        return resp::error("Permission denied");
+    match services::pro_groups::assign_devices(
+        &state.db,
+        &user.user,
+        &user.token,
+        &guid,
+        ids,
+        assign,
+    )
+    .await
+    {
+        Ok(()) => Json(json!({"success":true})).into_response(),
+        Err(error) => group_error(error),
     }
-    let Some(group) = find_device_group_by_guidish(&state.db, &guid).await else {
-        return resp::error("device group not found");
-    };
-    for id in ids {
-        let Some(p) = services::peer::find_by_id(&state.db, &id)
-            .await
-            .ok()
-            .flatten()
-        else {
-            return resp::error(format!("device not found: {id}"));
-        };
-        let mut am: peer::ActiveModel = p.into();
-        am.group_id = Set(if assign { group.id } else { 0 });
-        am.updated_at = Set(services::now());
-        if let Err(e) = am.update(&state.db).await {
-            return resp::error(e.to_string());
-        }
-    }
-    Json(json!({ "success": true })).into_response()
 }
 
 async fn assign_device_value(
@@ -1097,6 +1336,13 @@ fn peer_guid(p: &peer::Model) -> String {
         p.row_id.to_string()
     } else {
         p.guid.clone()
+    }
+}
+
+fn group_matches(value: &str, pattern: Option<&str>) -> bool {
+    match pattern.map(str::trim) {
+        Some(name) if !name.is_empty() && name != "-" && !name.contains('%') => value == name,
+        _ => matches_like(value, pattern),
     }
 }
 

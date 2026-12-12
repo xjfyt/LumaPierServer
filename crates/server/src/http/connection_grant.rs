@@ -16,6 +16,57 @@ use crate::{services, state::AppState};
 
 use super::{middleware::AdminUser, response as resp, security, security_audit::AuditContext};
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuleEdit {
+    allowed_incomings: Option<Vec<services::connection_rules::Rule>>,
+    allowed_outgoings: Option<Vec<services::connection_rules::Rule>>,
+}
+
+fn rules_failure(error: DbErr) -> Response {
+    match error {
+        DbErr::Custom(message) => resp::fail(101, message),
+        other => database_failure(other),
+    }
+}
+
+pub(crate) async fn rules(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path((kind, id)): Path<(i32, i32)>,
+) -> Response {
+    match services::connection_rules::list(&state.db, kind, id).await {
+        Ok(rules) => resp::no_store(resp::success(rules)),
+        Err(error) => rules_failure(error),
+    }
+}
+
+pub(crate) async fn update_rules(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    audit: AuditContext,
+    Path((kind, id)): Path<(i32, i32)>,
+    Json(form): Json<RuleEdit>,
+) -> Response {
+    if form.allowed_incomings.is_none() && form.allowed_outgoings.is_none() {
+        return resp::fail(101, "Specify at least one direction");
+    }
+    audit.subject(id);
+    let result = async {
+        let tx = services::console_roles::authority_transaction(&state.db).await?;
+        services::connection_rules::replace(
+            &tx, kind, id, form.allowed_incomings, form.allowed_outgoings,
+        ).await?;
+        let rules = services::connection_rules::list(&tx, kind, id).await?;
+        tx.commit().await?;
+        Ok(rules)
+    }.await;
+    match result {
+        Ok(rules) => resp::no_store(resp::success(rules)),
+        Err(error) => rules_failure(error),
+    }
+}
+
 pub(crate) async fn list(
     State(state): State<AppState>,
     _admin: AdminUser,
@@ -89,7 +140,12 @@ pub(crate) async fn remove(
     Path(ids): Path<(i32, i32)>,
 ) -> Response {
     audit.subject(ids.1);
-    match grant::Entity::delete_by_id(ids).exec(&state.db).await {
+    let result = async {
+        let tx = services::console_roles::authority_transaction(&state.db).await?;
+        grant::Entity::delete_by_id(ids).exec(&tx).await?;
+        tx.commit().await
+    }.await;
+    match result {
         Ok(_) => resp::success(()),
         Err(error) => database_failure(error),
     }

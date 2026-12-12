@@ -54,6 +54,10 @@ pub fn build(state: AppState) -> Router {
         .route("/api/admin/backups", get(super::remote_backup::status))
         .route("/api/admin/backups/run", post(super::remote_backup::start))
         .route("/api/admin/connection-grants/preview", post(super::connection_grant::preview))
+        .route(
+            "/api/admin/connection-rules/:kind/:id",
+            get(super::connection_grant::rules).put(super::connection_grant::update_rules),
+        )
         .route("/api/admin/connection-grants/:group", get(super::connection_grant::list))
         .route("/api/admin/connection-grants/:group/:device_group", put(super::connection_grant::create).delete(super::connection_grant::remove))
         .route("/api/server/device-admission", post(super::routing_policy::hbbs_device_check))
@@ -128,7 +132,7 @@ pub fn build(state: AppState) -> Router {
         .route("/api/audits/conn", get(pro_api::audits_conn))
         .route("/api/audits/file", get(pro_api::audits_file))
         .route("/api/audits/alarm", get(pro_api::audits_alarm))
-        .route("/api/audits/console", get(pro_api::audits_empty))
+        .route("/api/audits/console", get(pro_api::audits_console))
         .route(
             "/api/device-group/accessible",
             get(api::device_group_accessible),
@@ -370,6 +374,7 @@ fn admin_routes() -> Router<AppState> {
         .route("/api/admin/user/list", get(admin::user_list))
         .route("/api/admin/user/detail/:id", get(admin::user_detail))
         .route("/api/admin/user/create", post(admin::user_create))
+        .route("/api/admin/user/invite", post(pro_api::console_invite))
         .route("/api/admin/user/update", post(admin::user_update))
         .route("/api/admin/user/delete", post(admin::user_delete))
         .route("/api/admin/user/changePwd", post(admin::user_change_pwd))
@@ -541,6 +546,7 @@ fn admin_routes() -> Router<AppState> {
         )
         // login log
         .route("/api/admin/login_log/list", get(admin::login_log_list))
+        .route("/api/admin/login_log/export", get(admin::login_log_export))
         .route("/api/admin/login_log/delete", post(admin::login_log_delete))
         .route(
             "/api/admin/login_log/batchDelete",
@@ -595,6 +601,7 @@ fn admin_routes() -> Router<AppState> {
             put(super::delegated_admin::update_entry),
         )
         .route("/api/admin/console-audit/list", get(super::console_audit::list))
+        .route("/api/admin/console-audit/export", get(super::console_audit::export))
         .route(
             "/api/admin/console-audit/retention",
             get(super::console_audit::retention).put(super::console_audit::set_retention),
@@ -612,6 +619,8 @@ fn admin_routes() -> Router<AppState> {
             "/api/admin/audit_conn/batchDelete",
             post(admin::audit_conn_batch_delete),
         )
+        .route("/api/admin/audit_alarm/list", get(admin::audit_alarm_list))
+        .route("/api/admin/audit_alarm/export", get(admin::audit_alarm_export))
         .route("/api/admin/audit_file/list", get(admin::audit_file_list))
         .route("/api/admin/audit_file/export", get(admin::audit_file_export))
         .route(

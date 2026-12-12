@@ -1,0 +1,149 @@
+use super::*;
+
+#[tokio::test]
+async fn directional_grants_use_the_current_owner_and_preserve_other_directions() {
+    let state = fixture().await;
+    for id in [1, 2] {
+        entity::group::ActiveModel {
+            id: Set(id),
+            name: Set(format!("team-{id}")),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    peer::ActiveModel {
+        id: Set("device-2".into()),
+        uuid: Set("second-uuid".into()),
+        user_id: Set(2),
+        status: Set(1),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let url = "/api/admin/connection-rules/0/1";
+    let edit = json!({"allowed_incomings":[{"type":0,"name":"team-2"}]});
+    let (_, denied) = json_request(&state, "PUT", url, edit.clone(), Some("token-2")).await;
+    assert_ne!(denied["code"], 0);
+    assert!(!allowed(&state, "token-2", "device-1").await);
+    let (_, ok) = json_request(&state, "PUT", url, edit.clone(), Some("token-3")).await;
+    assert_eq!(ok["code"], 0, "{ok}");
+    assert!(allowed(&state, "token-2", "device-1").await);
+    assert!(!allowed(&state, "token-1", "device-2").await);
+    let (_, source) = json_request(
+        &state,
+        "GET",
+        "/api/admin/connection-rules/0/2",
+        json!(null),
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(
+        source["data"]["allowed_outgoings"],
+        json!([{"type":0,"name":"team-1"}])
+    );
+    let (_, bad) = json_request(
+        &state,
+        "PUT",
+        url,
+        json!({
+            "allowed_incomings":[], "allowed_outgoings":[{"type":1,"name":"not-a-group"}]
+        }),
+        Some("token-3"),
+    )
+    .await;
+    assert_ne!(bad["code"], 0);
+    assert!(allowed(&state, "token-2", "device-1").await);
+    let (_, cleared) = json_request(
+        &state,
+        "PUT",
+        "/api/admin/connection-rules/0/2",
+        json!({"allowed_outgoings":[]}),
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(cleared["code"], 0);
+    assert!(!allowed(&state, "token-2", "device-1").await);
+}
+
+#[tokio::test]
+async fn device_group_accepts_named_users_and_shares_legacy_grants() {
+    let state = fixture().await;
+    entity::group::ActiveModel {
+        id: Set(2),
+        name: Set("support".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    entity::device_group::ActiveModel {
+        id: Set(42),
+        name: Set("desk".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    peer::Entity::update_many()
+        .col_expr(peer::Column::UserId, 0.into())
+        .col_expr(peer::Column::GroupId, 42.into())
+        .exec(&state.db)
+        .await
+        .unwrap();
+    let admin = Some("token-3");
+    let url = "/api/admin/connection-rules/1/42";
+    let (_, result) = json_request(
+        &state,
+        "PUT",
+        url,
+        json!({"allowed_incomings":[
+            {"type":2,"name":"user-1"},{"type":0,"name":"support"}
+        ]}),
+        admin,
+    )
+    .await;
+    assert_eq!(result["code"], 0, "{result}");
+    assert!(allowed(&state, "token-1", "device-1").await);
+    assert!(allowed(&state, "token-2", "device-1").await);
+    let directory = "/api/device-group/accessible?current=1&pageSize=100";
+    let peers = "/api/peers?accessible=&status=1&current=1&pageSize=100";
+    for session in ["token-1", "token-2"] {
+        let (status, page) =
+            json_request(&state, "GET", directory, json!(null), Some(session)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page, json!({"total":1,"data":[{"name":"desk"}]}));
+        let (_, page) = json_request(&state, "GET", peers, json!(null), Some(session)).await;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["data"][0]["id"], "device-1");
+    }
+    let (_, ok) = json_request(
+        &state,
+        "DELETE",
+        "/api/admin/connection-grants/2/42",
+        json!(null),
+        admin,
+    )
+    .await;
+    assert_eq!(ok["code"], 0);
+    assert!(allowed(&state, "token-1", "device-1").await);
+    assert!(!allowed(&state, "token-2", "device-1").await);
+    for path in [directory, peers] {
+        let (_, page) = json_request(&state, "GET", path, json!(null), Some("token-2")).await;
+        assert_eq!(page, json!({"total":0,"data":[]}));
+    }
+    services::group::device_group_delete(&state.db, 42)
+        .await
+        .unwrap();
+    entity::device_group::ActiveModel {
+        id: Set(42),
+        name: Set("other".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    assert!(!allowed(&state, "token-1", "device-1").await);
+}
