@@ -32,6 +32,7 @@ pub mod notification_template;
 pub mod oauth;
 pub mod overview;
 pub mod peer;
+pub(crate) mod pro_roles;
 pub mod record_file;
 pub mod record_storage;
 pub(crate) mod remote_backup;

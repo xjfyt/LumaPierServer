@@ -42,17 +42,19 @@ struct Scope {
 }
 
 async fn scope(db: &impl ConnectionTrait, actor: Actor) -> Result<Scope, Error> {
-    if let ConsoleRole::ScopedAdministrator {
-        group_ids,
-        collection_ids,
-    } = console_roles::for_user(db, actor.user_id).await?
-    {
-        Ok(Scope {
+    match console_roles::for_user(db, actor.user_id).await? {
+        ConsoleRole::ScopedAdministrator {
+            group_ids,
+            collection_ids,
+        } => Ok(Scope {
             groups: group_ids,
             collections: collection_ids,
-        })
-    } else {
-        Err(Error::Denied)
+        }),
+        ConsoleRole::Combined { user_group_ids, .. } if !user_group_ids.is_empty() => Ok(Scope {
+            groups: user_group_ids,
+            collections: Vec::new(),
+        }),
+        _ => Err(Error::Denied),
     }
 }
 
@@ -214,20 +216,26 @@ async fn scoped_collection(
         .ok_or(Error::Denied)
 }
 
-fn ordinary_group_users(group_id: i32, backend: DbBackend) -> Select<user::Entity> {
-    let user_id = Expr::col((user::Entity, user::Column::Id));
-    let role_key: SimpleExpr = if backend == DbBackend::MySql {
-        Func::cust(Alias::new("CONCAT"))
-            .args([Expr::value(console_roles::KEY_PREFIX), user_id.into()])
-            .into()
-    } else {
-        Expr::val(console_roles::KEY_PREFIX)
-            .binary(BinOper::Custom("||"), user_id.cast_as(Alias::new("TEXT")))
+pub(super) fn ordinary_group_users(group_id: i32, backend: DbBackend) -> Select<user::Entity> {
+    let has_role = |prefix: &'static str| {
+        let user_id = Expr::col((user::Entity, user::Column::Id));
+        let key: SimpleExpr = if backend == DbBackend::MySql {
+            Func::cust(Alias::new("CONCAT"))
+                .args([Expr::value(prefix), user_id.into()])
+                .into()
+        } else {
+            Expr::val(prefix).binary(BinOper::Custom("||"), user_id.cast_as(Alias::new("TEXT")))
+        };
+        Expr::col((system_setting::Entity, system_setting::Column::Key)).eq(key)
     };
     let privileged = Query::select()
         .column(system_setting::Column::Id)
         .from(system_setting::Entity)
-        .and_where(Expr::col((system_setting::Entity, system_setting::Column::Key)).eq(role_key))
+        .cond_where(
+            Condition::any()
+                .add(has_role(console_roles::KEY_PREFIX))
+                .add(has_role(super::pro_roles::Kind::Admin.member_prefix())),
+        )
         .to_owned();
     user::Entity::find()
         .filter(user::Column::GroupId.eq(group_id))
