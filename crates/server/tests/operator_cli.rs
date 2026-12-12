@@ -114,19 +114,18 @@ async fn backup_snapshots_committed_wal_data_and_preserves_an_existing_destinati
     .await
     .unwrap();
 
-    let arguments = [
-        "database",
-        "backup",
-        "--output",
-        "a backup ' #?.dir",
-        "--json",
-    ];
+    let destination = if cfg!(windows) {
+        "a backup ' #%.dir"
+    } else {
+        "a backup ' #?.dir"
+    };
+    let arguments = ["database", "backup", "--output", destination, "--json"];
     let mut command = directory.command(&arguments);
     let output = tokio::task::spawn_blocking(move || command.output().unwrap())
         .await
         .unwrap();
     let result = json(output, 0);
-    let backup = directory.0.join("a backup ' #?.dir");
+    let backup = directory.0.join(destination);
     let snapshot = backup.join("rustdeskapi.db");
     let manifest: Value =
         serde_json::from_slice(&fs::read(backup.join("manifest.json")).unwrap()).unwrap();

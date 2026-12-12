@@ -607,6 +607,9 @@ mod tests {
         };
         let location = location_for(&cfg, "resources", "incoming_123.webm").unwrap();
         assert_eq!(location.backend, RECORD_STORAGE_LOCAL);
-        assert_eq!(location.key, "/var/record/incoming_123.webm");
+        assert_eq!(
+            PathBuf::from(location.key),
+            PathBuf::from("/var/record/incoming_123.webm")
+        );
     }
 }

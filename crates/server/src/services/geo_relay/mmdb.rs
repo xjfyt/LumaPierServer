@@ -601,10 +601,8 @@ fn replace_with_backup(
 }
 
 fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    #[cfg(not(unix))]
-    if target.exists() {
-        std::fs::remove_file(target)?;
-    }
+    // Both Unix and Windows support replacing a file with a same-directory rename.
+    // Unlinking the destination first loses the working database if the move fails.
     std::fs::rename(source, target)
 }
 
@@ -638,11 +636,18 @@ fn backup_path(target: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
+#[cfg(not(windows))]
 fn sync_directory(directory: &Path) -> Result<(), String> {
     let file = std::fs::File::open(directory)
         .map_err(|error| format!("cannot open MMDB directory for sync: {error}"))?;
     file.sync_all()
         .map_err(|error| format!("cannot sync MMDB directory: {error}"))
+}
+
+#[cfg(windows)]
+fn sync_directory(_directory: &Path) -> Result<(), String> {
+    // Windows cannot fsync a directory. Each staged file is synced before rename.
+    Ok(())
 }
 
 fn format_system_time(time: SystemTime) -> String {
@@ -790,11 +795,13 @@ mod tests {
         std::fs::write(&target, b"old").unwrap();
         std::fs::write(&temporary, b"new").unwrap();
 
-        replace_with_backup(&temporary, &target, MmdbKind::Country).unwrap();
+        assert_eq!(replace_with_backup(&temporary, &target, MmdbKind::Country).unwrap(), None);
 
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert_eq!(std::fs::read(backup_path(&target)).unwrap(), b"old");
         assert!(!temporary.exists());
+        assert!(atomic_replace(&temporary, &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }
