@@ -77,6 +77,8 @@ pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     )
     .await?;
     group::Entity::delete_by_id(id).exec(&transaction).await?;
+    super::pro_groups::clear_note(&transaction, id).await?;
+    super::connection_rules::remove(&transaction, super::connection_rules::USER_GROUP, id).await?;
     for collection_id in affected {
         address_book::clear_unshared_delegation(&transaction, collection_id).await?;
     }
@@ -172,6 +174,7 @@ pub async fn device_group_update(
 pub async fn device_group_delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     let transaction = super::console_roles::authority_transaction(db).await?;
     device_group::Entity::delete_by_id(id).exec(&transaction).await?;
+    super::connection_rules::remove(&transaction, super::connection_rules::DEVICE_GROUP, id).await?;
     super::console_roles::remove_scope(
         &transaction,
         super::console_roles::RemovedScope::DeviceGroup(id),

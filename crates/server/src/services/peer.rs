@@ -133,10 +133,13 @@ pub(crate) async fn update_in_groups(
     if !actor.is_some_and(|actor| actor.is_enabled() && !actor.is_admin()) {
         return Ok(false);
     }
-    let ConsoleRole::DeviceGroupOperator { group_ids } =
-        console_roles::for_user(&transaction, actor_id).await?
-    else {
-        return Ok(false);
+    let group_ids = match console_roles::for_user(&transaction, actor_id).await? {
+        ConsoleRole::DeviceGroupOperator { group_ids }
+        | ConsoleRole::Combined {
+            device_group_ids: group_ids,
+            ..
+        } if !group_ids.is_empty() => group_ids,
+        _ => return Ok(false),
     };
     if let Some(id) = destination {
         if !group_ids.contains(&id)
@@ -227,18 +230,50 @@ pub async fn list_filtered(
     list_filtered_in_groups(db, page, page_size, f, None).await
 }
 
+pub(crate) struct DirectoryFilter<'a> {
+    pub scope: Option<&'a [i32]>,
+    pub group_id: Option<i32>,
+    pub online: Option<bool>,
+    pub version: Option<String>,
+    pub os: Option<String>,
+    pub sort: peer::Column,
+    pub order: Order,
+}
+
 pub(crate) async fn list_filtered_in_groups(
     db: &DatabaseConnection,
     page: u64,
     page_size: u64,
     f: PeerFilters,
-    group_ids: Option<&[i32]>,
+    directory: Option<DirectoryFilter<'_>>,
 ) -> Result<PeerListResult, DbErr> {
     let (page, page_size) = paginate(page, page_size);
     let mut q = peer::Entity::find();
-    if let Some(ids) = group_ids {
-        q = q.filter(peer::Column::GroupId.in_subquery(existing_groups(ids)));
-    }
+    let (sort, order) = if let Some(filters) = directory {
+        if let Some(ids) = filters.scope {
+            q = q.filter(peer::Column::GroupId.in_subquery(existing_groups(ids)));
+        }
+        if let Some(id) = filters.group_id {
+            q = q.filter(peer::Column::GroupId.eq(id));
+        }
+        if let Some(online) = filters.online {
+            let cutoff = chrono::Utc::now().timestamp() - super::overview::ONLINE_WINDOW_SECONDS;
+            q = q.filter(if online {
+                peer::Column::LastOnlineTime.gte(cutoff)
+            } else {
+                peer::Column::LastOnlineTime.lt(cutoff)
+            });
+        }
+        if let Some(version) = filters.version.filter(|v| !v.is_empty()) {
+            q = q.filter(peer::Column::Version.contains(version));
+        }
+        if let Some(os) = filters.os.filter(|v| !v.is_empty()) {
+            q = q.filter(peer::Column::Os.contains(os));
+        }
+        (filters.sort, filters.order)
+    } else {
+        (peer::Column::RowId, Order::Asc)
+    };
     if let Some(uid) = f.user_id {
         q = q.filter(peer::Column::UserId.eq(uid));
     }
@@ -273,8 +308,11 @@ pub(crate) async fn list_filtered_in_groups(
         q = q.filter(peer::Column::Alias.contains(&v));
     }
     let total = q.clone().count(db).await? as i64;
+    q = q.order_by(sort, order);
+    if !matches!(sort, peer::Column::RowId) {
+        q = q.order_by_asc(peer::Column::RowId);
+    }
     let list = q
-        .order_by_asc(peer::Column::RowId)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all(db)

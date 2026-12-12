@@ -690,6 +690,13 @@ pub async fn delete(db: &DatabaseConnection, u: &user::Model) -> Result<(), Stri
     super::console_roles::clear(&transaction, u.id)
         .await
         .map_err(|e| e.to_string())?;
+    super::connection_rules::remove(&transaction, super::connection_rules::USER, u.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    super::pro_roles::Kind::Control
+        .unlink(&transaction, u.id)
+        .await
+        .map_err(|e| e.to_string())?;
     transaction.commit().await.map_err(|e| e.to_string())?;
     // Unlink related peers (best-effort).
     let _ = crate::services::peer::erase_user_id(db, u.id).await;
