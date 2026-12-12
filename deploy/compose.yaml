@@ -25,6 +25,7 @@ services:
   lumapier:
     image: ${LP_IMAGE:-lumapier-server:local}
     pull_policy: never
+    user: "${LP_UID:-0}:${LP_GID:-0}"
     init: true
     restart: unless-stopped
     stop_grace_period: 30s

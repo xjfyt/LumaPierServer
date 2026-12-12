@@ -13,15 +13,21 @@ concurrency:
   group: lumapier-checks-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUSTDESK_CONSOLE_BUILD_REVISION: ${{ github.sha }}
+
 jobs:
   check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      RUSTDESK_CONSOLE_BUILD_REVISION: ${{ github.sha }}
+    name: Workspace · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -39,6 +45,7 @@ jobs:
           version: 10.34.0
 
       - name: Test and build the console UI
+        shell: bash
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
@@ -47,16 +54,27 @@ jobs:
           grep -q LumaPier ../resources/admin/index.html
 
       - name: Test the Rust workspace and build the API
-        run: |
-          cargo test --workspace --locked
-          cargo build --locked -p rustdesk-console
-
-      - name: Validate fresh deployment settings
         shell: bash
         run: |
-          for script in deploy/*.sh; do bash -n "$script"; done
+          cargo test --workspace --locked --no-fail-fast
+          if [[ $RUNNER_OS == Linux ]]; then
+            cargo build --locked -p rustdesk-console
+          fi
+
+      - name: Validate fresh deployment settings
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for script in deploy/*.sh tools/verify-image.sh; do bash -n "$script"; done
           cp -R deploy "$RUNNER_TEMP/deploy"
           cd "$RUNNER_TEMP/deploy"
+          for args in 'https://example.org' 'bad..example.org' 'example.org 256.0.0.1' 'example.org 127.0.0.1 0'; do
+            read -ra values <<<"$args"
+            if bash prepare.sh "${values[@]}" || [[ -e .env || -e state ]]; then
+              echo 'Reject invalid network arguments before generating any data'
+              exit 1
+            fi
+          done
           bash prepare.sh
           docker compose config --quiet
           if bash prepare.sh >/dev/null 2>&1; then
@@ -65,6 +83,7 @@ jobs:
           fi
 
       - name: Exercise the API with disposable PostgreSQL
+        if: runner.os == 'Linux'
         shell: bash
         env:
           QA_PORT: '32114'

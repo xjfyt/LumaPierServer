@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
 > **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、端口
 
@@ -31,7 +31,24 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查欢迎页地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
 
-## 三、持久化和优先级
+## 三、部署参数
+
+在部署目录编辑 `.env`，用 `docker compose config --quiet` 检查，再执行 `docker compose up -d --wait`。同名环境变量可能覆盖文件值。命令行中避免打印整份配置。
+
+| 变量 | 初始值或来源 | 修改前要确认 |
+| --- | --- | --- |
+| `LP_HOST` | 第一个参数，域名或 IPv4 | 其他客户端能解析并连接。不要写协议、路径或端口 |
+| `LP_BIND` | 第二个参数，本机 IPv4 | 只影响 15、16 和 17 结尾的端口，选择确实属于本机的地址 |
+| `LP_PREFIX` | 第三个参数，默认 211 | 对应 14 至 19 的整组端口空闲。切换后同步客户端和反向代理 |
+| `LP_PUBLIC_API` | 回环 HTTP 地址 | 跨主机使用受信 HTTPS，保留站点根路径 |
+| `LP_WS_ID`、`LP_WS_RELAY` | 两个回环 WebSocket 地址 | 对外地址与代理对应，HTTPS 页面需使用 WSS |
+| `LP_IMAGE` | 源码包默认 `lumapier-server:local`，离线包读取 `image.txt` | 切换时保留旧标签，并核对架构和完整提交号 |
+| `COMPOSE_PROJECT_NAME` | 新部署为 `lumapier-前缀`，恢复时独立生成 | 旧实例保持原项目名，避免同时启动两个项目挂载同一份数据 |
+| `LP_UID`、`LP_GID` | 准备或恢复时的宿主用户与组号 | 应用容器借此写入挂载目录。旧配置缺省为 0，PostgreSQL 使用自身账号 |
+
+服务端镜像按实际平台加载。容器内端口恒定，`LP_PREFIX` 只决定宿主端口和默认下发地址。修改地址后重新导出配置，已分发的文件不会自动变更。
+
+## 四、持久化和优先级
 
 - `prepare.sh` 生成随机 JWT、准入共享值、数据库管理和应用口令。应用使用普通 PostgreSQL 角色 `lumapier`，与数据库管理账号分开。已初始化实例直接改环境文件不会更新数据库内密码。
 - `state/conf/config.yaml` 由首次启动复制。环境变量 `RUSTDESK_API_*` 覆盖对应标量。Compose 明确指定 PostgreSQL。直接运行上游二进制和 `docker-compose.legacy.yaml` 保留独立开发用途的 SQLite 默认值。

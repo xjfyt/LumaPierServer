@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Only run on a fresh CI machine with Docker and an empty runner temp directory.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+repo=$PWD
+scripts=$(realpath "${1:?Pass the checked-out RustDesk res directory}")
+arch=$(docker version --format '{{.Server.Arch}}')
+[[ $arch == amd64 || $arch == arm64 ]]
+name=LumaPier-Server-linux-$arch
+revision=$(git rev-parse HEAD)
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_SHA:-} == "$revision" ]] ||
+    { echo "Use the image workflow on a disposable runner." >&2; exit 1; }
+unset LP_IMAGE LP_UID LP_GID COMPOSE_PROJECT_NAME COMPOSE_FILE
+work=$(mktemp -d "$RUNNER_TEMP"/lumapier-roundtrip-XXXXXXXX)
+(cd release-packages && sha256sum --check "$name.tar.gz.sha256")
+tar -C "$work" -xzf "release-packages/$name.tar.gz"
+cd "$work/$name"
+[[ $(cat REVISION) == "$revision" && ! -e deploy/.env && ! -e deploy/state && ! -e deploy/client ]]
+sha256sum --check images.tar.gz.sha256
+docker image load --input images.tar.gz
+app=$(cat deploy/image.txt)
+[[ $app == "lumapier-server:${revision:0:12}-$arch" ]]
+[[ $(docker image inspect "$app" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') == "$revision" ]]
+for image in "$app" postgres:17.10-alpine; do
+    [[ $(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}') == "linux/$arch" ]]
+done
+
+cd deploy
+bash prepare.sh 127.0.0.1 127.0.0.1 321
+docker compose config --quiet
+mail=
+cleanup() {
+    if [[ -n $mail ]]; then docker stop --timeout 5 "$mail" >/dev/null || true; fi
+    docker compose down --timeout 20
+}
+trap cleanup EXIT
+docker compose up --pull never -d --wait --wait-timeout 120
+[[ $(docker inspect --format '{{.Config.User}}' "$(docker compose ps -q lumapier)") == "$(id -u):$(id -g)" ]]
+[[ $(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(docker compose ps -q postgres)") == 0 ]]
+mail=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-mail \
+    axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec)
+python3 -B "$repo/tools/smoke_console.py" --empty-qa-port 32114 --rustdesk-res "$scripts" --qa-mail-sink
+python3 - <<'PY'
+import json, os, re, urllib.request
+def get(path):
+    with urllib.request.urlopen('http://127.0.0.1:32114'+path, timeout=10) as response:
+        return response.read()
+health = json.loads(get('/health'))
+assert health['revision'] == os.environ['GITHUB_SHA']
+assert health['database']['status'] == 'ok' and health['uptime_seconds'] > 0
+assert re.search(rb'^rustdesk_console_uptime_seconds [1-9]\d*$', get('/metrics'), re.M)
+assert b'main.dart.js' in get('/webclient/')
+assert len(get('/webclient/main.dart.js')) > 100000
+print('PASS  image revision, uptime, metrics, embedded browser client')
+PY
+verify_counts() {
+    docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U lumapier -d lumapier -Atc \
+        'SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM peers),
+                (SELECT count(*) FROM audit_conns), (SELECT count(*) FROM audit_files),
+                (SELECT count(*) FROM audit_alarms);' </dev/null
+}
+before=$(verify_counts)
+[[ $before =~ ^[1-9][0-9]*(\|[1-9][0-9]*){4}$ ]]
+bash backup.sh
+archive=(backups/*.tar.gz)
+[[ ${#archive[@]} == 1 ]]
+python3 restore.py "${archive[0]}" "$work/restored"
+cmp state/signal/id_ed25519.pub "$work/restored/state/signal/id_ed25519.pub"
+cleanup
+trap - EXIT
+mail=
+cd "$work/restored"
+trap cleanup EXIT
+docker compose up --pull never -d --wait --wait-timeout 120
+[[ $(verify_counts) == "$before" ]]
+curl -fsS http://127.0.0.1:32114/api/admin/setup/status |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)["data"]["initialized"]'
+echo "PASS  restored accounts, devices, connection/file/alarm audits, public key and admin state"

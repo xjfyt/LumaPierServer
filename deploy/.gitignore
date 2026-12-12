@@ -5,3 +5,4 @@ client/
 backups/
 compose.override.yaml
 postgres.dump
+image.txt

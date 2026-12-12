@@ -4,7 +4,7 @@
 # Stage 1: build the React + kumo admin web UI (web/) so it can be embedded
 # into the binary. Output lands in resources/admin.
 # ---------------------------------------------------------------------------
-FROM node:20-bookworm-slim AS webui
+FROM node:24-bookworm-slim AS webui
 WORKDIR /app
 COPY web ./web
 COPY docs/self-signed-client.*.md ./docs/
@@ -17,7 +17,7 @@ RUN cd web \
 # ---------------------------------------------------------------------------
 # Stage 2: build the Rust binary with all assets embedded (rust-embed).
 # ---------------------------------------------------------------------------
-FROM rust:1-bookworm AS builder
+FROM rust:1.96.0-bookworm AS builder
 WORKDIR /app
 COPY . .
 COPY --from=webui /app/resources/admin ./resources/admin

@@ -1,0 +1,85 @@
+name: LumaPier Docker images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/lumapier-images.yml
+      - .dockerignore
+      - Dockerfile
+      - Cargo.toml
+      - Cargo.lock
+      - conf/**
+      - crates/**
+      - deploy/**
+      - resources/**
+      - vendor/**
+      - web/**
+      - tools/smoke_*.py
+      - tools/verify-image.sh
+      - docs/02-getting-started/02-offline.md
+      - docs/03-config/01-network.md
+      - docs/05-maintenance/01-recovery.md
+      - docs/self-signed-client.*.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lumapier-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    name: Linux ${{ matrix.arch }} · build and restore
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-24.04}
+          - {arch: arm64, os: ubuntu-24.04-arm}
+    env:
+      ARCH: ${{ matrix.arch }}
+      BUILD_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build the application for this native Docker engine
+        run: |
+          set -euo pipefail
+          test "$(docker version --format '{{.Server.Arch}}')" = "$ARCH"
+          export LP_IMAGE="lumapier-server:${GITHUB_SHA:0:12}-$ARCH"
+          bash deploy/package.sh
+          docker pull postgres:17.10-alpine
+          bash deploy/offline.sh
+      - name: Check out the compatible client scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: xjfyt/lumapier
+          ref: 41fb7b97178c0d233849f3e8679b048f061f1ced
+          persist-credentials: false
+          sparse-checkout: res
+          path: client-scripts
+      - name: Verify offline installation, Pro scripts and backup recovery
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/python" -m pip install --disable-pip-version-check requests==2.34.2
+          export PATH="$RUNNER_TEMP/qa/bin:$PATH"
+          bash tools/verify-image.sh client-scripts/res
+          (cd release-packages && sha256sum --check "LumaPier-Server-linux-$ARCH.tar.gz.sha256")
+      - name: Upload only the clean deployment archive and its checksum
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: LumaPier-Server-linux-${{ matrix.arch }}
+          path: |
+            release-packages/LumaPier-Server-linux-${{ matrix.arch }}.tar.gz
+            release-packages/LumaPier-Server-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true

@@ -3,11 +3,13 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/package.sh`、`deploy/prepare.sh`、`deploy/compose.yaml`<br>
 > **维护提示** — 首次初始化、端口或注册条件变化时更新。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、部署服务
 
-适用新的 Linux amd64 主机。准备 Docker Engine、带 `--wait` 的 Compose v2、Bash、OpenSSL、curl、Git、tar 和 sha256sum。源码构建需要访问 GitHub、npm 与 Rust 依赖仓库。离线环境先按[构建说明](../06-build/01-build.md)导入镜像，再从进入 `deploy` 的步骤开始。
+可选择 Linux x86_64（amd64）或 AArch64（arm64）的原生 Docker 环境。已有归档时按[离线部署和校验](02-offline.md)操作，不需要安装 Rust、Node.js 或 Git。下文展示从源码开始的流程。
+
+准备 Docker Engine、带 `--wait` 的 Compose v2、Bash、OpenSSL、curl、Git、tar、od 和 sha256sum。源码构建需要访问 GitHub、镜像源、npm 与 Rust 依赖仓库。在有 Docker 权限的同一账号下执行。不要将新部署指向已有的业务数据库或运行目录。
 
 ```bash
 git clone https://github.com/xjfyt/lumapier-server.git

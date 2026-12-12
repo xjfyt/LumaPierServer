@@ -13,7 +13,7 @@
 | --- | --- |
 | 00 约定 | [文档和开发规则](00-doc-rules.md) |
 | 01 概览 | [架构、组件和版本](01-overview/01-architecture.md) |
-| 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) |
+| 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) · [双架构离线部署和校验](02-getting-started/02-offline.md) |
 | 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) |
 | 04 功能模块 | [用户、权限、地址簿、策略、审计和设备墙](04-modules/01-console.md) |
 | 05 维护 | [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |

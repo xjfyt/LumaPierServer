@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-[[ -s .env && -s state/postgres/PG_VERSION && -s state/signal/id_ed25519 && -s state/conf/config.yaml ]]
+[[ -s .env && -s state/signal/id_ed25519 && -s state/conf/config.yaml ]]
 id=$(docker compose ps -q lumapier)
 [[ -n $id && $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$id") == "$(realpath state/api)" ]] ||
     { echo 'Select the project running this directory with COMPOSE_PROJECT_NAME.' >&2; exit 1; }
@@ -12,6 +12,7 @@ prefix="lumapier-$(date -u +%Y%m%dT%H%M%SZ)"
 archive="$prefix.tar.gz"
 db=$(docker compose ps -q postgres)
 [[ -n $db && $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$db") == "$(realpath state/postgres)" ]]
+docker compose exec -T postgres test -s /var/lib/postgresql/data/PG_VERSION </dev/null
 [[ ! -e backups/$archive && ! -e backups/$archive.partial ]]
 work=$(mktemp -d backups/.dump-XXXXXXXX)
 finish() {

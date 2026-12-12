@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `Dockerfile`、`deploy/package.sh`、`deploy/install-client.sh`、`web/`<br>
 > **维护提示** — 变更锁文件、运行依赖、信令版本、包格式或 CI 时同步验证。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、开发构建
 
@@ -22,13 +22,34 @@ pwsh -NoProfile -File tools/check-docs.ps1 -Mode docs:check:strict
 
 ## 二、服务端镜像
 
-`bash deploy/package.sh` 从 Docker 的 builder 阶段取得管理后台，下载并核验固定信令包，再生成 `lumapier-server:local`。也可以使用经过验证的本地 Linux amd64 二进制及归档，传入 `LP_BINARY`、`LP_SIGNAL_ARCHIVE` 与 `BUILD_REVISION`。脚本不上传镜像。信令包 SHA-256 由打包脚本固定。仓库根的 Compose 转发至 `deploy/`，使用 `docker compose --env-file deploy/.env up -d --wait` 或直接在部署目录运行。
+在 Linux 原生 Docker 引擎、干净 Git 检出目录中执行。建议先为已有同名镜像另设保留标签。需要 Docker、Git、Bash、curl、tar、gzip 与 GNU coreutils。
 
-离线转移时先校验压缩包，再在 Linux 上运行 `docker load -i images.tar.gz`。确认当前主机不存在需要保留的同名镜像，使用新目录中的部署脚本生成独立配置。不要复制运行中的 `.env`、`state/` 或用户数据作为分发包。
+```bash
+set -e
+test -z "$(git status --porcelain)"
+export BUILD_REVISION="$(git rev-parse HEAD)"
+arch=$(docker version --format '{{.Server.Arch}}')
+export LP_IMAGE="lumapier-server:${BUILD_REVISION:0:12}-$arch"
+bash deploy/package.sh
+docker pull postgres:17.10-alpine
+bash deploy/offline.sh
+(cd release-packages && sha256sum --check "LumaPier-Server-linux-$arch.tar.gz.sha256")
+```
+
+`package.sh` 从 Docker 的 builder 阶段取得管理后台，按 Docker 平台选择 [v0.2.68 信令包](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68) 的 amd64 或 arm64v8 归档，校验固化的 SHA-256 与各二进制 ELF 架构。也可以传入与源码版本匹配的 `LP_BINARY`、`LP_SIGNAL_ARCHIVE` 和 `BUILD_REVISION`。未设置 `LP_IMAGE` 时镜像名为 `lumapier-server:local`。仓库根的 Compose 转发至 `deploy/`，使用 `docker compose --env-file deploy/.env up -d --wait` 或直接在部署目录运行。
+
+`offline.sh` 要求应用镜像的完整提交号与当前检出一致，只从该提交提取部署脚本、许可证和安装文档，再导出对应平台应用及数据库镜像。不同提交使用不同的应用标签。部署端按[离线手册](../02-getting-started/02-offline.md)校验，不要把运行目录或用户数据当作分发包。
+
+### 1、持续集成
+
+- [工作区检查](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier.yml) 在 Linux 和 Windows 分别执行文档、前端与 Rust 测试。Linux 还用一次性 PostgreSQL 运行接口回归。
+- [镜像作业](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml) 使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 分开构建 x86_64 和 ARM64。对应 [Docker 多架构构建](https://docs.docker.com/build/ci/github-actions/multi-platform/) 的原生运行器方案。修改构建输入并推送主分支，或在 Actions 里手动启动。
+- 每台机器都重新导入归档，验证启动、数据库类型、客户端脚本、邮件测试接收器、Web 资源、备份与恢复。只有通过的目标才生成可下载包和校验文件，默认保留 14 天。未自动创建发行版，也不推送镜像仓库。
+- 上游 `build.yml` 用于手动编译独立服务，缺少完整部署所需的信令和数据库镜像。
 
 ## 三、Windows x64
 
-在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/lumapier/blob/c0640735cf9efd83924f974d0eda8e614519b7ba/tools/lumapier-windows/README.md)执行以下命令。
+在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/01-windows.md)执行以下命令。
 
 ```powershell
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package

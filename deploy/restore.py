@@ -83,8 +83,10 @@ def restore(archive: Path, destination: Path):
     (destination / "init-db.sql").chmod(0o644)
     restore_postgres(destination)
     env_file = destination / ".env"
-    lines = [line for line in env_file.read_text().splitlines() if not line.startswith("COMPOSE_PROJECT_NAME=")]
+    local_keys = ("COMPOSE_PROJECT_NAME=", "LP_UID=", "LP_GID=")
+    lines = [line for line in env_file.read_text().splitlines() if not line.startswith(local_keys)]
     lines.append("COMPOSE_PROJECT_NAME=lumapier-restored-" + secrets.token_hex(5))
+    lines.extend((f"LP_UID={os.getuid()}", f"LP_GID={os.getgid()}"))
     env_file.write_text("\n".join(lines) + "\n")
     print("PostgreSQL restored. Signal SQLite integrity verified. The new project is stopped.")
     print("Choose unused host ports in .env before a parallel test.")

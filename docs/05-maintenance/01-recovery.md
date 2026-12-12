@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/backup.sh`、`deploy/restore.py`、`deploy/init-db.sql`<br>
 > **维护提示** — 更换 PostgreSQL 大版本、目录、镜像或升级路径后重做恢复演练。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、先备份
 
@@ -42,7 +42,23 @@ docker compose exec -T postgres psql -U lumapier -d lumapier -c 'SELECT count(*)
 
 ## 三、升级和回退
 
-记录现有 Git 版本、镜像 ID、信令公钥和数据量。给旧镜像保留本地标签，完成备份。先在独立恢复实例试跑新版本。核对无误后才切换原实例。结构升级失败时，使用原版本镜像配合升级前的备份恢复到新目录，避免旧程序读取已升级表结构。
+1. 记录现有 Git 版本、镜像 ID、项目名、信令公钥摘要和关键表行数。在仍然使用旧版的部署目录完成备份。导出当前 Compose 覆盖文件，另存 Windows 基础包及摘要。
+2. 给旧镜像保留独立标签，再按[离线安装说明](../02-getting-started/02-offline.md)导入同架构新包。保留新包的 `REVISION` 和 `deploy/image.txt`。不要在原实例目录重新运行 `prepare.sh`。
+3. 用新包中的 `restore.py` 读入上一步的备份并指定新目录。恢复程序按当前部署账号重写 `LP_UID` 和 `LP_GID`。检查应用目录写权限，PostgreSQL 自行管理数据目录，不要递归改属主。
+4. 在恢复目录的 `.env` 里填入新的 `LP_IMAGE`，将 `LP_HOST`、`LP_BIND` 暂设为 `127.0.0.1`，使用独立前缀，检查已有 API 和 WebSocket 覆盖值。避免测试数据触发外部邮件或回调。先在隔离网络完成验收。
+5. 安排切换窗口，停止写入并做最后一次备份。先停止旧应用再让新实例使用原地址，避免同一身份同时在线。若演练后有新增写入，用最终备份重新恢复。核对 `/health` 的提交号、设备公钥摘要、登录、授权、历史记录、信令和中继。
+6. 切换失败时停止新项目，保留现场，使用原镜像及升级前备份在另一个目录恢复。旧程序不要直接读取已升级的表。切换后已产生的新写入需先评估差异再回退。
+
+记录以下命令的结果便于对账。只在自己的部署目录操作，备份期间若因主机断电导致恢复启动未执行，可先核对挂载目录再执行 `docker compose up -d --wait`。
+
+```bash
+docker compose images
+sha256sum state/signal/id_ed25519.pub
+docker compose exec -T postgres psql -X -U lumapier -d lumapier -v ON_ERROR_STOP=1 -c \
+ 'SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM peers) AS devices,
+         (SELECT count(*) FROM audit_conns) AS connections, (SELECT count(*) FROM audit_files) AS files,
+         (SELECT count(*) FROM audit_alarms) AS alarms'
+```
 
 已有上游 SQLite 业务库需要单独评估迁移、数值主键、用户、密钥和策略一致性。当前工具只支持本版本 PostgreSQL 归档恢复，不提供 SQLite 到 PostgreSQL 的通用迁移。检测到旧管理库时，组合镜像会拒绝直接切换。不要删除旧库来消除提示。
 
