@@ -403,6 +403,10 @@ export function SystemSettingsPage() {
         : "";
   const enabledSmtpConfig = smtpConfigs.data?.find((row) => row.enabled);
   const selectedSmtpConfig = smtpConfigs.data?.find((row) => row.id === emailForm.id);
+  const savedSmtp = normalizeEmailConfig(selectedSmtpConfig);
+  const smtpChanged = (Object.keys(savedSmtp) as (keyof EmailSettingsForm)[])
+    .some((key) => emailForm[key] !== savedSmtp[key]);
+  const smtpReady = !!selectedSmtpConfig && emailForm.id > 0 && !smtpChanged && !saveSmtp.isPending;
   const emailConfigured = Boolean(enabledSmtpConfig?.configured);
   const emailRequired =
     loginForm.require_email_verification ||
@@ -834,7 +838,7 @@ export function SystemSettingsPage() {
                       variant="secondary"
                       className="w-full sm:w-auto"
                       loading={enableSmtp.isPending}
-                      disabled={enableSmtp.isPending}
+                      disabled={enableSmtp.isPending || !smtpReady}
                       onClick={() => enableSmtp.mutate(emailForm.id)}
                     >
                       <CheckCircle size={16} />
@@ -978,15 +982,18 @@ export function SystemSettingsPage() {
                         type="button"
                         variant="secondary"
                         loading={testEmailMutation.isPending}
-                        disabled={
-                          testEmailMutation.isPending || emailForm.id <= 0
-                        }
+                        disabled={testEmailMutation.isPending || !smtpReady}
                         onClick={() => testEmailMutation.mutate()}
                       >
                         <PaperPlaneTilt size={16} />
                         {t("sendTestEmail")}
                       </Button>
                     </div>
+                    {smtpChanged && (
+                      <span role="status" className="mt-1 block text-xs text-kumo-subtle">
+                        {t("smtpConfigFormHint")}
+                      </span>
+                    )}
                   </label>
                 </div>
 
