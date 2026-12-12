@@ -146,6 +146,26 @@ class Console:
 
     def verify(self, scripts=None, *, qa_mail_sink=False, qa_notification_sink=False):
         check(self.initialized_here, "Refusing to run outside a newly initialized QA instance")
+        configuration = self.admin("config/server")
+        fields = {"id_server", "relay_server", "api_server", "ws_host", "ws_id_host", "ws_relay_host", "key"}
+        managed = configuration["managed_fields"]
+        prefix = "RUSTDESK_API_RUSTDESK_"
+        check(isinstance(managed, dict) and set(managed) <= fields
+              and all(isinstance(configuration[name], str) for name in fields)
+              and all(source == prefix + name.upper() or (name == "key" and source == prefix + "KEY_FILE")
+                      for name, source in managed.items()), "Unexpected deployment configuration metadata")
+        check(self.admin("config/server", configuration, method="PATCH") == configuration,
+              "An unchanged full configuration was not preserved")
+        check(self.admin("config/server", {"ws_host": configuration["ws_host"]}, method="PATCH") == configuration,
+              "A sparse edit reset other deployment fields")
+        if managed:
+            field = next(iter(managed))
+            mixed = {name: "qa.invalid" for name in fields - set(managed)}
+            mixed[field] = "" if configuration[field].strip() else "qa.invalid"
+            rejected = self.request("/api/admin/config/server", mixed, admin=True, method="PATCH")
+            check(rejected["code"] == 101 and managed[field] in rejected["message"]
+                  and self.admin("config/server") == configuration, "Managed field changed or edit was not atomic")
+        print(f"PASS  partial deployment configuration updates and {len(managed)} managed fields", flush=True)
         stamp = secrets.token_hex(3)
         team = "support-" + stamp
         devices = "stations-" + stamp

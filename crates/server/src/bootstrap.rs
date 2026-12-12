@@ -35,7 +35,7 @@ use crate::support::admin_config::{AdminConfigStore, AdminPanelConfig};
 use crate::support::jwt::Jwt;
 use crate::support::login_limiter::{LoginLimiter, SecurityPolicy};
 use crate::support::record_storage_config::RecordStorageConfigStore;
-use crate::support::webclient_config::{WebClientConfig, WebClientConfigStore};
+use crate::support::webclient_config::WebClientConfigStore;
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
@@ -1769,9 +1769,9 @@ pub async fn build_state(config: Config, config_path: PathBuf) -> anyhow::Result
             config_path.clone(),
             admin_panel_config,
         )),
-        webclient_config: Arc::new(WebClientConfigStore::new(
+        webclient_config: Arc::new(WebClientConfigStore::from_server(
             config_path.clone(),
-            WebClientConfig::from(&config.rustdesk),
+            &config.rustdesk,
         )),
         record_storage_config: Arc::new(
             RecordStorageConfigStore::new(config_path, record_storage)

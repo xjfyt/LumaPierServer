@@ -373,6 +373,8 @@ pub struct Rustdesk {
     pub key: String,
     #[serde(rename = "key-file")]
     pub key_file: String,
+    #[serde(skip)]
+    pub(crate) key_loaded_from_file: bool,
     pub personal: i32,
     #[serde(rename = "webclient-magic-queryonline")]
     pub webclient_magic_queryonline: i32,
@@ -392,6 +394,7 @@ impl Rustdesk {
         }
         if !self.key_file.is_empty() {
             if let Ok(b) = std::fs::read_to_string(&self.key_file) {
+                self.key_loaded_from_file = !b.trim().is_empty();
                 self.key = b;
             }
         }

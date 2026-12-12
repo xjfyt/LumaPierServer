@@ -28,7 +28,7 @@ use crate::services::user::{LoginProof, AUTH_ENROLLMENT, AUTH_TOTP};
 use crate::state::AppState;
 use crate::support::admin_config::{AdminPanelConfig, logo_is_valid};
 use crate::support::record_storage_config::RecordStorageConfigForm;
-use crate::support::webclient_config::WebClientConfig;
+use crate::support::webclient_config::{UpdateError, WebClientConfig, WebClientPatch};
 
 pub fn list_json<T: serde::Serialize>(
     list: Vec<T>,
@@ -872,18 +872,25 @@ async fn send_test_email_response(
 }
 
 pub async fn config_server(State(state): State<AppState>, _user: BackendUser) -> Response {
-    resp::success(state.webclient_config.get().await)
+    let config = state.webclient_config.get().await;
+    resp::no_store(resp::success(state.webclient_config.view(config)))
 }
 
 pub async fn config_server_update(
     State(state): State<AppState>,
     AcceptLang(lang): AcceptLang,
     _user: AdminUser,
-    Json(f): Json<WebClientConfig>,
+    Json(f): Json<WebClientPatch>,
 ) -> Response {
     match state.webclient_config.update(f).await {
-        Ok(cfg) => resp::success(cfg),
-        Err(e) => resp::fail(101, format!("{}{}", state.tr(&lang, "OperationFailed"), e)),
+        Ok(cfg) => resp::no_store(resp::success(state.webclient_config.view(cfg))),
+        Err(UpdateError::Managed(variable)) => resp::fail(
+            101,
+            format!("{} ({variable})", state.tr(&lang, "WebClientManaged")),
+        ),
+        Err(UpdateError::Storage(e)) => {
+            resp::fail(101, format!("{}{}", state.tr(&lang, "OperationFailed"), e))
+        }
     }
 }
 
