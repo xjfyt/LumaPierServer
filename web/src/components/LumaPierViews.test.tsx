@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { consoleTitle } from "../lib/adminTitle";
 import { DeviceStatusWall } from "./DeviceStatusWall";
+import { FileAuditTotals } from "./FileAuditDetails";
 import { ActivityTrend } from "./ActivityTrend";
 import { ControlSummary } from "../features/roles/ControlSummary";
 import { WelcomeConfiguration, type ClientConfiguration } from "./WelcomeConfiguration";
@@ -18,6 +19,15 @@ vi.mock("react-i18next", () => ({
 }));
 
 afterEach(() => vi.useRealTimers());
+
+it("keeps truncated file previews separate from partial, zero and unknown totals", () => {
+  const totals = (row: Record<string, unknown>) => renderToStaticMarkup(<FileAuditTotals row={row} />);
+  const full = totals({ file_count: 25, files_truncated: true, size_bytes: "2500", size_is_partial: false });
+  expect(full).not.toContain("fileAuditPartialSize");
+  expect(totals({ file_count: 3, size_bytes: "0", size_is_partial: true })).toContain("fileAuditPartialSize");
+  expect(totals({ file_count: 1, size_bytes: "0" })).not.toContain("fileAuditSizeUnknown");
+  expect(totals({ file_count: 1, size_bytes: null, size_is_partial: true })).toContain("fileAuditSizeUnknown");
+});
 
 it("shows current controls from the API separately from role-aware personal edits", () => {
   const personal = { deny_keyboard: false, deny_clipboard: true, deny_file: false };

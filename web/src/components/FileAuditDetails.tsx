@@ -90,7 +90,7 @@ export function FileAuditTotals({ row }: { row: AuditRow }) {
   const { t, i18n } = useTranslation();
   const count = typeof row.file_count === "number" ? row.file_count : undefined;
   const hasSize = typeof row.size_bytes === "string";
-  if (count === undefined && !hasSize) return <Missing />;
+  if (count === undefined && !hasSize && row.size_is_partial !== true) return <Missing />;
   return (
     <div className="grid gap-0.5 whitespace-nowrap tabular-nums">
       {count !== undefined && (
@@ -98,8 +98,8 @@ export function FileAuditTotals({ row }: { row: AuditRow }) {
       )}
       <span className="text-kumo-subtle">
         {hasSize ? <>
-          <FileSize bytes={row.size_bytes} />{row.size_is_partial === true && ` · ${t("fileAuditListedSize")}`}
-        </> : <Missing />}
+          <FileSize bytes={row.size_bytes} />{row.size_is_partial === true && ` · ${t("fileAuditPartialSize")}`}
+        </> : t("fileAuditSizeUnknown")}
       </span>
     </div>
   );
@@ -152,7 +152,10 @@ export function FileAuditDetails({ row }: { row: AuditRow }) {
             </dl>
             <section className="space-y-2 border-t border-kumo-line pt-4">
               <h3 className="font-semibold">{t("fileAuditReportedFiles")}</h3>
-              {row.size_is_partial === true && files.length > 0 && (
+              {row.files_truncated === true && (
+                <p className="text-kumo-subtle">{t("fileAuditPreviewHint")}</p>
+              )}
+              {row.size_is_partial === true && (
                 <p className="text-kumo-subtle">{t("fileAuditSampleHint")}</p>
               )}
               {files.length > 0 ? (

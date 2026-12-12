@@ -1,6 +1,7 @@
 """Run trusted, local RustDesk res/ entrypoints against a fresh loopback QA instance."""
 
 import contextlib
+import csv
 import io
 import json
 import re
@@ -348,14 +349,36 @@ def check_deployment(qa, stamp, username, stations, policy):
     print("PASS  deployment defaults, failed assignment rollback and one-use quota recovery", flush=True)
 
 
+def check_file_totals(qa, device, device_uuid):
+    files = [[f"qa-{number}.txt", number] for number in range(1, 26)]
+    qa.request("/api/audit/file", {"id": device, "uuid": device_uuid, "peer_id": "fixture", "type": 0,
+                                   "path": "/tmp/qa-preview", "info": {"num": len(files), "files": files}})
+    query = f"?peer_id={device}&direction=sent&path=qa-preview"
+    page = qa.admin("audit_file/list" + query)
+    check(page["total"] == 1, "Synthetic audit report not found")
+    row = page["list"][0]
+    check(row["peer_id"] == device and row["file_count"] == 25 and row["size_bytes"] == "325"
+          and not row["size_is_partial"] and row["files_truncated"] and len(row["files"]) == 10,
+          "Capped file previews changed the aggregate size")
+    text = qa.request("/api/admin/audit_file/export" + query, admin=True)
+    export = list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
+    check(len(export) == 1 and export[0]["size_bytes"] == "325" and export[0]["size_status"] == "complete"
+          and export[0]["files_truncated"] == "true" and len(json.loads(export[0]["reported_files"])) == 10,
+          "File audit CSV did not match the list")
+    qa.admin("audit_file/delete", {"id": row["id"]})
+    print("PASS  complete file audit totals and bounded previews in list and CSV", flush=True)
+
+
 def check_device(qa, call, stamp, username, stations, policy):
     # Never delete the first QA device. It owns previous audit and personal address book fixtures.
     device = str(100000000 + secrets.randbelow(800000000))
     target = ("--id", device)
     check(call(21, "devices", "view", *target)["total"] == 0, "Device ID already exists")
-    result = qa.request("/api/sysinfo", {"id": device, "uuid": str(uuid.uuid4()), "hostname": "qa",
+    device_uuid = str(uuid.uuid4())
+    result = qa.request("/api/sysinfo", {"id": device, "uuid": device_uuid, "hostname": "qa",
                         "os": "Windows", "username": "qa", "version": "1.5.5"})
     check(result == "SYSINFO_UPDATED", "Synthetic device unavailable")
+    check_file_totals(qa, device, device_uuid)
     call(19, "device-groups", "add-devices", "--name", stations, "--ids", device)
     row = qa.find("peer", "id", device)
     check(row["group_id"] == qa.find("device_group", "name", stations)["id"], "Wrong device group")

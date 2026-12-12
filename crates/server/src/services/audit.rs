@@ -1136,6 +1136,7 @@ mod tests {
         assert_eq!(detail["file_count"], 3);
         assert_eq!(detail["size_bytes"], "1024");
         assert_eq!(detail["size_is_partial"], true);
+        assert_eq!(detail["files_truncated"], false);
         assert_eq!(
             detail["files"],
             json!([{ "name": "report.txt", "size_bytes": "1024" }])
@@ -1151,6 +1152,36 @@ mod tests {
         assert!(exported
             .contains("\"/tmp/report.txt\",\"true\",\"received\",\"3\",\"1024\",\"partial\""));
         assert_eq!(file_list_with_details(&db, search).await.unwrap().total, 1);
+    }
+
+    #[tokio::test]
+    async fn file_totals_cover_the_entire_report_and_flag_incomplete_sizes() {
+        let db = setup_audit_db().await;
+        let mut files: Vec<_> = (1..=25).map(|n| json!([format!("{n}.txt"), n])).collect();
+        record_file_event(&db, &json!({
+            "id": "host", "type": 0, "info": { "num": 25, "files": files }
+        })).await.unwrap();
+        let reports = file_list_with_details(&db, FileSearch::default()).await.unwrap();
+        let report = serde_json::to_value(&reports.list[0]).unwrap();
+        assert_eq!(report["files"].as_array().unwrap().len(), 10);
+        assert_eq!(report["files_truncated"], true);
+        assert_eq!(report["size_bytes"], "325");
+        assert_eq!(report["size_is_partial"], false);
+        let csv = file_export(&db, &FileSearch::default()).await.unwrap();
+        assert!(csv.contains("\"sent\",\"25\",\"325\",\"complete\""));
+        assert!(csv.lines().next().unwrap().ends_with("\"files_truncated\""));
+        assert!(csv.lines().nth(1).unwrap().ends_with("\"true\""));
+
+        let mut row = only_file_row(&db).await;
+        files[24] = json!(["missing.txt", null]);
+        row.info = json!({"files":files}).to_string();
+        let incomplete = FileAuditRow::from_row(row.clone());
+        assert_eq!(incomplete.size_bytes.as_deref(), Some("300"));
+        assert!(incomplete.size_is_partial);
+        files[24] = json!(["large.txt", u64::MAX]);
+        row.info = json!({"files":files}).to_string();
+        let overflow = FileAuditRow::from_row(row);
+        assert!(overflow.size_bytes.is_none() && overflow.size_is_partial);
     }
 
     #[tokio::test]
@@ -1297,6 +1328,7 @@ pub struct FileAuditRow {
     file_count: Option<u64>,
     size_bytes: Option<String>,
     size_is_partial: bool,
+    files_truncated: bool,
     files: Vec<FileAuditEntry>,
 }
 
@@ -1325,12 +1357,14 @@ impl FileAuditRow {
             _ => None,
         };
         let entries = info["files"].as_array();
+        const PREVIEW_LIMIT: usize = 10;
+        let files_truncated = entries.is_some_and(|entries| entries.len() > PREVIEW_LIMIT);
         let mut files = Vec::new();
         let mut sizes = 0u64;
         let mut count_with_size = 0;
         let mut size_overflow = false;
         if let Some(entries) = entries {
-            for entry in entries.iter().take(10) {
+            for (index, entry) in entries.iter().enumerate() {
                 let Some(name) = entry.get(0).and_then(JsonValue::as_str) else {
                     continue;
                 };
@@ -1343,14 +1377,17 @@ impl FileAuditRow {
                     }
                     count_with_size += 1;
                 }
-                files.push(FileAuditEntry {
-                    name: name.to_owned(),
-                    size_bytes: size_bytes.map(|size| size.to_string()),
-                });
+                if index < PREVIEW_LIMIT {
+                    files.push(FileAuditEntry {
+                        name: name.to_owned(),
+                        size_bytes: size_bytes.map(|size| size.to_string()),
+                    });
+                }
             }
         }
-        let size_is_partial = file_count != Some(count_with_size)
-            || entries.is_none_or(|raw| raw.len() != files.len());
+        let size_is_partial = size_overflow
+            || file_count != Some(count_with_size)
+            || entries.is_none_or(|raw| raw.len() as u64 != count_with_size);
         let size_bytes = (!size_overflow
             && (count_with_size > 0 || (!size_is_partial && file_count == Some(0))))
         .then(|| sizes.to_string());
@@ -1361,6 +1398,7 @@ impl FileAuditRow {
             file_count,
             size_bytes,
             size_is_partial,
+            files_truncated,
             files,
         }
     }
@@ -1712,6 +1750,7 @@ pub(crate) async fn file_export(
             "updated_at_utc",
             "created_at_local",
             "updated_at_local",
+            "files_truncated",
         ],
         |csv, row| {
             let report = FileAuditRow::from_row(row);
@@ -1745,6 +1784,7 @@ pub(crate) async fn file_export(
                 &csv_time(row.updated_at),
                 &csv_local_time(row.created_at, zone),
                 &csv_local_time(row.updated_at, zone),
+                &report.files_truncated.to_string(),
             ])
         },
     )
