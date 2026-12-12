@@ -2,7 +2,7 @@
 
 use sea_orm::*;
 
-use ::entity::peer;
+use ::entity::{peer, user};
 
 use crate::services::{now, paginate};
 
@@ -230,8 +230,49 @@ pub async fn list_filtered(
     list_filtered_in_groups(db, page, page_size, f, None).await
 }
 
+pub(crate) enum DirectoryScope<'a> {
+    DeviceGroups(&'a [i32]),
+    Accessible(&'a user::Model),
+}
+
+async fn accessible_devices(
+    db: &DatabaseConnection,
+    caller: &user::Model,
+) -> Result<Condition, DbErr> {
+    let scope = super::connection_rules::directory(db, caller).await?;
+    let mut visible = Condition::any().add(peer::Column::UserId.eq(caller.id));
+    let enabled_owners = user::Entity::find()
+        .select_only()
+        .column(user::Column::Id)
+        .filter(user::Column::Status.eq(user::STATUS_ENABLE));
+    if !scope.user_groups.is_empty() {
+        let owners = enabled_owners.clone()
+            .filter(user::Column::GroupId.is_in(scope.user_groups))
+            .into_query();
+        visible = visible.add(peer::Column::UserId.in_subquery(owners));
+    }
+    if !scope.device_groups.is_empty() {
+        visible = visible.add(
+            Condition::all()
+                .add(peer::Column::GroupId.is_in(scope.device_groups))
+                .add(Condition::any()
+                    .add(peer::Column::UserId.eq(0))
+                    .add(peer::Column::UserId.in_subquery(enabled_owners.into_query()))),
+        );
+    }
+    // The signal server also rejects empty or overlong IDs before evaluating grants.
+    let valid_id = match db.get_database_backend() {
+        DbBackend::Sqlite => "length(CAST(id AS BLOB)) BETWEEN 1 AND 128",
+        _ => "OCTET_LENGTH(id) BETWEEN 1 AND 128",
+    };
+    Ok(Condition::all()
+        .add(peer::Column::Status.eq(user::STATUS_ENABLE))
+        .add(sea_orm::sea_query::Expr::cust(valid_id))
+        .add(visible))
+}
+
 pub(crate) struct DirectoryFilter<'a> {
-    pub scope: Option<&'a [i32]>,
+    pub scope: Option<DirectoryScope<'a>>,
     pub group_id: Option<i32>,
     pub online: Option<bool>,
     pub version: Option<String>,
@@ -250,8 +291,12 @@ pub(crate) async fn list_filtered_in_groups(
     let (page, page_size) = paginate(page, page_size);
     let mut q = peer::Entity::find();
     let (sort, order) = if let Some(filters) = directory {
-        if let Some(ids) = filters.scope {
-            q = q.filter(peer::Column::GroupId.in_subquery(existing_groups(ids)));
+        if let Some(scope) = filters.scope {
+            q = q.filter(match scope {
+                DirectoryScope::DeviceGroups(ids) => Condition::all()
+                    .add(peer::Column::GroupId.in_subquery(existing_groups(ids))),
+                DirectoryScope::Accessible(caller) => accessible_devices(db, caller).await?,
+            });
         }
         if let Some(id) = filters.group_id {
             q = q.filter(peer::Column::GroupId.eq(id));

@@ -207,6 +207,12 @@ def check_roles(call, stamp, username):
         check(call(base, script, "view", *target)["total"] == 0, "Deleted role still visible")
 
 
+def reject_mixed_batch(qa, method, path, body):
+    response = qa.http.request(method, qa.url + path, json=body, timeout=20,
+                               allow_redirects=False, headers={"Authorization": "Bearer " + qa.token})
+    check(response.status_code == 400 and response.json().get("error"), "Mixed batch was not rejected")
+
+
 def check_account(qa, call, username, team, other_team):
     name = ("--name", username)
     password = secrets.token_urlsafe(20)
@@ -227,6 +233,10 @@ def check_account(qa, call, username, team, other_team):
     check(qa.admin(sessions)["total"] == 0, "Synthetic login was not revoked")
     qa.admin("user/security", {"id": row["id"], "email_verification_enabled": True,
                                "login_device_verification_enabled": True})
+    reject_mixed_batch(qa, "PUT", "/api/users/tfa/totp/enforce",
+                       {"user_guids": [str(row["id"]), "2147483647"], "enforce": True})
+    check(not qa.find("user", "username", username)["tfa_enforced"], "Partial TOTP policy update")
+    print("PASS  TOTP policy batch rollback", flush=True)
     call(7, "users", "enable-2fa-enforce", *name, "--web-console-url", qa.url)
     call(8, "users", "disable-email-verification", *name)
     for reset in [False, True]:
@@ -265,6 +275,10 @@ def check_device(qa, call, stamp, username, stations, policy):
     assignments = ("--peers", device, "--users", username, "--device-groups", stations)
     call(46, "strategies", "assign", "--name", policy, *assignments)
     effective = f"peer/effective-strategy/{row['row_id']}"
+    reject_mixed_batch(qa, "POST", "/api/strategies/assign",
+                       {"peers": [rows["data"][0]["guid"]], "users": ["2147483647"]})
+    check(qa.admin(effective)["source"] == "peer", "Mixed unassignment changed the effective policy")
+    print("PASS  strategy batch rollback", flush=True)
     for source, option, value in [
         ("peer", "--peers", device),
         ("user", "--users", username),

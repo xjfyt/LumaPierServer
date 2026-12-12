@@ -45,9 +45,10 @@ impl Node {
         format!("{}{}:{}", self.prefix(), to.0, to.1)
     }
 
-    async fn check_group(self, db: &impl ConnectionTrait) -> Result<(), DbErr> {
+    async fn check_principal(self, db: &impl ConnectionTrait) -> Result<(), DbErr> {
         let exists = self.1 > 0
             && match self.0 {
+                USER => user::Entity::find_by_id(self.1).one(db).await?.is_some(),
                 USER_GROUP => group::Entity::find_by_id(self.1).one(db).await?.is_some(),
                 DEVICE_GROUP => device_group::Entity::find_by_id(self.1)
                     .one(db)
@@ -58,7 +59,7 @@ impl Node {
         if exists {
             Ok(())
         } else {
-            Err(DbErr::Custom("Select an existing group".into()))
+            Err(DbErr::Custom("Select an existing user or group".into()))
         }
     }
 }
@@ -151,7 +152,7 @@ async fn save(tx: &DatabaseTransaction, from: Node, to: Node) -> Result<(), DbEr
     console_roles::write_setting(tx, from.edge(to), "true".into()).await
 }
 
-/// Callers hold the shared authority transaction until the whole group edit succeeds.
+/// Callers hold the shared authority transaction until the whole edit succeeds.
 pub(crate) async fn replace(
     tx: &DatabaseTransaction,
     kind: i32,
@@ -160,7 +161,10 @@ pub(crate) async fn replace(
     outgoing: Option<Vec<Rule>>,
 ) -> Result<(), DbErr> {
     let node = Node(kind, id);
-    node.check_group(tx).await?;
+    node.check_principal(tx).await?;
+    if kind == USER && incoming.is_some() {
+        return Err(DbErr::Custom("Users can only have outgoing grants".into()));
+    }
     if kind == DEVICE_GROUP && outgoing.as_ref().is_some_and(|rules| !rules.is_empty()) {
         return Err(DbErr::Custom(
             "Device groups cannot initiate connections".into(),
@@ -171,7 +175,7 @@ pub(crate) async fn replace(
         None => None,
     };
     let targets = match outgoing {
-        Some(rules) if kind == USER_GROUP => Some(resolve(tx, rules, false).await?),
+        Some(rules) if kind != DEVICE_GROUP => Some(resolve(tx, rules, false).await?),
         _ => None,
     };
     if let (Some(sources), Some(targets)) = (&sources, &targets) {
@@ -201,10 +205,12 @@ pub(crate) async fn replace(
             .filter(setting::Column::Key.starts_with(node.prefix()))
             .exec(tx)
             .await?;
-        grant::Entity::delete_many()
-            .filter(grant::Column::UserGroupId.eq(id))
-            .exec(tx)
-            .await?;
+        if kind == USER_GROUP {
+            grant::Entity::delete_many()
+                .filter(grant::Column::UserGroupId.eq(id))
+                .exec(tx)
+                .await?;
+        }
         for to in targets {
             save(tx, node, to).await?;
         }
@@ -263,32 +269,34 @@ async fn names(db: &impl ConnectionTrait, nodes: BTreeSet<Node>) -> Result<Vec<R
 
 pub(crate) async fn list(db: &impl ConnectionTrait, kind: i32, id: i32) -> Result<Rules, DbErr> {
     let node = Node(kind, id);
-    node.check_group(db).await?;
+    node.check_principal(db).await?;
     let mut incoming = BTreeSet::new();
     let mut outgoing = BTreeSet::new();
-    let rows = grant::Entity::find()
-        .filter(if kind == USER_GROUP {
-            grant::Column::UserGroupId.eq(id)
-        } else {
-            grant::Column::DeviceGroupId.eq(id)
-        })
-        .all(db)
-        .await?;
-    for row in rows {
-        if kind == USER_GROUP {
-            outgoing.insert(Node(DEVICE_GROUP, row.device_group_id));
-        } else {
-            incoming.insert(Node(USER_GROUP, row.user_group_id));
+    if kind != USER {
+        let rows = grant::Entity::find()
+            .filter(if kind == USER_GROUP {
+                grant::Column::UserGroupId.eq(id)
+            } else {
+                grant::Column::DeviceGroupId.eq(id)
+            })
+            .all(db)
+            .await?;
+        for row in rows {
+            if kind == USER_GROUP {
+                outgoing.insert(Node(DEVICE_GROUP, row.device_group_id));
+            } else {
+                incoming.insert(Node(USER_GROUP, row.user_group_id));
+            }
         }
+    }
+    let mut relevant = Condition::any().add(setting::Column::Key.starts_with(node.prefix()));
+    if kind != USER {
+        relevant = relevant.add(incoming_to(node));
     }
     let keys = setting::Entity::find()
         .select_only()
         .column(setting::Column::Key)
-        .filter(
-            Condition::any()
-                .add(setting::Column::Key.starts_with(node.prefix()))
-                .add(incoming_to(node)),
-        )
+        .filter(relevant)
         .filter(setting::Column::Value.eq("true"))
         .into_tuple::<String>()
         .all(db)

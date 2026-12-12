@@ -1400,7 +1400,7 @@ pub async fn user_send_password_reset(
     }
 }
 
-async fn device_group_names(
+pub(super) async fn device_group_names(
     db: &sea_orm::DatabaseConnection,
     ids: impl Iterator<Item = i32>,
 ) -> Result<std::collections::BTreeMap<i32, String>, sea_orm::DbErr> {
@@ -2620,7 +2620,7 @@ impl PeerQuery {
         self,
         db: &sea_orm::DatabaseConnection,
         user_id: Option<i32>,
-        group_ids: Option<&[i32]>,
+        scope: Option<services::peer::DirectoryScope<'_>>,
     ) -> Result<services::peer::PeerListResult, sea_orm::DbErr> {
         let f = services::peer::PeerFilters {
             user_id,
@@ -2634,7 +2634,7 @@ impl PeerQuery {
         };
         let page = self.page.unwrap_or(0);
         let size = self.page_size.unwrap_or(0);
-        if group_ids.is_none()
+        if scope.is_none()
             && self.group_id.is_none()
             && self.online.is_none()
             && self.version.is_none()
@@ -2662,7 +2662,7 @@ impl PeerQuery {
             }
         };
         let directory = services::peer::DirectoryFilter {
-            scope: group_ids,
+            scope,
             group_id: self.group_id,
             online: self.online,
             version: self.version,
@@ -2705,11 +2705,13 @@ pub async fn peer_list(
     access: DeviceAccess,
     Query(q): Query<PeerQuery>,
 ) -> Response {
-    let group_ids = match &access {
+    let scope = match &access {
         DeviceAccess::Admin => None,
-        DeviceAccess::Operator { group_ids, .. } => Some(group_ids.as_slice()),
+        DeviceAccess::Operator { group_ids, .. } => {
+            Some(services::peer::DirectoryScope::DeviceGroups(group_ids))
+        }
     };
-    match q.list(&state.db, None, group_ids).await {
+    match q.list(&state.db, None, scope).await {
         Ok(r) => peer_list_response(&state.db, r).await,
         Err(e) => resp::fail(101, e.to_string()),
     }

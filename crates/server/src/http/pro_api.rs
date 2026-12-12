@@ -440,55 +440,33 @@ pub async fn strategy_assign(
         },
         None => 0,
     };
-    for peer in f.peers {
-        let Some(p) = find_peer_by_guidish(&state.db, &peer).await else {
-            return resp::error(format!("device not found: {peer}"));
+    let mut targets = std::collections::BTreeSet::new();
+    for guid in f.peers {
+        let Some(device) = find_peer_by_guidish(&state.db, &guid).await else {
+            return resp::error("Device not found");
         };
-        if let Err(e) = services::strategy::assign(
-            &state.db,
-            strategy_id,
-            strategy_assignment::TARGET_PEER,
-            &p.id,
-            services::strategy::DEFAULT_PRIORITY,
-        )
-        .await
-        {
-            return resp::error(e.to_string());
+        if device.id.trim().is_empty() {
+            return resp::error("Invalid device ID");
+        }
+        targets.insert((strategy_assignment::TARGET_PEER, device.id));
+    }
+    for (kind, guids) in [
+        (strategy_assignment::TARGET_USER, f.users),
+        (strategy_assignment::TARGET_DEVICE_GROUP, f.groups),
+    ] {
+        for guid in guids {
+            let Some(id) = guid.parse::<i32>().ok().filter(|id| *id > 0) else {
+                return resp::error("Invalid strategy target");
+            };
+            targets.insert((kind, id.to_string()));
         }
     }
-    for user_guid in f.users {
-        let Some(u) = find_user_by_guidish(&state.db, &user_guid).await else {
-            return resp::error(format!("user not found: {user_guid}"));
-        };
-        if let Err(e) = services::strategy::assign(
-            &state.db,
-            strategy_id,
-            strategy_assignment::TARGET_USER,
-            &u.id.to_string(),
-            services::strategy::DEFAULT_PRIORITY,
-        )
-        .await
-        {
-            return resp::error(e.to_string());
-        }
+    match services::strategy::assign_batch(&state.db, strategy_id, targets).await {
+        Ok(()) => Json(json!({ "success": true })).into_response(),
+        Err(DbErr::Custom(message)) => resp::error(message),
+        Err(DbErr::RecordNotFound(_)) => resp::error("Strategy or target not found"),
+        Err(_) => resp::error("Unable to update strategy assignments"),
     }
-    for group_guid in f.groups {
-        let Some(g) = find_device_group_by_guidish(&state.db, &group_guid).await else {
-            return resp::error(format!("device group not found: {group_guid}"));
-        };
-        if let Err(e) = services::strategy::assign(
-            &state.db,
-            strategy_id,
-            strategy_assignment::TARGET_DEVICE_GROUP,
-            &g.id.to_string(),
-            services::strategy::DEFAULT_PRIORITY,
-        )
-        .await
-        {
-            return resp::error(e.to_string());
-        }
-    }
-    Json(json!({ "success": true })).into_response()
 }
 
 pub async fn user_groups(
@@ -736,7 +714,7 @@ pub struct UserGuidListForm {
     #[serde(default)]
     pub user_guids: Vec<String>,
     #[serde(default)]
-    pub enforce: bool,
+    pub enforce: Option<bool>,
     #[serde(default)]
     pub url: String,
     #[serde(default, rename = "type")]
@@ -746,28 +724,17 @@ pub struct UserGuidListForm {
 pub async fn user_tfa_enforce(
     State(state): State<AppState>,
     user: RustClientUser,
+    audit: AuditContext,
     Json(f): Json<UserGuidListForm>,
 ) -> Response {
     if !user.user.is_admin() {
         return resp::error("Permission denied");
     }
-    for guid in f.user_guids {
-        let Some(row) = find_user_by_guidish(&state.db, &guid).await else {
-            return resp::error(format!("user not found: {guid}"));
-        };
-        if let Err(e) = services::login_security::update_user_login_security(
-            &state.db,
-            &row,
-            f.enforce,
-            row.email_verification_enabled,
-            row.login_device_verification_enabled,
-        )
-        .await
-        {
-            return resp::error(e);
-        }
-    }
-    Json(json!({ "success": true })).into_response()
+    let Some(enforce) = f.enforce else {
+        return resp::error("Specify the TOTP enforcement setting");
+    };
+    let change = services::login_security::VerificationChange::EnforceTotp(enforce);
+    verification_batch(&state, &user, &audit, f.user_guids, change).await
 }
 
 pub async fn user_disable_login_verification(
@@ -776,7 +743,7 @@ pub async fn user_disable_login_verification(
     audit: AuditContext,
     Json(f): Json<UserGuidListForm>,
 ) -> Response {
-    use services::login_security::{change_verification, VerificationChange};
+    use services::login_security::VerificationChange;
     if !user.user.is_admin() {
         return resp::error("Permission denied");
     }
@@ -788,8 +755,18 @@ pub async fn user_disable_login_verification(
         }
         _ => return resp::error("Unsupported verification type"),
     };
+    verification_batch(&state, &user, &audit, f.user_guids, change).await
+}
+
+async fn verification_batch(
+    state: &AppState,
+    user: &RustClientUser,
+    audit: &AuditContext,
+    guids: Vec<String>,
+    change: services::login_security::VerificationChange,
+) -> Response {
     let mut ids = std::collections::BTreeSet::new();
-    for guid in f.user_guids {
+    for guid in guids {
         let Some(id) = guid.parse::<i32>().ok().filter(|id| *id > 0) else {
             return resp::error("Invalid user GUID");
         };
@@ -801,7 +778,9 @@ pub async fn user_disable_login_verification(
     if let Some(id) = ids.first().filter(|_| ids.len() == 1) {
         audit.subject(*id);
     }
-    match change_verification(&state.db, user.user.id, &user.token, &ids, change).await {
+    match services::login_security::change_verification(
+        &state.db, user.user.id, &user.token, &ids, change,
+    ).await {
         Ok(()) => Json(json!({ "success": true })).into_response(),
         Err(DbErr::Custom(message)) => resp::error(message),
         Err(_) => resp::error("Unable to update verification"),
@@ -1295,6 +1274,9 @@ async fn assign_address_book_value(
 }
 
 async fn find_peer_by_guidish(db: &DatabaseConnection, guid: &str) -> Option<peer::Model> {
+    if guid.trim().is_empty() {
+        return None;
+    }
     if let Ok(row_id) = guid.parse::<i32>() {
         if let Ok(Some(row)) = services::peer::info_by_row_id(db, row_id).await {
             return Some(row);

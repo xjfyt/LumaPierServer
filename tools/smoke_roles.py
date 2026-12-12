@@ -5,7 +5,7 @@ its HTTP port to loopback, then run the normal smoke_console.py --empty-qa-port
 command. This module uses the existing Console setup and signs in a temporary
 operator through the client API. No account secrets are printed or written.
 
-The four PASS lines cover named roles and filtered inventory, delegated status
+The PASS lines cover personal connection grants, named roles and filtered inventory, delegated status
 changes and their audit trail, alarm listing and CSV, then partial and complete
 revocation. The role objects are removed. Discard the QA database after the run
 to remove the disposable groups, accounts, device and audit records.
@@ -22,6 +22,34 @@ import uuid
 def _check(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def _check_personal_grants(console, login, operator_id, team, lab, device_id):
+    member = type(console)(urlsplit(console.url).port)
+    member.token = member.signin(login)
+    path = f"connection-rules/2/{operator_id}"
+    view = "my/peer/accessible/list?" + urlencode({"id": device_id, "exact_id": "true", "page_size": 1})
+    target = {"username": login["username"], "device_id": device_id}
+    grants = [{"type": 0, "name": team}, {"type": 1, "name": lab}]
+    changes = {"allowed_outgoings": grants}
+    denied = member.request("/api/admin/" + path, changes, method="PUT", admin=True)
+    _check(denied["code"] == 401 and member.admin(view)["total"] == 0, "Member grant boundary failed")
+    saved = console.admin(path, changes, method="PUT")
+    _check(saved == dict(changes, allowed_incomings=[]), "Unexpected personal grants")
+    invalid = {"allowed_outgoings": [grants[1], {"type": 0, "name": team + "-missing"}]}
+    result = console.request("/api/admin/" + path, invalid, method="PUT", admin=True)
+    _check(result["code"] == 101 and console.admin(path) == saved, "Personal grants changed after failed update")
+    _check(console.admin("connection-grants/preview", target)["allowed"], "Missing personal grant")
+    page = member.admin(view)
+    fields = {"id", "hostname", "alias", "group_id", "group_name", "os", "version", "last_online_time"}
+    _check(page["total"] == 1 and set(page["list"][0]) == fields and page["list"][0]["group_name"] == lab,
+           "Unexpected accessible device fields")
+    _check(member.admin(view + "&page=2")["list"] == [], "Unexpected second page")
+    console.admin(path, {"allowed_outgoings": []}, method="PUT")
+    _check(member.admin(view)["total"] == 0 and not console.admin("connection-grants/preview", target)["allowed"],
+           "Revoked personal grant still active")
+    member.request("/api/logout", {}, bearer=member.token)
+    print("PASS  personal connection rules, atomic edits, member directory and revocation", flush=True)
 
 
 def verify_roles(console):
@@ -42,6 +70,7 @@ def verify_roles(console):
                                           hostname="qa-" + stamp, username="lab"))
     row_id = console.find("peer", "id", device["id"])["row_id"]
     console.admin("peer/update", {"row_id": row_id, "group_id": lab_id, "user_id": target_id})
+    _check_personal_grants(console, login, operator_id, team, lab, device["id"])
 
     def scripted(path, body=None, method=None):
         return console.request("/api/" + path, body, method=method, bearer=console.token)

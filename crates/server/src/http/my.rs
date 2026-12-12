@@ -639,6 +639,37 @@ pub async fn rule_delete(
 
 // ---------- my/peer ----------
 
+pub(super) async fn accessible_peers(
+    State(state): State<AppState>,
+    user: BackendUser,
+    Query(q): Query<PeerQuery>,
+) -> Response {
+    if q.username.is_some() || q.ip.is_some() || q.order_by.as_deref() == Some("updated_at") {
+        return resp::fail(101, "Unsupported accessible device filter");
+    }
+    let scope = services::peer::DirectoryScope::Accessible(&user.user);
+    let result = match q.list(&state.db, None, Some(scope)).await {
+        Ok(result) => result,
+        Err(sea_orm::DbErr::Custom(message)) => return resp::fail(101, message),
+        Err(_) => return resp::fail(101, "Unable to load accessible devices"),
+    };
+    let groups = match super::admin::device_group_names(
+        &state.db, result.list.iter().map(|peer| peer.group_id),
+    ).await {
+        Ok(groups) => groups,
+        Err(_) => return resp::fail(101, "Unable to load device group names"),
+    };
+    let rows = result.list.into_iter().map(|peer| {
+        json!({
+            "id": peer.id, "alias": peer.alias, "hostname": peer.hostname,
+            "os": peer.os, "version": peer.version, "group_id": peer.group_id,
+            "group_name": groups.get(&peer.group_id).map(String::as_str).unwrap_or_default(),
+            "last_online_time": peer.last_online_time,
+        })
+    }).collect();
+    resp::no_store(list_json(rows, result.page, result.total, result.page_size))
+}
+
 pub async fn peer_list(
     State(state): State<AppState>,
     user: BackendUser,

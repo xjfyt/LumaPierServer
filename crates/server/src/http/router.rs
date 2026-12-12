@@ -891,6 +891,7 @@ fn admin_routes() -> Router<AppState> {
             post(my::rule_delete),
         )
         .route("/api/admin/my/peer/list", get(my::peer_list))
+        .route("/api/admin/my/peer/accessible/list", get(my::accessible_peers))
         .route(
             "/api/admin/my/peer/sysinfo-refresh",
             post(my::peer_request_sysinfo_refresh),

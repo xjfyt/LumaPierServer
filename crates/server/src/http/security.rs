@@ -165,6 +165,7 @@ pub(crate) async fn evaluate_connection(
 mod tests {
     mod connection_rules;
     mod pro_groups;
+    mod pro_operations;
     mod pro_roles;
 
     use super::*;

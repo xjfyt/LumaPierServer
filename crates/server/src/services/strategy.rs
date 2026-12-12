@@ -290,6 +290,30 @@ pub async fn replace_assignment(
     {
         return Err(DbErr::Custom("invalid strategy assignment target".to_string()));
     }
+    let tx = assignment_transaction(db, strategy_id).await?;
+    write_assignment(&tx, previous, strategy_id, target_type, target_id, priority).await?;
+    tx.commit().await
+}
+
+pub(crate) async fn assign_batch(
+    db: &DatabaseConnection,
+    strategy_id: i32,
+    targets: BTreeSet<(&str, String)>,
+) -> Result<(), DbErr> {
+    if targets.is_empty() {
+        return Err(DbErr::Custom("Select at least one strategy target".into()));
+    }
+    let tx = assignment_transaction(db, strategy_id).await?;
+    for (kind, id) in targets {
+        write_assignment(&tx, None, strategy_id, kind, &id, DEFAULT_PRIORITY).await?;
+    }
+    tx.commit().await
+}
+
+async fn assignment_transaction(
+    db: &DatabaseConnection,
+    strategy_id: i32,
+) -> Result<DatabaseTransaction, DbErr> {
     if strategy_id < 0 {
         return Err(DbErr::Custom("invalid strategy ID".into()));
     }
@@ -298,16 +322,27 @@ pub async fn replace_assignment(
     if strategy_id > 0 && info_by_id(&tx, strategy_id).await?.is_none() {
         return Err(DbErr::RecordNotFound("Strategy".into()));
     }
+    Ok(tx)
+}
+
+async fn write_assignment(
+    tx: &DatabaseTransaction,
+    previous: Option<i32>,
+    strategy_id: i32,
+    target_type: &str,
+    target_id: &str,
+    priority: i32,
+) -> Result<(), DbErr> {
     let target_exists = match target_type {
         strategy_assignment::TARGET_PEER => peer::Entity::find()
             .filter(peer::Column::Id.eq(target_id))
-            .one(&tx).await?.is_some(),
+            .one(tx).await?.is_some(),
         strategy_assignment::TARGET_USER => ::entity::user::Entity::find_by_id(
             target_id.parse::<i32>().map_err(|e| DbErr::Custom(e.to_string()))?,
-        ).one(&tx).await?.is_some(),
+        ).one(tx).await?.is_some(),
         strategy_assignment::TARGET_DEVICE_GROUP => ::entity::device_group::Entity::find_by_id(
             target_id.parse::<i32>().map_err(|e| DbErr::Custom(e.to_string()))?,
-        ).one(&tx).await?.is_some(),
+        ).one(tx).await?.is_some(),
         strategy_assignment::TARGET_DEFAULT => true,
         _ => false,
     };
@@ -315,14 +350,14 @@ pub async fn replace_assignment(
         return Err(DbErr::RecordNotFound("Strategy target".into()));
     }
     if let Some(id) = previous {
-        if strategy_assignment::Entity::delete_by_id(id).exec(&tx).await?.rows_affected == 0 {
+        if strategy_assignment::Entity::delete_by_id(id).exec(tx).await?.rows_affected == 0 {
             return Err(DbErr::RecordNotFound("Strategy assignment".into()));
         }
     }
     strategy_assignment::Entity::delete_many()
         .filter(strategy_assignment::Column::TargetType.eq(target_type))
         .filter(strategy_assignment::Column::TargetId.eq(target_id))
-        .exec(&tx)
+        .exec(tx)
         .await?;
     if strategy_id > 0 {
         strategy_assignment::ActiveModel {
@@ -334,10 +369,10 @@ pub async fn replace_assignment(
             updated_at: Set(now()),
             ..Default::default()
         }
-        .insert(&tx)
+        .insert(tx)
         .await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 pub async fn list_assignments(

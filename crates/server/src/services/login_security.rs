@@ -1207,6 +1207,7 @@ pub async fn reset_user_totp(db: &DatabaseConnection, u: &user::Model) -> Result
 }
 
 pub(crate) enum VerificationChange {
+    EnforceTotp(bool),
     DisableEmail,
     ResetTotp,
 }
@@ -1242,6 +1243,12 @@ pub(crate) async fn change_verification(
             return Err(denied());
         }
         match change {
+            VerificationChange::EnforceTotp(enforce) => {
+                let mut row: user::ActiveModel = current.into();
+                row.tfa_enforced = Set(enforce);
+                row.updated_at = Set(now());
+                row.update(&tx).await?;
+            }
             VerificationChange::DisableEmail => {
                 let mut row: user::ActiveModel = current.into();
                 row.email_verification_enabled = Set(false);

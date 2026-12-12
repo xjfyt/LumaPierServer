@@ -474,11 +474,12 @@ pub async fn list_filtered(
     if let Some(name) = username_like.filter(|s| !s.is_empty()) {
         q = q.filter(user::Column::Username.contains(&name));
     }
-    if let Some(group_id) = group_id.filter(|id| *id > 0) {
+    if let Some(group_id) = group_id {
         q = q.filter(user::Column::GroupId.eq(group_id));
     }
     let total = q.clone().count(db).await? as i64;
     let list = q
+        .order_by_asc(user::Column::Id)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all(db)
