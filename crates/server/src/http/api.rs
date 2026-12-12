@@ -2040,30 +2040,33 @@ mod record_tests {
 
 // ---------- address book (legacy /ab) ----------
 
-pub async fn ab_get(State(state): State<AppState>, user: RustClientUser) -> Response {
-    let cid = services::address_book::client_personal_collection_id(&state.db, user.user.id)
-        .await
-        .unwrap_or(0);
-    let abs = services::address_book::list_by_user_and_collection(&state.db, user.user.id, cid)
-        .await
-        .unwrap_or_default();
-    let tags = services::tag::list_by_user_and_collection(&state.db, user.user.id, cid)
-        .await
-        .unwrap_or_default();
+pub async fn ab_get(
+    State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
+    user: RustClientUser,
+) -> Response {
+    let uid = user.user.id;
+    let Ok(cid) = services::address_book::client_personal_collection_id(&state.db, uid).await else {
+        return resp::error(state.tr(&lang, "OperationFailed"));
+    };
+    let Ok(abs) = services::address_book::list_by_user_and_collection(&state.db, uid, cid).await else {
+        return resp::error(state.tr(&lang, "OperationFailed"));
+    };
+    let Ok(tags) = services::tag::list_by_user_and_collection(&state.db, uid, cid).await else {
+        return resp::error(state.tr(&lang, "OperationFailed"));
+    };
     let mut tag_names = vec![];
     let mut tag_colors = Map::new();
-    for t in &tags {
+    for t in tags {
         tag_names.push(t.name.clone());
-        tag_colors.insert(t.name.clone(), json!(t.color));
+        tag_colors.insert(t.name, json!(t.color));
     }
-    let tgc = serde_json::to_string(&tag_colors).unwrap_or_else(|_| "{}".into());
     let inner = json!({
         "peers": abs,
         "tags": tag_names,
-        "tag_colors": tgc,
+        "tag_colors": Value::Object(tag_colors).to_string(),
     });
-    let data = serde_json::to_string(&inner).unwrap_or_else(|_| "{}".into());
-    Json(json!({ "data": data })).into_response()
+    Json(json!({ "data": inner.to_string() })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2072,13 +2075,10 @@ pub struct AbForm {
 }
 
 #[derive(Deserialize)]
-pub struct AbFormData {
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub peers: Vec<address_book::Model>,
-    #[serde(default)]
-    pub tag_colors: String,
+struct AbFormData {
+    tags: Option<Vec<String>>,
+    peers: Option<Vec<Map<String, Value>>>,
+    tag_colors: Option<String>,
 }
 
 pub async fn ab_update(
@@ -2087,33 +2087,24 @@ pub async fn ab_update(
     user: RustClientUser,
     Json(form): Json<AbForm>,
 ) -> Response {
-    let abd: AbFormData = match serde_json::from_str(&form.data) {
-        Ok(d) => d,
-        Err(e) => return resp::error(format!("{}{}", state.tr(&lang, "ParamsError"), e)),
+    let Ok(abd) = serde_json::from_str::<AbFormData>(&form.data) else {
+        return resp::error(state.tr(&lang, "ParamsError"));
     };
-    let tc: std::collections::HashMap<String, i64> =
-        serde_json::from_str(&abd.tag_colors).unwrap_or_default();
-    let cid = services::address_book::client_personal_collection_id(&state.db, user.user.id)
+    let colors = match abd.tag_colors.as_deref().map(str::trim) {
+        None | Some("" | "null") => None,
+        Some(raw) => match serde_json::from_str(raw) {
+            Ok(colors) => Some(colors),
+            Err(_) => return resp::error(state.tr(&lang, "ParamsError")),
+        },
+    };
+    if services::address_book::sync_legacy(&state.db, user.user.id, abd.peers, abd.tags, colors)
         .await
-        .unwrap_or(0);
-    if let Err(e) = services::address_book::update_address_book_collection(
-        &state.db,
-        abd.peers,
-        user.user.id,
-        cid,
-    )
-    .await
+        .is_err()
     {
-        return resp::error(format!("{}{}", state.tr(&lang, "OperationFailed"), e));
-    }
-    if let Err(error) =
-        services::tag::update_tags_collection(&state.db, user.user.id, cid, tc).await
-    {
-        return resp::error(format!("{}{}", state.tr(&lang, "OperationFailed"), error));
+        return resp::error(state.tr(&lang, "OperationFailed"));
     }
     Json(Value::Null).into_response()
 }
-
 // ---------- address book (personal) ----------
 
 fn parse_guid(guid: &str) -> (i32, i32, i32) {
@@ -2127,9 +2118,10 @@ fn parse_guid(guid: &str) -> (i32, i32, i32) {
         },
         _ => return (0, 0, 0),
     };
-    let gid = parts[0].parse().unwrap_or(0);
-    let uid = parts[1].parse().unwrap_or(0);
-    if gid == 0 || uid == 0 {
+    let (Ok(gid), Ok(uid)) = (parts[0].parse::<i32>(), parts[1].parse::<i32>()) else {
+        return (0, 0, 0);
+    };
+    if gid < 0 || uid <= 0 || (gid == 0 && parts[0] != "0") {
         return (0, 0, 0);
     }
     (gid, uid, cid)
@@ -2167,7 +2159,7 @@ async fn check_guid(
     guid: &str,
 ) -> Result<(i32, i32), &'static str> {
     let (gid, uid, cid) = parse_guid(guid);
-    if gid == 0 || uid == 0 {
+    if uid == 0 {
         return Err("ParamsError");
     }
     let group_id = if cur.id == uid {

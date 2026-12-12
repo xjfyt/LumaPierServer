@@ -6,7 +6,7 @@ use ::entity::{peer, user};
 
 use crate::services::{now, paginate};
 
-pub async fn find_by_id(db: &DatabaseConnection, id: &str) -> Result<Option<peer::Model>, DbErr> {
+pub async fn find_by_id(db: &impl ConnectionTrait, id: &str) -> Result<Option<peer::Model>, DbErr> {
     peer::Entity::find()
         .filter(peer::Column::Id.eq(id))
         .one(db)

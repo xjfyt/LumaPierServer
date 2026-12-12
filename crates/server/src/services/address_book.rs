@@ -32,7 +32,7 @@ pub fn platform_from_os(os: &str) -> String {
 }
 
 pub async fn list_by_user_and_collection(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     collection_id: i32,
 ) -> Result<Vec<address_book::Model>, DbErr> {
@@ -45,37 +45,35 @@ pub async fn list_by_user_and_collection(
 }
 
 pub async fn client_personal_collection_id(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
 ) -> Result<i32, DbErr> {
-    let has_legacy_personal = address_book::Entity::find()
+    use address_book_collection as c;
+    use address_book_collection_rule as r;
+
+    // Legacy clients replace the entire book. Never target an explicitly shared collection.
+    let shares = r::Entity::find()
+        .select_only()
+        .column(r::Column::CollectionId)
+        .into_query();
+    let private = c::Entity::find()
+        .select_only()
+        .column(c::Column::Id)
+        .filter(c::Column::UserId.eq(user_id))
+        .filter(c::Column::Id.not_in_subquery(shares))
+        .into_query();
+    let cid = address_book::Column::CollectionId;
+    Ok(address_book::Entity::find()
+        .select_only()
+        .column(cid)
         .filter(address_book::Column::UserId.eq(user_id))
-        .filter(address_book::Column::CollectionId.eq(0))
-        .limit(1)
+        .filter(Condition::any().add(cid.eq(0)).add(cid.in_subquery(private)))
+        .order_by_asc(cid)
+        .into_tuple::<i32>()
         .one(db)
         .await?
-        .is_some();
-    if has_legacy_personal {
-        return Ok(0);
-    }
-
-    let collections = collection_list_by_user_id(db, user_id).await?;
-    for collection in collections {
-        let has_peer = address_book::Entity::find()
-            .filter(address_book::Column::UserId.eq(user_id))
-            .filter(address_book::Column::CollectionId.eq(collection.id))
-            .limit(1)
-            .one(db)
-            .await?
-            .is_some();
-        if has_peer {
-            return Ok(collection.id);
-        }
-    }
-
-    Ok(0)
+        .unwrap_or(0))
 }
-
 pub async fn info_by_user_id_and_id(
     db: &DatabaseConnection,
     user_id: i32,
@@ -317,6 +315,70 @@ pub async fn update_fields_by_identity(
     Ok(true)
 }
 
+pub async fn sync_legacy(
+    db: &DatabaseConnection,
+    user_id: i32,
+    peers: Option<Vec<serde_json::Map<String, Value>>>,
+    tags: Option<Vec<String>>,
+    colors: Option<HashMap<String, i64>>,
+) -> Result<(), DbErr> {
+    let tx = db.begin().await?;
+    super::user::lock_account(&tx, user_id)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("User".into()))?;
+    let cid = client_personal_collection_id(&tx, user_id).await?;
+    if let Some(entries) = peers {
+        let existing = collection_peers(&tx, user_id, cid).await?;
+        let mut peers = Vec::with_capacity(entries.len());
+        let mut seen = std::collections::HashSet::new();
+        for mut fields in entries {
+            let id = fields
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty() && seen.insert(String::from(*id)))
+                .ok_or_else(|| DbErr::Custom("Invalid or duplicate device ID".into()))?;
+            // Sciter may send only an ID. Flutter omits fields such as notes and RDP settings.
+            let previous = existing.get(id);
+            fields.retain(|_, value| !value.is_null());
+            if let Some(previous) = previous {
+                let Value::Object(mut old) = serde_json::to_value(previous)
+                    .map_err(|_| DbErr::Custom("Invalid stored peer".into()))?
+                else {
+                    return Err(DbErr::Custom("Invalid stored peer".into()));
+                };
+                old.append(&mut fields);
+                fields = old;
+            }
+            let peer = serde_json::from_value(Value::Object(fields))
+                .map_err(|_| DbErr::Custom("Invalid address book peer".into()))?;
+            peers.push(peer);
+        }
+        reconcile_peers(&tx, peers, user_id, cid, existing).await?;
+    }
+    if tags.is_some() || colors.is_some() {
+        let mut palette: HashMap<_, _> = super::tag::list_by_user_and_collection(&tx, user_id, cid)
+            .await?
+            .into_iter()
+            .map(|t| (t.name, t.color))
+            .collect();
+        if let Some(colors) = colors {
+            palette.extend(colors);
+        }
+        // A supplied list is authoritative, including [] and clients with a stale color map.
+        if let Some(tags) = tags {
+            palette = tags
+                .into_iter()
+                .map(|name| {
+                    let color = palette.get(&name).copied().unwrap_or(0);
+                    (name, color)
+                })
+                .collect();
+        }
+        super::tag::update_tags_collection(&tx, user_id, cid, palette).await?;
+    }
+    tx.commit().await
+}
+
 /// Reconcile a user's whole personal address book against `peers` (≈ `UpdateAddressBook`).
 pub async fn update_address_book(
     db: &DatabaseConnection,
@@ -333,13 +395,29 @@ pub async fn update_address_book_collection(
     user_id: i32,
     collection_id: i32,
 ) -> Result<(), DbErr> {
-    let existing = address_book::Entity::find()
-        .filter(address_book::Column::UserId.eq(user_id))
-        .filter(address_book::Column::CollectionId.eq(collection_id))
-        .all(db)
-        .await?;
-    let existing_by_id: HashMap<String, address_book::Model> =
-        existing.into_iter().map(|m| (m.id.clone(), m)).collect();
+    let existing = collection_peers(db, user_id, collection_id).await?;
+    reconcile_peers(db, peers, user_id, collection_id, existing).await
+}
+
+async fn collection_peers(
+    db: &impl ConnectionTrait,
+    user_id: i32,
+    collection_id: i32,
+) -> Result<HashMap<String, address_book::Model>, DbErr> {
+    Ok(list_by_user_and_collection(db, user_id, collection_id)
+        .await?
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect())
+}
+
+async fn reconcile_peers(
+    db: &impl ConnectionTrait,
+    peers: Vec<address_book::Model>,
+    user_id: i32,
+    collection_id: i32,
+    existing_by_id: HashMap<String, address_book::Model>,
+) -> Result<(), DbErr> {
     let incoming_ids: std::collections::HashSet<String> =
         peers.iter().map(|p| p.id.clone()).collect();
 
@@ -1316,6 +1394,12 @@ mod tests {
         )
         .await
         .unwrap();
+        db.execute(
+            db.get_database_backend()
+                .build(&schema.create_table_from_entity(address_book_collection_rule::Entity)),
+        )
+        .await
+        .unwrap();
         db
     }
 
@@ -1880,6 +1964,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(client_personal_collection_id(&db, 1).await.unwrap(), 8);
+        address_book_collection_rule::ActiveModel {
+            user_id: Set(1),
+            collection_id: Set(8),
+            rule: Set(1),
+            r#type: Set(1),
+            to_id: Set(2),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        assert_eq!(client_personal_collection_id(&db, 1).await.unwrap(), 0);
     }
 
     #[tokio::test]

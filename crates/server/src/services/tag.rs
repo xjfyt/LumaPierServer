@@ -27,7 +27,7 @@ pub async fn info_by_user_name_collection(
 }
 
 pub async fn list_by_user_and_collection(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     collection_id: i32,
 ) -> Result<Vec<tag::Model>, DbErr> {
@@ -133,7 +133,7 @@ pub async fn list_filtered(
 }
 
 pub async fn create(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     name: &str,
     color: i64,
     user_id: i32,
@@ -347,7 +347,7 @@ pub async fn update_tags(
 }
 
 pub async fn update_tags_collection(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     collection_id: i32,
     mut tags: std::collections::HashMap<String, i64>,

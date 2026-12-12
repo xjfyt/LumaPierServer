@@ -5,6 +5,69 @@ const USERS: &str = "/api/user-groups";
 const DEVICES: &str = "/api/device-groups";
 
 #[tokio::test]
+async fn legacy_sync_preserves_sparse_peers_and_commits_the_catalog_with_them() {
+    let state = fixture().await;
+    let form = |value: Value| json!({"data":value.to_string()});
+    let initial = form(json!({
+        "peers":[{"id":"legacy","alias":"Desk","rdpPort":"3390","tags":["red"]}],
+        "tags":["red"],"tag_colors":"{\"red\":42}"
+    }));
+    assert!(script(&state, "POST", "/api/ab", initial).await.is_null());
+    let sparse = form(json!({"peers":[{"id":"legacy","alias":null}],"tags":["red","lab"]}));
+    script(&state, "POST", "/api/ab", sparse).await;
+    let original = script(&state, "GET", "/api/ab", Value::Null).await;
+    let book: Value = serde_json::from_str(original["data"].as_str().unwrap()).unwrap();
+    assert_eq!(book["peers"][0]["alias"], "Desk");
+    assert_eq!(book["peers"][0]["rdpPort"], "3390");
+    assert_eq!(book["peers"][0]["tags"], json!(["red"]));
+    assert_eq!(book["tag_colors"], r#"{"lab":0,"red":42}"#);
+    state.db.execute_unprepared(
+        "CREATE TRIGGER reject_tag BEFORE INSERT ON tags BEGIN SELECT RAISE(FAIL, 'no tag'); END",
+    ).await.unwrap();
+    for request in [
+        json!({"peers":[],"tag_colors":"{"}),
+        json!({"peers":[{"id":"one"},{"id":"one"}]}),
+        json!({"peers":[],"tags":["blocked"]}),
+    ] {
+        let (status, _) = json_request(&state, "POST", "/api/ab", form(request), Some("token-3")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(script(&state, "GET", "/api/ab", Value::Null).await, original);
+    }
+    let clear_tags = form(json!({"peers":null,"tags":[],"tag_colors":"{\"red\":42}"}));
+    script(&state, "POST", "/api/ab", clear_tags).await;
+    let saved = script(&state, "POST", "/api/ab/get", Value::Null).await;
+    let after: Value = serde_json::from_str(saved["data"].as_str().unwrap()).unwrap();
+    assert_eq!(after["peers"], book["peers"]);
+    assert_eq!(after["tags"], json!([]));
+    assert_eq!(after["tag_colors"], "{}");
+}
+
+#[tokio::test]
+async fn ungrouped_personal_guid_works_only_for_the_owner_and_literal_zero() {
+    let mut state = fixture().await;
+    std::sync::Arc::make_mut(&mut state.config).rustdesk.personal = 1;
+    user::ActiveModel {
+        id: Set(3),
+        group_id: Set(0),
+        ..Default::default()
+    }
+    .update(&state.db)
+    .await
+    .unwrap();
+    let personal = script(&state, "GET", "/api/ab/personal", Value::Null).await;
+    assert_eq!(personal["guid"], "0-3-0");
+    let payload = json!({"data":json!({"peers":[{"id":"one"}]}).to_string()});
+    script(&state, "POST", "/api/ab", payload).await;
+    let list = script(&state, "GET", "/api/ab/peers?ab=0-3-0", Value::Null).await;
+    assert_eq!(list["total"], 1);
+    for (token, guid) in [("token-2", "0-3-0"), ("token-3", "bad-3-0"), ("token-3", "3-3-0")] {
+        let path = format!("/api/ab/peers?ab={guid}");
+        let (status, _) = json_request(&state, "GET", &path, Value::Null, Some(token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn shared_book_specific_rules_override_broader_grants_and_tags_intersect() {
     let state = fixture().await;
     for name in ["Team", "Editors"] {

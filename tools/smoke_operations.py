@@ -229,11 +229,41 @@ def reject_mixed_batch(qa, method, path, body):
     check(response.status_code == 400 and response.json().get("error"), "Mixed batch was not rejected")
 
 
+def check_legacy_book(qa, login, account_id):
+    session = qa.signin(login)
+    guid = qa.request("/api/ab/personal", bearer=session)["guid"]
+    check(guid == f"0-{account_id}-0", "Ungrouped personal book has an unexpected GUID")
+
+    def save(**payload):
+        qa.request("/api/ab", {"data": json.dumps(payload)}, bearer=session)
+
+    def read():
+        return json.loads(qa.request("/api/ab", bearer=session)["data"])
+
+    peer = "qa-" + secrets.token_hex(5)
+    save(peers=[{"id": peer, "alias": "Office", "tags": ["red"]}],
+         tags=["red"], tag_colors=json.dumps({"red": 42}))
+    save(peers=[{"id": peer, "alias": None}], tags=["red", "lab"])
+    saved = read()
+    check(json.loads(saved["tag_colors"]) == {"lab": 0, "red": 42}, "Legacy catalog colors changed")
+    listed = qa.request(f"/api/ab/peers?ab={guid}", bearer=session)
+    check(listed["total"] == 1 and listed["data"][0]["alias"] == "Office", "Legacy sparse peer changed")
+    failed = qa.http.post(qa.url + "/api/ab", headers={"Authorization": f"Bearer {session}"},
+                          json={"data": json.dumps({"peers": [], "tag_colors": "{"})},
+                          allow_redirects=False, timeout=20)
+    check(failed.status_code == 400 and read() == saved, "Malformed catalog changed a legacy book")
+    save(tags=[], tag_colors=None)
+    check(read()["peers"] == saved["peers"] and read()["tags"] == [], "Clearing tags changed peers")
+    save(peers=[])
+    check(read()["peers"] == [], "Legacy peer removal failed")
+
+
 def check_account(qa, call, username, team, other_team):
     name = ("--name", username)
     unassigned = username + "-unassigned"
-    _, account_id = qa.account(unassigned, 0)
+    login, account_id = qa.account(unassigned, 0)
     check(qa.find("user", "username", unassigned)["group_id"] == 0, "Explicit unassigned group was overwritten")
+    check_legacy_book(qa, login, account_id)
     qa.admin("user/delete", {"id": account_id})
     password = secrets.token_urlsafe(20)
     call(5, "users", "new", *name, "--group_name", team, "--password=" + password)
