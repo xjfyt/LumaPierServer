@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:17.10-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${LP_PG_ADMIN:?Run prepare.sh first}
+      LP_PG_PASSWORD: ${LP_PG_PASSWORD:?Run prepare.sh first}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./state/postgres:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/10-lumapier.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$LP_PG_PASSWORD psql -h 127.0.0.1 -U lumapier -d lumapier -qAtc 'SELECT 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+    cpus: 2
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+  lumapier:
+    image: ${LP_IMAGE:-lumapier-server:local}
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 512
+    cpus: 4
+    mem_limit: 2g
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RUSTDESK_API_DB_TYPE: postgresql
+      RUSTDESK_API_POSTGRESQL_HOST: postgres
+      RUSTDESK_API_POSTGRESQL_PORT: "5432"
+      RUSTDESK_API_POSTGRESQL_DBNAME: lumapier
+      RUSTDESK_API_POSTGRESQL_USER: lumapier
+      RUSTDESK_API_POSTGRESQL_PASSWORD: ${LP_PG_PASSWORD:?Run prepare.sh first}
+      RUSTDESK_API_POSTGRESQL_SSLMODE: disable
+      TZ: ${TZ:-Asia/Shanghai}
+      MUST_LOGIN: "Y"
+      ENCRYPTED_ONLY: "1"
+      RUSTDESK_API_APP_REGISTER: "false"
+      RUSTDESK_API_APP_WEB_GUESTS: "false"
+      RUSTDESK_API_RUSTDESK_ID_SERVER: "${LP_HOST:?Set LP_HOST}:${LP_PREFIX:-211}16"
+      RUSTDESK_API_RUSTDESK_RELAY_SERVER: "${LP_HOST}:${LP_PREFIX:-211}17"
+      RUSTDESK_API_RUSTDESK_API_SERVER: "${LP_PUBLIC_API:-http://127.0.0.1:${LP_PREFIX:-211}14}"
+      RUSTDESK_API_RUSTDESK_KEY_FILE: /data/id_ed25519.pub
+      RUSTDESK_API_RUSTDESK_WS_ID_HOST: "${LP_WS_ID:-ws://127.0.0.1:${LP_PREFIX:-211}18}"
+      RUSTDESK_API_RUSTDESK_WS_RELAY_HOST: "${LP_WS_RELAY:-ws://127.0.0.1:${LP_PREFIX:-211}19}"
+      RUSTDESK_API_JWT_KEY: ${LP_JWT_KEY:?Run prepare.sh first}
+      RUSTDESK_API_SECURITY_HBBS_ADMISSION_TOKEN: ${LP_ADMISSION_KEY:?Run prepare.sh first}
+    ports:
+      - "127.0.0.1:${LP_PREFIX:-211}14:21114"
+      - "${LP_BIND:-127.0.0.1}:${LP_PREFIX:-211}15:21115"
+      - "${LP_BIND:-127.0.0.1}:${LP_PREFIX:-211}16:21116"
+      - "${LP_BIND:-127.0.0.1}:${LP_PREFIX:-211}16:21116/udp"
+      - "${LP_BIND:-127.0.0.1}:${LP_PREFIX:-211}17:21117"
+      - "127.0.0.1:${LP_PREFIX:-211}18:21118"
+      - "127.0.0.1:${LP_PREFIX:-211}19:21119"
+    volumes:
+      - ./state/signal:/data
+      - ./state/api:/app/data
+      - ./state/conf:/app/conf
+      - ./state/record:/app/resources/record
+      - ./state/uploads:/app/resources/public/upload
+      - ./state/log:/app/runtime
+      - ./client:/opt/lumapier-client:ro
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

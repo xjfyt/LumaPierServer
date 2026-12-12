@@ -10,3 +10,12 @@ docs/*
 !docs/self-signed-client.zh-CN.md
 
 /release-packages
+/deploy
+/web/node_modules
+/resources/admin
+/resources/web/js/node_modules
+**/.env
+**/.env.*
+/resources/record
+/resources/public/upload
+/conf/features

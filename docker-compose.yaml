@@ -1,26 +1,5 @@
-services:
-  rustdesk-api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: rustdesk-console:latest
-    container_name: rustdesk-api
-    restart: unless-stopped
-    ports:
-      - "${RUSTDESK_CONSOLE_BIND_IP:-127.0.0.1}:21114:21114"
-    logging:
-      driver: local
-      options:
-        max-size: "20m"
-        max-file: "5"
-    volumes:
-      - ./data:/app/data
-      - ./conf:/app/conf
-    environment:
-      # Overrides use RUSTDESK_API_<PATH> (hyphens -> underscores), e.g.:
-      # RUSTDESK_API_RUSTDESK_ID_SERVER: "192.168.1.66:21116"
-      # RUSTDESK_API_RUSTDESK_RELAY_SERVER: "192.168.1.66:21117"
-      # RUSTDESK_API_RUSTDESK_API_SERVER: "http://127.0.0.1:21114"
-      # Database defaults to sqlite, so RUSTDESK_API_DB_TYPE is usually unnecessary.
-      # RUSTDESK_API_DB_TYPE: "sqlite"
-      TZ: ${TZ:-Asia/Shanghai}
+# Run bash deploy/prepare.sh once, then docker compose --env-file deploy/.env up -d --wait.
+name: ${COMPOSE_PROJECT_NAME:?Use --env-file deploy/.env or change into deploy/}
+include:
+  - path: ./deploy/compose.yaml
+    env_file: ./deploy/.env

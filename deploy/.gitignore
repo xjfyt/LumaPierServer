@@ -1,0 +1,7 @@
+.env
+state/
+client/
+*.tar.gz
+backups/
+compose.override.yaml
+postgres.dump
