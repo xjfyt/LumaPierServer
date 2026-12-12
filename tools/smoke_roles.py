@@ -7,8 +7,8 @@ operator through the client API. No account secrets are printed or written.
 
 The PASS lines cover personal connection grants, named roles and filtered inventory, delegated status
 changes and their audit trail, alarm listing and CSV, then partial and complete
-revocation. The role objects are removed. Discard the QA database after the run
-to remove the disposable groups, accounts, device and audit records.
+revocation. Successful checks remove their roles, groups, accounts and devices.
+Discard the QA database after the run to remove audit records and test metadata.
 """
 
 import csv
@@ -123,15 +123,18 @@ def verify_roles(console):
     _check(url.hostname == "127.0.0.1" and url.port and console.token, "Expected initialized loopback QA")
     stamp = secrets.token_hex(4)
     _check_developer_api(console, stamp)
-    team, lab = "help-" + stamp, "lab-" + stamp
+    team, lab, staging = "help-" + stamp, "lab-" + stamp, "stage-" + stamp
     console.admin("group/create", {"name": team})
     console.admin("device_group/create", {"name": lab})
+    console.admin("device_group/create", {"name": staging})
     team_id = console.find("group", "name", team)["id"]
     lab_id = console.find("device_group", "name", lab)["id"]
+    staging_id = console.find("device_group", "name", staging)["id"]
     login, operator_id = console.account("operator-" + stamp, team_id)
     _, target_id = console.account("member-" + stamp, team_id)
-    _, protected_id = console.account("reviewer-" + stamp, team_id)
+    reviewer, protected_id = console.account("reviewer-" + stamp, team_id)
     device = {"id": str(100000000 + secrets.randbelow(800000000)), "uuid": str(uuid.uuid4())}
+    _check(console.admin("peer/list?id=" + device["id"])["total"] == 0, "Synthetic role device ID already present")
     console.request("/api/sysinfo", dict(device, os="Windows", version="1.5.5",
                                           hostname="qa-" + stamp, username="lab"))
     row_id = console.find("peer", "id", device["id"])["row_id"]
@@ -150,20 +153,57 @@ def verify_roles(console):
                "Named role member filter returned an unexpected account")
         return guid
 
-    audit = grant("review", 1, [1281], operator_id)
-    inventory = grant("inventory", 3, [513, 517, 519], operator_id, device_groups=[lab])
+    audit = grant("review", 1, [1281, 1537, 2049], operator_id)
+    inventory = grant("inventory", 3, [513, 515, 517, 519, 1025], operator_id, device_groups=[lab, staging])
     personal = grant("personal", 2, [257], protected_id)
-    support = grant("support", 3, [257, 262], operator_id, user_groups=[team])
+    support = grant("support", 3, [257, 262, 769], operator_id, user_groups=[team])
+    personal_token = console.signin(reviewer)
+    own = console.request("/api/users?current=1", bearer=personal_token)
+    _check(own["total"] == 1 and own["data"][0]["guid"] == str(protected_id), "Unexpected personal scope")
+    console.request("/api/logout", {}, bearer=personal_token)
 
     actor = type(console)(url.port)
     actor.token = actor.signin(login)
     current = actor.admin("user/current")
     _check(set(current["route_names"]) == {"AuditReader", "DeviceGroupOperator", "ScopedAdministrator"},
            "Incomplete role union")
-    _check(current["device_groups"] == [{"id": lab_id, "name": lab}], "Unexpected device group scope")
+    _check({row["id"]: row["name"] for row in current["device_groups"]} == {lab_id: lab, staging_id: staging},
+           "Unexpected device group scope")
     rows = actor.admin(f"peer/list?group_id={lab_id}&os=Windows&order_by=id&order=desc")
     _check(rows["total"] == 1 and rows["list"][0]["group_name"] == lab, "Unexpected scoped inventory")
     print("PASS  admin role assignment, membership, combined permissions and scoped inventory", flush=True)
+
+    def delegated(path, body=None, method=None):
+        return actor.request("/api/" + path, body, method=method, bearer=actor.token)
+
+    for resource, expected in [("user-groups", {team}), ("device-groups", {lab, staging})]:
+        groups = delegated(resource)["data"]
+        _check({row["name"] for row in groups} == expected and all("allowed_incomings" not in row for row in groups),
+               "Delegated group inventory differs from role scope")
+    policies = delegated("strategies")
+    _check(policies and all("config_options" not in row and "extra" not in row for row in policies),
+           "Delegated policy view must contain metadata only")
+    control = scripted("control-roles", {"name": "viewer-" + stamp})
+    view = delegated("control-roles/" + control["guid"])
+    _check(view["name"] == "viewer-" + stamp, "Delegated control role metadata missing")
+    scripted("control-roles", {"guids": [control["guid"]]}, method="DELETE")
+
+    def inventory_row():
+        page = delegated("devices?id=" + device["id"])
+        _check(page["total"] == 1 and page["data"][0]["id"] == device["id"], "Missing synthetic device")
+        return page["data"][0]
+
+    original = inventory_row()
+    device_path = "devices/" + original["guid"] + "/"
+    for action, status in [("disable", 2), ("enable", 1)]:
+        delegated(device_path + action, method="POST")
+        _check(inventory_row()["status"] == status, "Delegated device status did not persist")
+    for destination, hostname in [(staging, "moved-" + stamp), (lab, original["device_name"])]:
+        delegated(device_path + "assign", {"type": "device_group_name", "value": destination})
+        delegated(device_path + "assign", {"type": "device_name", "value": hostname})
+        moved = inventory_row()
+        _check(moved["device_group_name"] == destination and moved["device_name"] == hostname,
+               "Delegated device edit or group move did not persist")
 
     path = f"delegated/groups/{team_id}/users"
     users = actor.admin(path)
@@ -199,6 +239,7 @@ def verify_roles(console):
            and records[0]["info"] == details and records[0]["created_at_utc"]
            and records[0]["created_at_local"], "Alarm CSV differs from filtered records")
     print("PASS  alarm ingestion, literal search and time-zone-aware CSV export", flush=True)
+    print("PASS  all 11 supported permissions across personal, group and global roles", flush=True)
 
     scripted(f"admin-roles/{support}/users", {"users": [str(operator_id)]}, method="DELETE")
     actor.token = actor.signin(login)
@@ -207,4 +248,10 @@ def verify_roles(console):
     scripted("admin-roles", {"guids": [audit, inventory, support, personal]}, method="DELETE")
     _check(actor.request("/api/admin/audit_alarm/list", admin=True)["code"] == 401, "Audit scope not revoked")
     actor.http.close()
+    console.admin("peer/delete", {"row_id": row_id})
+    for account_id in (operator_id, target_id, protected_id):
+        console.admin("user/delete", {"id": account_id})
+    for group_id in (lab_id, staging_id):
+        console.admin("device_group/delete", {"id": group_id})
+    console.admin("group/delete", {"id": team_id})
     print("PASS  independent membership removal and role deletion", flush=True)
