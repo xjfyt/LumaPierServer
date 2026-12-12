@@ -28,7 +28,7 @@ const PRUNE_BATCHES_PER_TICK: usize = 8;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LoginSecuritySettings {
     pub require_totp: bool,
-    #[serde(default = "default_require_admin_totp")]
+    #[serde(default)]
     pub require_admin_totp: bool,
     #[serde(default)]
     pub new_user_require_totp: bool,
@@ -47,7 +47,7 @@ impl Default for LoginSecuritySettings {
     fn default() -> Self {
         Self {
             require_totp: false,
-            require_admin_totp: default_require_admin_totp(),
+            require_admin_totp: false,
             new_user_require_totp: false,
             totp_issuer: String::new(),
             require_email_verification: false,
@@ -61,10 +61,6 @@ impl Default for LoginSecuritySettings {
 
 fn default_browser_trust_days() -> u32 {
     30
-}
-
-fn default_require_admin_totp() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

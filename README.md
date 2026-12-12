@@ -37,7 +37,7 @@ curl -fsS http://127.0.0.1:21114/health
 
 ## 三、接入和日常使用
 
-打开[本机管理台](http://127.0.0.1:21114/_admin/)创建首位管理员并绑定验证器。默认仅监听本机。远端部署请先阅读[端口和转发](docs/03-config/01-network.md)及[反向代理、HTTPS 和 WSS](docs/03-config/02-proxy.md)，再设置对外地址。
+打开[本机管理台](http://127.0.0.1:21114/_admin/)创建首位管理员。当前主分支默认可以用账号和密码登录，二次验证可在「账号安全」中启用。已发布的 beta.9 默认要求管理员绑定验证器。管理台默认仅监听本机。远端部署请先阅读[端口和转发](docs/03-config/01-network.md)及[反向代理、HTTPS 和 WSS](docs/03-config/02-proxy.md)，再设置对外地址。
 
 1. 建立用户、用户组和设备组，在设备详情确认归属。按[使用手册](docs/04-modules/01-console.md)区分后台管理、连接权限和会话中的控制限制。
 2. 客户端选择[对应平台版本](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。

@@ -100,7 +100,7 @@ const emptyForm: AdminConfigForm = {
 };
 const emptyLoginSecurity: LoginSecuritySettings = {
   require_totp: false,
-  require_admin_totp: true,
+  require_admin_totp: false,
   new_user_require_totp: false,
   totp_issuer: "",
   require_email_verification: false,

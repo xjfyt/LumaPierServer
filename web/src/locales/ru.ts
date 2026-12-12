@@ -936,7 +936,7 @@ export const ru: Record<string, string> = {
   requireTotpForNewUsersHint: "Для входа в консоль новым пользователям нужно настроить приложение для аутентификации.",
   totpIssuer: "Издатель TOTP",
   totpIssuerHint: "Название, которое приложение для аутентификации показывает при настройке TOTP.",
-  adminTotpReminder: "Для вашей учётной записи администратора отключена двухфакторная аутентификация.",
+  adminTotpReminder: "Двухфакторная аутентификация необязательна. Её можно включить в настройках безопасности учётной записи.",
   adminTotpSkipSession: "Пропустить в этом сеансе",
   requireEmailVerification: "Требовать проверку email",
   requireEmailVerificationHint: "Отправлять одноразовый код на email пользователя при входе.",

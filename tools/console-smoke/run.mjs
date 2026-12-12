@@ -63,7 +63,7 @@ async function signIn(page, user) {
 }
 
 async function initialize(page) {
-  stage = "initialization and authenticator enrollment";
+  stage = "administrator initialization and optional authenticator enrollment";
   await button(page, "创建管理员").waitFor();
   await field(page, "用户名").fill(admin.name);
   await field(page, "密码").fill(admin.password);
@@ -71,6 +71,7 @@ async function initialize(page) {
   await button(page, "创建管理员").click();
   const setup = button(page, "设置 2FA");
   await setup.or(page.locator("#main-content")).first().waitFor();
+  assert.equal(await setup.isVisible(), process.env.LUMAPIER_QA_REQUIRE_TOTP === "1");
   if (await setup.isVisible()) {
     await setup.click();
     const otp = new TOTP({ secret: (await page.locator(".auth-panel code").innerText()).trim() });
@@ -87,6 +88,13 @@ async function initialize(page) {
     await button(page, "验证并登录").click();
   }
   await page.waitForURL("**/#/overview");
+  if (process.env.LUMAPIER_QA_REQUIRE_TOTP !== "1") {
+    const reminder = page.getByText(/二次验证为可选项/);
+    await reminder.waitFor();
+    await button(page, "本次跳过").click();
+    await reminder.waitFor({ state: "hidden" });
+    console.log("PASS  fresh administrator entered the console without enrolling in 2FA");
+  }
   await page.getByText("客户端接入", { exact: true }).waitFor();
   console.log("PASS  administrator setup and welcome");
 }

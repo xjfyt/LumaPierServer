@@ -1459,7 +1459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unbound_admin_receives_a_console_only_session() {
+    async fn unbound_admin_receives_a_console_only_session_by_default() {
         let state = fixture().await;
         user::ActiveModel {
             id: Set(3),
@@ -1484,16 +1484,6 @@ mod tests {
         )
         .await;
         assert_ne!(legacy["code"], 0, "{legacy}");
-
-        services::login_security::save_login_settings(
-            &state.db,
-            services::login_security::LoginSecuritySettings {
-                require_admin_totp: false,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
 
         let (_, login) = json_request(
             &state, "POST", "/api/admin/login",
@@ -1869,12 +1859,7 @@ mod tests {
                 },
             )
         };
-        assert!(
-            services::login_security::login_settings(&state.db)
-                .await
-                .unwrap()
-                .require_admin_totp
-        );
+        set_policy(true, false).await.unwrap();
         let step = chrono::Utc::now().timestamp() / 30;
         let code = json!({"code": services::login_security::test_totp_code_at(&secret, step)});
         ::entity::totp_counter::ActiveModel {

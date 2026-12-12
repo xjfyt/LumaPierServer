@@ -69,7 +69,7 @@ class Console:
         check(result["code"] == 0, f"{action} returned business code {result['code']}")
         return result["data"]
 
-    def setup(self):
+    def setup(self, *, enroll=False):
         health = self.request("/health")
         check(health["status"] == health["database"]["status"] == "ok", "Unhealthy instance")
         check("LumaPier" in self.request("/_admin/"), "Missing built console")
@@ -78,7 +78,12 @@ class Console:
         login = {"username": "qa-" + secrets.token_hex(5), "password": password}
         info = self.admin("setup/initialize", dict(login, confirmPassword=password))
         self.token = info["token"]
-        if info["must_enroll_totp"]:
+        check(info["must_enroll_totp"] is False, "Unexpected mandatory authenticator on fresh setup")
+        policy = self.admin("config/login-security")["login"]
+        check(all(policy[key] is False for key in ("require_totp", "require_admin_totp", "new_user_require_totp")),
+              "Fresh deployment should allow optional 2FA")
+        print("PASS  fresh administrator opened settings without enrolling", flush=True)
+        if enroll:
             enrollment = self.admin("user/myTfaSetup", {})
             secret = enrollment["secret"]
             step = int(time.time()) // 30
@@ -92,6 +97,7 @@ class Console:
             self.token = self.admin("login", {
                 "type": "tfa_check", "secret": challenge["secret"], "tfaCode": code_for_test_account(secret)
             })["token"]
+            print("PASS  optional enrollment requires a second factor on the next login", flush=True)
         backups = self.admin("backups")
         if backups["database"] == "postgresql":
             summary = backups["deployment_backup"]
@@ -278,5 +284,5 @@ if __name__ == "__main__":
     if args.qa_mail_sink and not args.rustdesk_res:
         parser.error("--qa-mail-sink requires --rustdesk-res")
     qa = Console(args.empty_qa_port)
-    qa.setup()
+    qa.setup(enroll=True)
     qa.verify(args.rustdesk_res, qa_mail_sink=args.qa_mail_sink, qa_notification_sink=args.qa_notification_sink)

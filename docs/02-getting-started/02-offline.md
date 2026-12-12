@@ -50,7 +50,7 @@ docker compose ps
 curl -fsS http://127.0.0.1:21114/health
 ```
 
-两项服务都应为 healthy。健康响应的 `revision` 要与 `REVISION` 相同，`status` 和 `database.status` 均为 `ok`。首次访问[本机管理台](http://127.0.0.1:21114/_admin/)创建管理员，绑定验证器并重新登录。不要在有人使用的部署上执行自动建号测试。
+两项服务都应为 healthy。健康响应的 `revision` 要与 `REVISION` 相同，`status` 和 `database.status` 均为 `ok`。首次访问[本机管理台](http://127.0.0.1:21114/_admin/)创建管理员。主分支新站默认可以跳过二次验证，按需进入「账号安全」启用。beta.9 离线包及已启用强制策略的站点需按提示绑定验证器并重新登录。不要在有人使用的部署上执行自动建号测试。
 
 默认仅绑定回环。准备让其他电脑接入时，请在首次启动前按[网络和配置说明](../03-config/01-network.md)选择可达地址和端口。已在使用的站点只修改必要的地址字段，不要重新生成 `.env`。如需提供 Windows 下载源包，在 `deploy/` 中执行 `bash install-client.sh /path/to/package`，目录内需同时包含受信的 Windows ZIP 和摘要。
 
