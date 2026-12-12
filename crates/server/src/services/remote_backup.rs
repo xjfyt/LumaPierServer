@@ -162,6 +162,8 @@ struct Run {
 pub(crate) struct View {
     database: &'static str,
     deployment_backup: Option<DeploymentBackup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment_backup_failure: Option<BackupFailure>,
     sqlite: bool,
     interval_hours: u32,
     age_recipient: String,
@@ -205,6 +207,40 @@ impl DeploymentBackup {
             }
             _ => Self::Unreadable,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FailureStage {
+    Stop,
+    Export,
+    Archive,
+    Restart,
+    Checksum,
+    Report,
+    Cleanup,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum BackupFailure {
+    Failed { failed_at: DateTime<Utc>, stage: FailureStage },
+    Unreadable,
+}
+
+impl BackupFailure {
+    fn read(path: &Path) -> Option<Self> {
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(metadata) if metadata.is_file() && metadata.len() <= 1024 => {}
+            _ => return Some(Self::Unreadable),
+        }
+        let failure = fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or(Self::Unreadable);
+        Some(failure)
     }
 }
 
@@ -296,6 +332,10 @@ pub(crate) fn view(config: &Config, settings: &Settings) -> anyhow::Result<View>
     }
     Ok(View {
         database,
+        deployment_backup_failure: match &deployment_backup {
+            Some(DeploymentBackup::Unconfigured) | None => None,
+            Some(_) => BackupFailure::read(Path::new("runtime/deployment-backup-failure.json")),
+        },
         deployment_backup,
         sqlite,
         interval_hours: settings.interval_hours,
@@ -624,6 +664,22 @@ mod tests {
                 "status":"verified", "finished_at":"2026-12-12T12:00:00Z", "bytes":123
             })
         );
+    }
+
+    #[test]
+    fn failed_backup_record_only_allows_known_stages_and_timestamps() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("deployment-backup-failure.json");
+        let read = || serde_json::to_value(BackupFailure::read(&path)).unwrap();
+        assert!(read().is_null());
+        let mut failed = serde_json::json!({
+            "status": "failed", "failed_at": "2026-12-12T13:01:02Z", "stage": "archive"
+        });
+        fs::write(&path, failed.to_string()).unwrap();
+        assert_eq!(read(), failed);
+        failed["stage"] = serde_json::json!("unrecognized detail");
+        fs::write(&path, failed.to_string()).unwrap();
+        assert_eq!(read(), serde_json::json!({"status": "unreadable"}));
     }
 
     #[test]

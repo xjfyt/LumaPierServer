@@ -6,7 +6,7 @@ import { InlineMessage } from "../components/InlineMessage";
 import { apiGet, apiPost } from "../lib/api";
 import { backupStatusKey } from "../lib/storageProfiles";
 import { BackupStorageSelection } from "./BackupStorageSelection";
-import { DeploymentBackupPanel, type DeploymentBackup } from "./DeploymentBackupPanel";
+import { DeploymentBackupPanel, type BackupFailure, type DeploymentBackup } from "./DeploymentBackupPanel";
 import { formatDateTime } from "../lib/dateFormat";
 
 type Target = { name: string; kind: "s3" | "webdav"; outcome: "pending" | "uploaded" | "failed" | "interrupted"; detail?: string };
@@ -14,6 +14,7 @@ type Status = {
   sqlite: boolean;
   database?: "postgresql" | "mysql" | "sqlite";
   deployment_backup?: DeploymentBackup | null;
+  deployment_backup_failure?: BackupFailure;
   interval_hours: number;
   age_recipient: string;
   running: boolean;
@@ -77,6 +78,7 @@ export function RemoteBackupPanel({ timeZone }: { timeZone?: string }) {
   if (data.database === "postgresql") {
     return (
       <DeploymentBackupPanel summary={data.deployment_backup} timeZone={timeZone}
+        failure={data.deployment_backup_failure}
         refreshing={status.isFetching} refresh={() => void status.refetch()} />
     );
   }

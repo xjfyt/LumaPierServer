@@ -31,6 +31,20 @@ it("shows the deployment summary in the configured time zone without SQLite acti
   expect(view).not.toMatch(/remoteBackupRun|previous-snapshot|backupStorageTargets/);
 });
 
+it("keeps the verified archive visible and identifies a later failed attempt", () => {
+  const view = show({
+    database: "postgresql",
+    deployment_backup: { status: "verified", finished_at: "2026-12-12T23:12:34Z", bytes: 123 },
+    deployment_backup_failure: { status: "failed", failed_at: "2026-12-13T01:10:00Z", stage: "archive" },
+  });
+  expect(view).toContain("backupAttemptFailed");
+  expect(view).toContain("backupStage_archive");
+  expect(view).toContain("2026-12-13 09:10:00");
+  expect(view).toContain("backupLastVerified");
+  expect(view).toContain("2026-12-13 07:12:34");
+  expect(view).not.toContain("deploymentBackup_verified");
+});
+
 it("distinguishes absent, unreadable and unconfigured deployment summaries", () => {
   for (const status of ["unconfigured", "missing", "unreadable"]) {
     const view = show({ database: "postgresql", deployment_backup: { status } });

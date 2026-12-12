@@ -7,6 +7,10 @@ export type DeploymentBackup =
   | { status: "unconfigured" | "missing" | "unreadable" }
   | { status: "verified"; finished_at: string; bytes: number };
 
+export type BackupFailure =
+  | { status: "unreadable" }
+  | { status: "failed"; failed_at: string; stage: "stop" | "export" | "archive" | "restart" | "checksum" | "report" | "cleanup" };
+
 function displayZone(zone?: string) {
   try {
     return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
@@ -15,8 +19,9 @@ function displayZone(zone?: string) {
   }
 }
 
-export function DeploymentBackupPanel({ summary, timeZone, refreshing, refresh }: {
+export function DeploymentBackupPanel({ summary, failure, timeZone, refreshing, refresh }: {
   summary?: DeploymentBackup | null;
+  failure?: BackupFailure;
   timeZone?: string;
   refreshing: boolean;
   refresh: () => void;
@@ -37,9 +42,18 @@ export function DeploymentBackupPanel({ summary, timeZone, refreshing, refresh }
           {t("refresh")}
         </Button>
       </div>
+      {failure && (
+        <div role="alert" className="grid gap-1 rounded-lg border border-kumo-danger p-3 text-sm text-kumo-danger">
+          <strong>{t(failure.status === "failed" ? "backupAttemptFailed" : "backupFailureUnreadable")}</strong>
+          {failure.status === "failed" && (
+            <p>{t(`backupStage_${failure.stage}`)} · {formatDateTime(failure.failed_at, zone)} {zone}</p>
+          )}
+          <p>{t("backupCheckService")}</p>
+        </div>
+      )}
       <div className="min-w-0 space-y-3" role="status">
-        <Badge variant={verified ? "success" : state === "unreadable" ? "error" : "secondary"}>
-          {t(`deploymentBackup_${state}`)}
+        <Badge variant={verified && !failure ? "success" : state === "unreadable" ? "error" : "secondary"}>
+          {t(verified && failure ? "backupLastVerified" : `deploymentBackup_${state}`)}
         </Badge>
         {verified && (
           <dl className="grid gap-4 rounded-lg border border-kumo-line bg-kumo-base p-4 sm:grid-cols-2">
