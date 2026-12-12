@@ -1,5 +1,7 @@
 export const diagnosticMessages = {
   en: {
+    diagnosticDownload: "Download redacted diagnostics",
+    diagnosticExportHint: "Use this local JSON report to troubleshoot services and storage. It includes the check time, recognized checks, results, durations, counts and available capacity measurements. It omits addresses, credentials, paths and raw errors. Nothing is uploaded.",
     diagnostic_database: "Database",
     diagnostic_api_runtime: "API runtime",
     diagnostic_webclient_config: "WebClient defaults",
@@ -41,6 +43,8 @@ export const diagnosticMessages = {
     capacityLowLabel: "Low space",
   },
   "zh-CN": {
+    diagnosticDownload: "下载脱敏诊断报告",
+    diagnosticExportHint: "可在本地查看 JSON 报告，排查服务和存储问题。报告包含检查时间、已识别的检查项、结果、耗时、统计及可用的容量数据，省略地址、凭据、路径和错误原文。文件不会自动上传。",
     diagnostic_database: "数据库",
     diagnostic_api_runtime: "API 运行状态",
     diagnostic_webclient_config: "WebClient 默认配置",
@@ -82,6 +86,8 @@ export const diagnosticMessages = {
     capacityLowLabel: "空间不足",
   },
   ru: {
+    diagnosticDownload: "Скачать отчёт без личных данных",
+    diagnosticExportHint: "Локальный отчёт JSON поможет проверить службы и хранилище. Он содержит время, результаты и длительность известных проверок, сводку и доступные данные о дисках. Адреса, учётные данные, пути и тексты ошибок исключены. Отчёт никуда не отправляется.",
     diagnostic_database: "База данных",
     diagnostic_api_runtime: "Состояние API",
     diagnostic_webclient_config: "Настройки WebClient",

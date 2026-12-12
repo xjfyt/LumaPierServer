@@ -16,6 +16,7 @@ import { TableScrollRegion } from "../components/TableScrollRegion";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { apiPost } from "../lib/api";
 import { formatDateTime } from "../lib/dateFormat";
+import { diagnosticSnapshot } from "../lib/diagnosticReport";
 import { StorageCapacity, capacityStatus, type Capacity } from "./StorageCapacity";
 
 type DiagnosticStatus = "ok" | "warning" | "error";
@@ -75,6 +76,20 @@ export function diagnosticMessage(
   return message;
 }
 
+function downloadDiagnostics(data: DiagnosticsReport) {
+  const report = JSON.stringify(diagnosticSnapshot(data), null, 2);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([report], { type: "application/json;charset=utf-8" }));
+  link.download = "lumapier-diagnostics.json";
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(link.href);
+  }
+}
+
 export function DiagnosticsPage() {
   const { t } = useTranslation();
   const adminConfig = usePublicAdminConfig();
@@ -128,6 +143,17 @@ export function DiagnosticsPage() {
           )}
         </div>
 
+        {data && diagnostics.isSuccess && (
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <Button type="button" variant="secondary" aria-describedby="diagnostic-export-hint"
+              onClick={() => downloadDiagnostics(data)}>
+              {t("diagnosticDownload")}
+            </Button>
+            <p id="diagnostic-export-hint" className="min-w-0 flex-1 basis-72 text-sm leading-6 text-kumo-subtle">
+              {t("diagnosticExportHint")}
+            </p>
+          </div>
+        )}
         {!data && !diagnostics.isPending && !diagnostics.error && (
           <TableState tone="empty">{t("diagnosticsEmptyState")}</TableState>
         )}
