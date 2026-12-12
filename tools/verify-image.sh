@@ -105,6 +105,13 @@ verify_counts() {
 }
 before=$(verify_counts)
 [[ $before =~ ^[1-9][0-9]*(\|[1-9][0-9]*){4}$ ]]
+strategy_digest() {
+    docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U lumapier -d lumapier -Atc \
+        'SELECT peer_row_id, managed_keys, offered_revision, reported_current, changed_at
+           FROM strategy_delivery ORDER BY peer_row_id' </dev/null | sha256sum
+}
+delivery_before=$(strategy_digest)
+[[ $delivery_before != "$(sha256sum </dev/null)" ]]
 mkdir -m 700 -p backups
 (
     flock -n 9
@@ -140,6 +147,8 @@ cd "$work/restored"
 trap cleanup EXIT
 docker compose up --pull never -d --wait --wait-timeout 120
 [[ $(verify_counts) == "$before" ]]
+[[ $(strategy_digest) == "$delivery_before" ]]
+echo "PASS  restored strategy delivery keys, revisions and timestamps"
 curl -fsS http://127.0.0.1:32114/api/admin/setup/status |
     python3 -c 'import json,sys; assert json.load(sys.stdin)["data"]["initialized"]'
 echo "PASS  restored accounts, devices, connection/file/alarm audits, public key and admin state"
@@ -156,8 +165,19 @@ if [[ $arch == amd64 ]]; then
     docker compose up --pull never -d --wait --wait-timeout 120
     bash backup.sh
     backup_bytes=$(stat -c %s backups/*.tar.gz)
+    # A failed archiver must leave the last verified summary and the service available.
+    cp state/log/deployment-backup.json "$work/verified.json"
+    mkdir "$work/failed-archiver"
+    printf '#!/bin/sh\nexit 70\n' > "$work/failed-archiver/tar"
+    chmod 700 "$work/failed-archiver/tar"
+    if PATH="$work/failed-archiver:$PATH" bash backup.sh; then exit 1; fi
+    cmp "$work/verified.json" state/log/deployment-backup.json
+    grep -Fq '"stage":"archive"' state/log/deployment-backup-failure.json
     mail=$(docker run -d --rm --network lumapier-331_default --network-alias lumapier-qa-mail \
         --publish 127.0.0.1:38025:8025 "$mailpit")
-    LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 LUMAPIER_QA_BACKUP_BYTES="$backup_bytes" \
+    LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 LUMAPIER_QA_BACKUP_BYTES="$backup_bytes" LUMAPIER_QA_FAILED_BACKUP=1 \
         node "$repo/tools/console-smoke/run.mjs"
+    bash backup.sh
+    [[ ! -e state/log/deployment-backup-failure.json ]]
+    echo 'PASS  failed archive reported, previous success preserved, retry restored normal status'
 fi

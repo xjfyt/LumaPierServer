@@ -180,6 +180,28 @@ def verify_roles(console):
     def delegated(path, body=None, method=None):
         return actor.request("/api/" + path, body, method=method, bearer=actor.token)
 
+    role_path = "admin-roles/" + inventory
+    scripted(role_path, {"device_groups": [staging]}, method="PUT")
+    actor.token = actor.signin(login)
+    _check(actor.admin("peer/list?id=" + device["id"])["total"] == 0
+           and delegated("devices?id=" + device["id"])["total"] == 0
+           and {row["id"] for row in actor.admin("user/current")["device_groups"]} == {staging_id},
+           "Edited role retained access to the removed device group")
+    console.admin("device_group/delete", {"id": staging_id})
+    console.admin("device_group/create", {"name": staging})
+    staging_id = console.find("device_group", "name", staging)["id"]
+    actor.token = actor.signin(login)
+    _check(scripted(role_path)["device_groups"] == []
+           and "DeviceGroupOperator" not in actor.admin("user/current")["route_names"],
+           "Recreated device group inherited a retired scope")
+    scripted(role_path, {"device_groups": [lab, staging]}, method="PUT")
+    actor.token = actor.signin(login)
+    _check(actor.admin("peer/list?id=" + device["id"])["total"] == 1
+           and delegated("devices?id=" + device["id"])["total"] == 1
+           and {row["id"] for row in actor.admin("user/current")["device_groups"]} == {lab_id, staging_id},
+           "Restored role scope did not refresh the assigned operator")
+    print("PASS  role edits, retired device groups and explicit scope restoration", flush=True)
+
     for resource, expected in [("user-groups", {team}), ("device-groups", {lab, staging})]:
         groups = delegated(resource)["data"]
         _check({row["name"] for row in groups} == expected and all("allowed_incomings" not in row for row in groups),

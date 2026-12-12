@@ -105,7 +105,19 @@ async function verifyBackup(page, bytes) {
   assert.equal(summary.bytes, Number(bytes));
   assert.ok(Number.isFinite(Date.parse(summary.finished_at)));
   const section = page.locator("#remote-backup");
-  await section.getByText("上次备份已校验", { exact: true }).waitFor();
+  if (process.env.LUMAPIER_QA_FAILED_BACKUP === "1") {
+    const failure = data.deployment_backup_failure;
+    assert.deepEqual(Object.keys(failure).sort(), ["failed_at", "stage", "status"]);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.stage, "archive");
+    assert.ok(Date.parse(failure.failed_at) >= Date.parse(summary.finished_at));
+    await section.getByText("最近已校验的归档", { exact: true }).waitFor();
+    await section.getByRole("alert").getByText("最近一次备份任务未成功完成", { exact: true }).waitFor();
+    assert.ok((await section.getByRole("alert").innerText()).includes("创建归档"));
+    console.log("PASS  latest archive attempt failed and last checked backup remains visible");
+  } else {
+    await section.getByText("上次备份已校验", { exact: true }).waitFor();
+  }
   assert.equal(await section.locator("time").getAttribute("datetime"), summary.finished_at);
   assert.ok((await section.innerText()).includes(new Intl.NumberFormat("zh-CN").format(summary.bytes)));
   assert.equal(await section.getByRole("button").count(), 1);
@@ -316,6 +328,28 @@ async function audits(page) {
   console.log("PASS  five date-filtered CSV exports and exact current-page login and management logs");
 }
 
+async function managedSettings(page) {
+  stage = "Compose defaults and browser override";
+  await go(page, "webclient-settings");
+  const server = page.getByRole("radio", { name: "服务端持久配置", exact: true });
+  const local = page.getByRole("radio", { name: "浏览器本地覆盖", exact: true });
+  const api = page.getByRole("textbox", { name: "API 服务器", exact: true });
+  await page.getByText("部署托管", { exact: true }).first().waitFor();
+  assert.equal(await page.getByText("部署托管", { exact: true }).count(), 6);
+  assert.ok(!await api.isEditable() && await button(page, "持久化到服务端").isDisabled());
+  const initial = await api.inputValue();
+  await local.click();
+  await api.fill("https://qa.example.test");
+  await button(page, "写入本地覆盖").click();
+  await server.click();
+  assert.equal(await api.inputValue(), initial);
+  await local.click();
+  assert.equal(await api.inputValue(), "https://qa.example.test");
+  await button(page, "重置本地覆盖").click();
+  assert.equal(await api.inputValue(), initial);
+  console.log("PASS  managed settings and isolated browser override");
+}
+
 async function invite(page) {
   stage = "SMTP and invitation";
   const panel = dialog(page);
@@ -336,6 +370,11 @@ async function invite(page) {
   await page.getByText("SMTP 配置已保存", { exact: true }).waitFor();
   const saved = (await response.json()).data;
   assert.ok(saved.host === "lumapier-qa-mail" && Number(saved.port) === 1025);
+  await field(page, "SMTP 端口").fill("1026");
+  assert.ok(await button(page, "发送测试邮件").isDisabled());
+  if (!saved.enabled) assert.ok(await button(page, "启用此配置").isDisabled());
+  await field(page, "SMTP 端口").fill("1025");
+  assert.ok(await button(page, "发送测试邮件").isEnabled());
   if (!saved.enabled) {
     await button(page, "启用此配置").click();
     await page.getByText("SMTP 配置已启用", { exact: true }).waitFor();
@@ -371,6 +410,7 @@ try {
   if (process.env.LUMAPIER_QA_BACKUP_BYTES) {
     await verifyBackup(page, process.env.LUMAPIER_QA_BACKUP_BYTES);
     await verifyStorage(page);
+    await managedSettings(page);
   }
   await grants(page);
   await verifyMember(browser, false);
