@@ -56,6 +56,7 @@ export const adminScopes = Object.keys(adminProfiles) as AdminScope[];
 export function adminScope(role: NamedRole): AdminScope | "" {
   if (role.unassigned) return "";
   return adminScopes.find((key) => {
+    if ((key !== "users" && role.user_groups?.length) || (key !== "devices" && role.device_groups?.length)) return false;
     const profile = adminProfiles[key];
     return role.type === profile.type && profile.permissions.length === role.permissions?.length
       && profile.permissions.every((code) => role.permissions?.includes(code));

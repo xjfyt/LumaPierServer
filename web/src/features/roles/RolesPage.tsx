@@ -17,6 +17,8 @@ import {
 import { pageSize, roleError, RolePager, RoleSearch } from "./RoleControls";
 import { RoleEditor } from "./RoleEditor";
 import { RoleMembers } from "./RoleMembers";
+import { accessFor, editableRole, scopeNames } from "./adminPermissions";
+import { PermissionSummary } from "./RolePermissions";
 
 type Action =
   | { action: "edit"; role?: NamedRole }
@@ -30,6 +32,17 @@ function RoleSummary({ kind, role }: { kind: RoleKind; role: NamedRole }) {
   }
   const scope = adminScope(role);
   if (!scope) {
+    if (editableRole(role)) {
+      const access = accessFor(role);
+      return (
+        <details className="whitespace-normal">
+          <summary className="cursor-pointer text-kumo-link">
+            {t(access.permissions.length ? "roleCustom" : "roleEmpty")} · {t(scopeNames[access.type])}
+          </summary>
+          <div className="mt-2"><PermissionSummary access={access} /></div>
+        </details>
+      );
+    }
     const details = [
       role.type === 1 ? t("roleAllResources") : role.type === 2 ? t("roleOwner") : "",
       ...(role.user_groups ?? []), ...(role.device_groups ?? []),
@@ -39,6 +52,7 @@ function RoleSummary({ kind, role }: { kind: RoleKind; role: NamedRole }) {
       <div>
         {role.permissions?.length ? `${t("roleCustom")} · ${role.permissions.join(", ")}` : t("roleEmpty")}
         {details.length > 0 && <div className="mt-1 text-xs leading-5 text-kumo-subtle">{details.join(" · ")}</div>}
+        <p className="mt-1 whitespace-normal text-xs leading-5 text-kumo-subtle">{t("roleUnsupported")}</p>
       </div>
     );
   }
@@ -148,7 +162,7 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
                       <Button size="sm" variant="secondary" onClick={() => setCurrent({ action: "members", role })}>
                         <Users size={16} aria-hidden />{t("roleMembers")}
                       </Button>
-                      <Button size="sm" variant="ghost" disabled={isAdminRole && !adminScope(role)}
+                      <Button size="sm" variant="ghost" disabled={isAdminRole && !editableRole(role)}
                         onClick={() => setCurrent({ action: "edit", role })}>{t("edit")}</Button>
                       {!isAdminRole && (
                         <Button size="sm" variant="ghost" onClick={() => { confirm.reset(); setCurrent({ action: "toggle", role }); }}>
