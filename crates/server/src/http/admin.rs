@@ -2016,10 +2016,14 @@ pub struct WebhookDeliveryQuery {
     pub page_size: Option<u64>,
     #[serde(default)]
     pub subscription_id: Option<i32>,
+    pub status: Option<String>,
+    #[serde(default)]
+    pub summary: bool,
 }
 
 pub async fn webhook_delivery_list(
     State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
     _user: AdminUser,
     Query(q): Query<WebhookDeliveryQuery>,
 ) -> Response {
@@ -2028,11 +2032,16 @@ pub async fn webhook_delivery_list(
         q.page.unwrap_or(1),
         q.page_size.unwrap_or(20),
         q.subscription_id,
+        q.status.as_deref(),
+        q.summary,
     )
     .await
     {
-        Ok(r) => list_json(r.list, r.page, r.total, r.page_size),
-        Err(e) => resp::fail(101, e.to_string()),
+        Ok(r) => resp::no_store(resp::success(r)),
+        Err(sea_orm::DbErr::Custom(message)) if message == "ParamsError" => {
+            resp::fail(101, state.tr(&lang, "ParamsError"))
+        }
+        Err(_) => resp::fail(101, state.tr(&lang, "OperationFailed")),
     }
 }
 

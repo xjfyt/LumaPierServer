@@ -71,12 +71,62 @@ pub struct WebhookSubscriptionList {
     pub total: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct WebhookDeliveryList {
-    pub list: Vec<webhook_delivery::Model>,
-    pub page: i64,
-    pub page_size: i64,
-    pub total: i64,
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum WebhookDeliveryList {
+    Full(::entity::ListResult<webhook_delivery::Model>),
+    Summary(::entity::ListResult<Value>),
+}
+
+#[derive(FromQueryResult)]
+struct DeliverySummary {
+    id: i32,
+    subscription_id: i32,
+    subscription_name: Option<String>,
+    event_id: String,
+    event_type: String,
+    channel: String,
+    status: String,
+    status_code: i32,
+    attempt: i32,
+    error: String,
+    delivered_at: i64,
+    execute_at: i64,
+    created_at: Option<chrono::NaiveDateTime>,
+    updated_at: Option<chrono::NaiveDateTime>,
+}
+
+impl DeliverySummary {
+    fn view(self) -> Value {
+        // Legacy errors may include provider text. Only expose known categories.
+        let error = match self.error.as_str() {
+            "" if self.status != webhook_delivery::STATUS_FAILED => "",
+            "notification request timed out" => "timeout",
+            "notification connection failed" => "connection",
+            "notification destination disabled, deleted or changed" => "destination",
+            "notification lease expired before outcome was recorded" => "expired",
+            "invalid notification provider response"
+            | "could not read notification provider response"
+            | "notification provider response is too large"
+            | "notification provider rejected the request"
+            | "notification provider is temporarily unavailable" => "provider",
+            _ if (300..=599).contains(&self.status_code) => "http",
+            _ => "unknown",
+        };
+        // For a sending job execute_at is a lease deadline, not a retry schedule.
+        let next_retry_at = (self.status == webhook_delivery::STATUS_PENDING
+            && self.attempt > 0
+            && self.execute_at > 0)
+            .then_some(self.execute_at);
+        json!({
+            "id": self.id, "subscription_id": self.subscription_id, "subscription_name": self.subscription_name,
+            "event_id": self.event_id, "event_type": self.event_type, "channel": self.channel,
+            "status": self.status, "status_code": self.status_code, "attempt": self.attempt,
+            "error": error, "delivered_at": self.delivered_at, "next_retry_at": next_retry_at,
+            "created_at": self.created_at.as_ref().map(::entity::datetime::format),
+            "updated_at": self.updated_at.as_ref().map(::entity::datetime::format),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -276,25 +326,84 @@ pub async fn list_deliveries(
     page: u64,
     page_size: u64,
     subscription_id: Option<i32>,
+    status: Option<&str>,
+    summary: bool,
 ) -> Result<WebhookDeliveryList, DbErr> {
-    let (page, page_size) = paginate(page, page_size);
+    use webhook_delivery::Column as C;
+    let (page, page_size) = paginate(
+        page,
+        if summary {
+            page_size.min(100)
+        } else {
+            page_size
+        },
+    );
     let mut q = webhook_delivery::Entity::find();
     if let Some(id) = subscription_id.filter(|id| *id > 0) {
         q = q.filter(webhook_delivery::Column::SubscriptionId.eq(id));
+    }
+    if let Some(status) = status.filter(|value| !value.is_empty()) {
+        if !matches!(
+            status,
+            webhook_delivery::STATUS_PENDING
+                | webhook_delivery::STATUS_SENDING
+                | webhook_delivery::STATUS_SUCCESS
+                | webhook_delivery::STATUS_FAILED
+        ) {
+            return Err(DbErr::Custom("ParamsError".into()));
+        }
+        q = q.filter(C::Status.eq(status));
     }
     let total = q.clone().count(db).await? as i64;
     let rows = q
         .order_by_desc(webhook_delivery::Column::Id)
         .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all(db)
-        .await?;
-    Ok(WebhookDeliveryList {
-        list: rows,
-        page: page as i64,
-        page_size: page_size as i64,
+        .limit(page_size);
+    if summary {
+        let list = rows
+            .select_only()
+            .columns([
+                C::Id,
+                C::SubscriptionId,
+                C::EventId,
+                C::EventType,
+                C::Channel,
+                C::Status,
+                C::StatusCode,
+                C::Attempt,
+                C::Error,
+                C::DeliveredAt,
+                C::ExecuteAt,
+                C::CreatedAt,
+                C::UpdatedAt,
+            ])
+            .join(
+                JoinType::LeftJoin,
+                webhook_delivery::Entity::belongs_to(webhook_subscription::Entity)
+                    .from(C::SubscriptionId)
+                    .to(webhook_subscription::Column::Id)
+                    .into(),
+            )
+            .column_as(webhook_subscription::Column::Name, "subscription_name")
+            .into_model::<DeliverySummary>()
+            .all(db)
+            .await?
+            .into_iter()
+            .map(DeliverySummary::view)
+            .collect();
+        return Ok(WebhookDeliveryList::Summary(::entity::ListResult::new(
+            list,
+            page as i64,
+            page_size as i64,
+            total,
+        )));
+    }
+    Ok(WebhookDeliveryList::Full(::entity::ListResult::new(
+        rows.all(db).await?,
+        page as i64,
+        page_size as i64,
         total,
-    })
+    )))
 }
 
 pub async fn test_subscription(db: &DatabaseConnection, id: i32) -> Result<(), String> {

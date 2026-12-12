@@ -433,6 +433,116 @@ async fn assign(app: &Router, db: &DatabaseConnection) {
 }
 
 #[tokio::test]
+async fn notification_history_filters_and_summarizes_without_message_bodies() {
+    use entity::{webhook_delivery, webhook_subscription};
+    let (db, app) = setup().await;
+    let schema = Schema::new(DbBackend::Sqlite);
+    for table in [
+        schema.create_table_from_entity(webhook_delivery::Entity),
+        schema.create_table_from_entity(webhook_subscription::Entity),
+    ] {
+        db.execute(DbBackend::Sqlite.build(&table)).await.unwrap();
+    }
+    webhook_subscription::ActiveModel {
+        id: Set(2),
+        name: Set("Operations".into()),
+        url: Set("private-url".into()),
+        secret: Set("private-secret".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for (subscription, status, attempt, error) in [
+        (2, "failed", 3, "private-error"),
+        (2, "success", 2, ""),
+        (2, "failed", 1, "notification connection failed"),
+        (
+            9,
+            "failed",
+            1,
+            "notification destination disabled, deleted or changed",
+        ),
+        (2, "pending", 0, ""),
+        (2, "pending", 1, "notification request timed out"),
+        (2, "sending", 2, ""),
+    ] {
+        webhook_delivery::ActiveModel {
+            subscription_id: Set(subscription),
+            status: Set(status.into()),
+            attempt: Set(attempt),
+            error: Set(error.into()),
+            execute_at: Set(1700000000),
+            request_body: Set("private-payload".into()),
+            response_body: Set("private-response".into()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    assign(&app, &db).await;
+    let path = "/api/admin/webhook/deliveries";
+    let summary = format!("{path}?summary=true");
+    assert_eq!(
+        request(&app, "GET", &summary, 2, Value::Null).await.1["code"],
+        401
+    );
+    let lookup = |query: &str| format!("{summary}&{query}");
+    let (_, page) = request(
+        &app,
+        "GET",
+        &lookup("subscription_id=2&status=failed&page=2&page_size=1"),
+        1,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["data"]["total"], 2, "{page}");
+    let row = &page["data"]["list"][0];
+    assert_eq!(row["id"], 1);
+    assert_eq!(row["subscription_name"], "Operations");
+    assert_eq!(row["error"], "unknown");
+    let (_, all) = request(&app, "GET", &lookup("page_size=999"), 1, Value::Null).await;
+    assert_eq!(all["data"]["page_size"], 100);
+    let rows = &all["data"]["list"];
+    assert!(!rows.to_string().contains("private-"));
+    assert!(rows[0].get("request_body").is_none() && rows[0].get("response_body").is_none());
+    assert!(rows[0]["next_retry_at"].is_null());
+    assert_eq!(rows[1]["next_retry_at"], 1700000000);
+    assert_eq!(rows[1]["error"], "timeout");
+    assert!(rows[2]["next_retry_at"].is_null());
+    assert!(rows[3]["subscription_name"].is_null());
+    assert_eq!(rows[3]["error"], "destination");
+    assert_eq!(rows[4]["error"], "connection");
+    assert_eq!(rows[5]["error"], "");
+    let (_, legacy) = request(&app, "GET", path, 1, Value::Null).await;
+    assert_eq!(legacy["data"]["list"][0]["request_body"], "private-payload");
+    assert_eq!(
+        legacy["data"]["list"][0]["response_body"],
+        "private-response"
+    );
+    for mode in ["", "summary=true&"] {
+        let query = |filter: &str| format!("{path}?{mode}{filter}");
+        let (_, unfiltered) = request(
+            &app,
+            "GET",
+            &query("status=&subscription_id=0"),
+            1,
+            Value::Null,
+        )
+        .await;
+        if mode.is_empty() {
+            assert_eq!(unfiltered, legacy);
+        } else {
+            assert_eq!(unfiltered["data"]["list"], *rows);
+        }
+        let (_, invalid) = request(&app, "GET", &query("status=unknown"), 1, Value::Null).await;
+        assert_eq!(invalid["code"], 101);
+        assert!(invalid["data"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn deployment_history_is_admin_only_and_filters_before_pagination() {
     use entity::deployment_event;
     let (db, app) = setup().await;

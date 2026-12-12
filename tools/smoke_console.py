@@ -16,9 +16,11 @@ from zoneinfo import ZoneInfo
 import requests
 
 if __package__:
+    from .smoke_notifications import verify_notifications
     from .smoke_operations import verify_operations
     from .smoke_roles import verify_roles
 else:
+    from smoke_notifications import verify_notifications
     from smoke_operations import verify_operations
     from smoke_roles import verify_roles
 
@@ -142,7 +144,7 @@ class Console:
         check(result.get("access_token"), "Client login failed")
         return result["access_token"]
 
-    def verify(self, scripts=None, *, qa_mail_sink=False):
+    def verify(self, scripts=None, *, qa_mail_sink=False, qa_notification_sink=False):
         check(self.initialized_here, "Refusing to run outside a newly initialized QA instance")
         stamp = secrets.token_hex(3)
         team = "support-" + stamp
@@ -240,6 +242,8 @@ class Console:
         if scripts:
             verify_operations(self, scripts, stamp, group_policy["name"], qa_mail_sink=qa_mail_sink)
         verify_roles(self)
+        if qa_notification_sink:
+            verify_notifications(self)
 
 
 if __name__ == "__main__":
@@ -248,9 +252,11 @@ if __name__ == "__main__":
     parser.add_argument("--rustdesk-res", type=Path, help="Trusted local checkout of RustDesk res/ to execute")
     parser.add_argument("--qa-mail-sink", action="store_true",
                         help="Requires isolated lumapier-qa-mail:1025. Enable the M06 invitation test")
+    parser.add_argument("--qa-notification-sink", action="store_true",
+                        help="Verify test notifications using the isolated lumapier-qa-notify:8080 receiver")
     args = parser.parse_args()
     if args.qa_mail_sink and not args.rustdesk_res:
         parser.error("--qa-mail-sink requires --rustdesk-res")
     qa = Console(args.empty_qa_port)
     qa.setup()
-    qa.verify(args.rustdesk_res, qa_mail_sink=args.qa_mail_sink)
+    qa.verify(args.rustdesk_res, qa_mail_sink=args.qa_mail_sink, qa_notification_sink=args.qa_notification_sink)
