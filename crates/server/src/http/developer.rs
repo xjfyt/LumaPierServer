@@ -383,30 +383,18 @@ async fn update_device(
         update.alias = Set(alias);
     }
     if let Some(owner_id) = body.user_id {
-        if owner_id < 0
-            || (owner_id > 0
-                && user::Entity::find_by_id(owner_id)
-                    .one(&state.db)
-                    .await?
-                    .is_none())
-        {
-            return Err(ApiError::bad("Unknown user ID"));
-        }
         update.user_id = Set(owner_id);
     }
     if let Some(group_id) = body.group_id {
-        if group_id < 0
-            || (group_id > 0
-                && device_group::Entity::find_by_id(group_id)
-                    .one(&state.db)
-                    .await?
-                    .is_none())
-        {
-            return Err(ApiError::bad("Unknown device group ID"));
-        }
         update.group_id = Set(group_id);
     }
-    services::peer::update(&state.db, update).await?;
+    services::peer::update_assignment(&state.db, update)
+        .await
+        .map_err(|error| match error {
+            DbErr::RecordNotFound(name) if name == "User" => ApiError::bad("Unknown user ID"),
+            DbErr::RecordNotFound(name) if name == "Device group" => ApiError::bad("Unknown device group ID"),
+            _ => ApiError::internal(),
+        })?;
     Ok(data(device_json(&visible_device(&state, &auth, id).await?)))
 }
 async fn delete_device(
@@ -602,15 +590,12 @@ async fn create_device_group(
     if body.name.trim().is_empty() || body.name.len() > 120 {
         return Err(ApiError::bad("Name must contain 1 to 120 bytes"));
     }
-    let row = device_group::ActiveModel {
-        name: Set(body.name.trim().to_string()),
-        note: Set(body.note),
-        created_at: Set(services::now()),
-        updated_at: Set(services::now()),
-        ..Default::default()
-    }
-    .insert(&state.db)
-    .await?;
+    let row = services::group::device_group_create_with_note(&state.db, &body.name, body.note)
+        .await
+        .map_err(|error| match error {
+            DbErr::Custom(_) => ApiError::bad("Device group name already exists"),
+            _ => ApiError::internal(),
+        })?;
     Ok((StatusCode::CREATED, Json(json!({"data":group_json(&row)}))).into_response())
 }
 async fn strategies(
@@ -1134,6 +1119,13 @@ mod tests {
         let user_id = created["data"]["id"].as_i64().unwrap();
         assert_eq!(created["data"]["is_admin"], false);
         assert!(created["data"].get("password").is_none());
+        let owner = user::Entity::find_by_id(user_id as i32).one(&db).await.unwrap().unwrap();
+        let input = || developer::CreateKey {
+            name: "automation".into(),
+            scopes: Some(vec!["profile:read".into()]),
+            expires_at: None,
+        };
+        let issued = developer::create_key(&db, &owner, input()).await.unwrap().metadata;
         let path = format!("/api/v1/users/{user_id}");
         assert_eq!(
             request(
@@ -1174,6 +1166,9 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED);
         let group_id = created["data"]["id"].as_i64().unwrap();
         assert_eq!(created["data"]["note"], "Provisioned by SDK");
+        let duplicate = request(&app, "POST", "/api/v1/device-groups", &admin_key,
+            json!({"name":"  Automation  "})).await;
+        assert_eq!(duplicate.0, StatusCode::BAD_REQUEST);
         assert_eq!(
             request(
                 &app,
@@ -1186,6 +1181,10 @@ mod tests {
             .0,
             StatusCode::OK
         );
+        for invalid in [json!({"user_id":999,"alias":"lost"}), json!({"group_id":999,"alias":"lost"})] {
+            let (status, _) = request(&app, "PATCH", "/api/v1/devices/2", &admin_key, invalid).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
         assert_eq!(
             request(&app, "GET", "/api/v1/devices/2", &admin_key, Value::Null)
                 .await
@@ -1257,6 +1256,13 @@ mod tests {
                 .0,
             StatusCode::OK
         );
+        let historical = developer::list_keys(&db, owner.id).await.unwrap();
+        assert_eq!(historical.len(), 1);
+        assert_eq!(historical[0].id, issued.id);
+        assert_eq!(historical[0].name, issued.name);
+        assert!(historical[0].revoked_at > 0);
+        assert!(developer::create_key(&db, &owner, input()).await.is_err());
+        assert_eq!(developer::list_keys(&db, 2).await.unwrap()[0].revoked_at, 0);
         assert_eq!(
             request(&app, "DELETE", "/api/v1/users/1", &admin_key, Value::Null)
                 .await

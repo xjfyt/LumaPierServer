@@ -66,6 +66,7 @@ async fn setup() -> (DatabaseConnection, Router) {
     for table in [
         schema.create_table_from_entity(user::Entity),
         schema.create_table_from_entity(user_token::Entity),
+        schema.create_table_from_entity(::entity::developer_key::Entity),
         schema.create_table_from_entity(::entity::trusted_browser::Entity),
         schema.create_table_from_entity(entity::trusted_login_device::Entity),
         schema.create_table_from_entity(entity::peer::Entity),

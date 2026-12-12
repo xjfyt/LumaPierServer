@@ -224,11 +224,20 @@ pub async fn device_group_create(
     db: &DatabaseConnection,
     name: &str,
 ) -> Result<device_group::Model, DbErr> {
+    device_group_create_with_note(db, name, String::new()).await
+}
+
+pub(crate) async fn device_group_create_with_note(
+    db: &DatabaseConnection,
+    name: &str,
+    note: String,
+) -> Result<device_group::Model, DbErr> {
     let tx = super::console_roles::authority_transaction(db).await?;
     let name = name.trim();
     validate_name(&tx, DEVICE_GROUP, 0, name).await?;
     let am = device_group::ActiveModel {
         name: Set(name.to_string()),
+        note: Set(note),
         created_at: Set(now()),
         updated_at: Set(now()),
         ..Default::default()

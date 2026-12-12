@@ -15,6 +15,7 @@ import csv
 import io
 import json
 import secrets
+import time
 from urllib.parse import urlencode, urlsplit
 import uuid
 
@@ -52,11 +53,76 @@ def _check_personal_grants(console, login, operator_id, team, lab, device_id):
     print("PASS  personal connection rules, atomic edits, member directory and revocation", flush=True)
 
 
+def _check_developer_api(console, stamp):
+    _check(console.initialized_here, "Developer checks require a new QA instance")
+
+    def issue(account, scopes):
+        available = {row["id"] for row in account.admin("developer/scopes")}
+        _check(scopes <= available, "Expected developer scopes missing")
+        issued = account.admin("developer/keys", {"name": "qa-" + stamp, "scopes": sorted(scopes),
+                                                  "expires_at": int(time.time()) + 600})
+        key_id = issued["metadata"]["id"]
+        listed = [row for row in account.admin("developer/keys") if row["id"] == key_id]
+        _check(len(listed) == 1 and set(listed[0]["scopes"]) == scopes and "key" not in listed[0],
+               "Developer key metadata or scopes changed")
+
+        def call(path, body=None, method=None):
+            return account.request("/api/v1/" + path, body, method=method, bearer=issued["key"])["data"]
+
+        def revoke():
+            account.admin(f"developer/keys/{key_id}/revoke", {})
+            _check(any(row["id"] == key_id and row["revoked_at"] > 0 for row in account.admin("developer/keys")),
+                   "Developer key revocation missing")
+
+        return call, revoke
+
+    manage, revoke_admin = issue(console, {"users:read", "users:write", "devices:read", "devices:write",
+                                           "device-groups:read", "device-groups:write", "strategies:read"})
+    try:
+        login = {"username": "sdk-" + stamp, "password": secrets.token_urlsafe(18)}
+        account = manage("users", login)
+        user_id = account["id"]
+        _check(not account["is_admin"] and "password" not in account, "Unexpected developer account properties")
+        manage(f"users/{user_id}", {"nickname": "Temporary operator"}, "PATCH")
+        _check(manage(f"users/{user_id}")["nickname"] == "Temporary operator", "Developer user edit missing")
+        group = manage("device-groups", {"name": "sdk-" + stamp, "note": "QA"})
+        _check(group in manage("device-groups?page_size=100") and group["note"] == "QA", "Developer group missing")
+        _check(manage("strategies?page_size=1"), "Expected a seeded strategy")
+        device = str(100000000 + secrets.randbelow(800000000))
+        _check(not manage("devices?id=" + device), "Synthetic developer device ID already present")
+        console.request("/api/sysinfo", {"id": device, "uuid": str(uuid.uuid4()), "hostname": "sdk", "os": "Windows"})
+        row_id = console.find("peer", "id", device)["row_id"]
+        manage(f"devices/{row_id}", {"user_id": user_id, "group_id": group["id"], "alias": "QA"}, "PATCH")
+        member = type(console)(urlsplit(console.url).port)
+        member.token = member.signin(login)
+        own, revoke_member = issue(member, {"profile:read", "devices:read", "address-books:read", "address-books:write"})
+        try:
+            assigned = manage(f"devices/{row_id}")
+            visible = own("devices")
+            _check(own("me")["id"] == user_id and assigned in visible
+                   and all(row["user_id"] == user_id for row in visible),
+                   "Developer account device scope mismatch")
+            entry = own("address-books", {"id": device, "alias": "QA"})
+            _check(own("address-books") == [entry], "Personal developer address book mismatch")
+            own(f"address-books/{entry['row_id']}", method="DELETE")
+            _check(not own("address-books"), "Personal developer address entry retained")
+        finally:
+            revoke_member()
+        member.request("/api/logout", {}, bearer=member.token)
+        manage(f"devices/{row_id}", method="DELETE")
+        manage(f"users/{user_id}", method="DELETE")
+        console.admin("device_group/delete", {"id": group["id"]})
+    finally:
+        revoke_admin()
+    print("PASS  developer API lifecycle across 10 scopes with disposable administrator and member keys", flush=True)
+
+
 def verify_roles(console):
     """Exercise the real management APIs, including both delegated write paths."""
     url = urlsplit(console.url)
     _check(url.hostname == "127.0.0.1" and url.port and console.token, "Expected initialized loopback QA")
     stamp = secrets.token_hex(4)
+    _check_developer_api(console, stamp)
     team, lab = "help-" + stamp, "lab-" + stamp
     console.admin("group/create", {"name": team})
     console.admin("device_group/create", {"name": lab})

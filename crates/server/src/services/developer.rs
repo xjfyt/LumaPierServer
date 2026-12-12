@@ -1,8 +1,8 @@
 use entity::{developer_key, user};
 use rand::{rngs::OsRng, RngCore};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    Set,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr,
+    EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -161,6 +161,13 @@ pub async fn create_key(
         .try_fill_bytes(&mut random)
         .map_err(|_| KeyError::Random)?;
     let key = format!("rdc_{}", hex(&random));
+    let tx = db.begin().await?;
+    let current = super::user::lock_account(&tx, owner.id).await?;
+    if !current.is_some_and(|u| {
+        u.is_enabled() && !u.must_change_password && (!owner.is_admin() || u.is_admin())
+    }) {
+        return Err(KeyError::Invalid("Account cannot create API keys"));
+    }
     let row = developer_key::ActiveModel {
         owner_id: Set(owner.id),
         token_hash: Set(hash_key(&key)),
@@ -174,12 +181,23 @@ pub async fn create_key(
         created_at: Set(now),
         ..Default::default()
     }
-    .insert(db)
+    .insert(&tx)
     .await?;
+    tx.commit().await?;
     Ok(CreatedKey {
         key,
         metadata: row.try_into()?,
     })
+}
+
+pub(super) async fn revoke_owner_keys(tx: &DatabaseTransaction, owner_id: i32) -> Result<(), DbErr> {
+    developer_key::Entity::update_many()
+        .col_expr(developer_key::Column::RevokedAt, Expr::value(chrono::Utc::now().timestamp()))
+        .filter(developer_key::Column::OwnerId.eq(owner_id))
+        .filter(developer_key::Column::RevokedAt.eq(0))
+        .exec(tx)
+        .await?;
+    Ok(())
 }
 
 pub async fn list_keys(db: &DatabaseConnection, owner_id: i32) -> Result<Vec<KeyMetadata>, DbErr> {

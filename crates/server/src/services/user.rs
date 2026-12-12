@@ -717,6 +717,9 @@ pub async fn delete(db: &DatabaseConnection, u: &user::Model) -> Result<(), Stri
     super::peer::erase_user_id(&transaction, u.id)
         .await
         .map_err(|e| e.to_string())?;
+    super::developer::revoke_owner_keys(&transaction, u.id)
+        .await
+        .map_err(|e| e.to_string())?;
     revoke_credentials(&transaction, u.id)
         .await
         .map_err(|e| e.to_string())?;
