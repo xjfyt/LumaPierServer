@@ -14,13 +14,26 @@ REPO = "xjfyt/lumapier-server"
 BRANCH = "main"
 WORKFLOWS = {"images": "lumapier-images.yml", "checks": "lumapier.yml"}
 MANIFEST = Path(".github/lumapier-release.json")
+BETA = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.([0-9]+)")
 NOTES = Path("docs/08-progress/04-beta9.md")
-TITLE = "光渡 LumaPier 服务端"
+TITLE = "LumaPier 服务端"
 
 
 def require(ok, message):
     if not ok:
         raise SystemExit(message)
+
+
+def release_notes(version):
+    match = BETA.fullmatch(version)
+    require(match, "Expected a beta version")
+    paths = [NOTES] if version == "v0.1.0-beta.9" else list(
+        NOTES.parent.glob(f"[0-9][0-9]-beta{match[1]}.md"))
+    require(len(paths) == 1 and paths[0].is_file() and not paths[0].is_symlink(),
+            "Expected exactly one release note for this beta")
+    notes = paths[0].read_text(encoding="utf8")
+    require(version in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
+    return notes
 
 
 def digest(path):
@@ -35,9 +48,10 @@ def api(path):
 def run_info(key, definition):
     number = definition["id"]
     sha = definition["commit"]
-    require(isinstance(number, int) and number > 0 and re.fullmatch("[0-9a-f]{40}", sha), "Invalid build selector")
+    require(type(number) is int and number > 0 and re.fullmatch("[0-9a-f]{40}", sha), "Invalid build selector")
     run = api(f"/actions/runs/{number}")
-    require(run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
+    require(run["id"] == number and run["status"] == "completed"
+            and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
             and run["head_branch"] == BRANCH and run["head_sha"] == sha
             and run["event"] in ("push", "workflow_dispatch") and run["conclusion"] == "success"
             and run["path"] == ".github/workflows/" + WORKFLOWS[key], f"Check failed for {key} run {number}")
@@ -55,7 +69,8 @@ def fetch(folder, definition):
         found = [a for a in artifacts if a["name"] == name and not a["expired"]]
         require(len(found) == 1 and found[0]["digest"] == pinned, f"Missing or changed artifact {name}")
         item = found[0]
-        require(item["workflow_run"]["head_sha"] == definition["commit"], "Unexpected artifact revision")
+        require(item["workflow_run"]["id"] == number and item["workflow_run"]["head_sha"] == definition["commit"],
+                "Unexpected artifact source")
         archive = folder.parent / (name + ".zip")
         with archive.open("xb") as output:
             subprocess.run(["gh", "api", f"/repos/{REPO}/actions/artifacts/{item['id']}/zip"],
@@ -79,7 +94,7 @@ def validate_sources(runs):
     subprocess.run(["git", "diff", "--quiet", rev, "HEAD", "--", "Cargo.toml", "Cargo.lock", "Dockerfile",
                     ".dockerignore", "conf", "crates", "deploy", "resources", "vendor", "web", "LICENSE",
                     ".github/workflows/lumapier.yml", ".github/workflows/lumapier-images.yml",
-                    "tools/verify-image.sh", "tools/verify-proxy.py", "tools/console-smoke",
+                    "tools/verify-image.sh", "tools/verify-index.py", "tools/verify-proxy.py", "tools/console-smoke",
                     "tools/smoke_*.py", "docs/02-getting-started/02-offline.md", "docs/03-config",
                     "docs/05-maintenance", "docs/assets/backup*.png", "docs/self-signed-client.*.md"], check=True)
 
@@ -89,9 +104,18 @@ def package(source, output, runs):
                     runs["images"]["commit"]], check=True)
 
 
-def stage(work, plan):
+def release_inputs(plan):
+    notes = release_notes(plan["version"])
     runs = plan["runs"]
     require(set(runs) == WORKFLOWS.keys(), "Unexpected or missing workflow")
+    for key, definition in runs.items():
+        fields = {"id", "commit", "artifacts"} if key == "images" else {"id", "commit"}
+        require(set(definition) == fields, f"Unexpected or missing fields for {key}")
+    return runs, notes
+
+
+def stage(work, plan):
+    runs, notes = release_inputs(plan)
     source, output = work / "artifacts", work / "release"
     source.mkdir()
     output.mkdir()
@@ -107,8 +131,6 @@ def stage(work, plan):
     build = {"repository": REPO, "version": plan["version"], "revision": os.environ["GITHUB_SHA"],
              "distribution": "prerelease", "runs": runs, "assets": files}
     (output / "BUILDINFO.json").write_text(json.dumps(build, indent=2, sort_keys=True) + "\n", encoding="utf8")
-    notes = NOTES.read_text(encoding="utf8")
-    require(plan["version"] in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
     prefix = f"https://github.com/{REPO}/releases/download/{plan['version']}/"
     links = set(re.findall(r"\]\(" + re.escape(prefix) + r"([^\s)]+)\)", notes))
     require(links == {*files, "BUILDINFO.json", "SHA256SUMS"}, "Check the download links in the release notes")
@@ -181,7 +203,7 @@ def publish(output, tag):
 def main():
     plan = json.loads(MANIFEST.read_text(encoding="utf8"))
     tag = plan["version"]
-    require(re.fullmatch(r"v\d+\.\d+\.\d+-beta\.\d+", tag), "Expected a beta version")
+    require(BETA.fullmatch(tag), "Expected a beta version")
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] in ("refs/heads/" + BRANCH, "refs/tags/" + tag)
             and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"],
