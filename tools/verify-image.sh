@@ -39,6 +39,7 @@ docker image load --input images.tar.gz
 app=$(cat deploy/image.txt)
 [[ $app == "lumapier-server:${revision:0:12}-$arch" ]]
 [[ $(docker image inspect "$app" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') == "$revision" ]]
+[[ $(docker image inspect "$app" --format '{{index .Config.Labels "io.lumapier.hbbs.routing-sha256"}}') == 4b64b3633fa3889e3cbb08441359927909153ccd473359782a6aba25c8660ecb ]]
 for image in "$app" postgres:17.10-alpine; do
     [[ $(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}') == "linux/$arch" ]]
 done
@@ -79,7 +80,10 @@ health = json.loads(get('/health'))
 assert health['revision'] == os.environ['GITHUB_SHA']
 assert health['database']['status'] == 'ok' and health['uptime_seconds'] > 0
 assert re.search(rb'^rustdesk_console_uptime_seconds [1-9]\d*$', get('/metrics'), re.M)
-assert b'main.dart.js' in get('/webclient/')
+connect = get('/webclient/')
+assert b'connect-root' in connect and b'/webclient/ui/assets/' in connect
+assert b'guest-viewer' in get('/webclient/viewer.html')
+assert b'main.dart.js' in get('/webclient/index.html')
 assert len(get('/webclient/main.dart.js')) > 100000
 print('PASS  image revision, uptime, metrics, embedded browser client')
 root = 'http://127.0.0.1:32114/_admin/'
@@ -184,3 +188,14 @@ if [[ $arch == amd64 ]]; then
     [[ ! -e state/log/deployment-backup-failure.json ]]
     echo 'PASS  failed archive reported, previous success preserved, retry restored normal status'
 fi
+
+cleanup
+trap - EXIT
+mail=
+mkdir "$work/soak"
+tar -C "$work/soak" -xzf "$repo/release-packages/$name.tar.gz" "$name/deploy"
+cd "$work/soak/$name/deploy"
+bash prepare.sh 127.0.0.1 127.0.0.1 341
+trap cleanup EXIT
+docker compose up --pull never -d --wait --wait-timeout 120
+LUMAPIER_SOAK_QA=isolated-postgresql python3 -B "$repo/tools/smoke_soak.py" --empty-qa-port 34114 --seconds 36

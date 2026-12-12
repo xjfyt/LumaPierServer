@@ -1,7 +1,9 @@
 FROM rust:1.96.0-bookworm AS files
 FROM debian:bookworm-slim
 ARG BUILD_REVISION=local
+ARG ROUTING_SHA256
 LABEL org.opencontainers.image.source="https://github.com/xjfyt/lumapier-server" \
+      io.lumapier.hbbs.routing-sha256="$ROUTING_SHA256" \
       org.opencontainers.image.revision="$BUILD_REVISION"
 COPY --from=files /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=files /usr/share/zoneinfo /usr/share/zoneinfo

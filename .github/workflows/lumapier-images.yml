@@ -17,6 +17,7 @@ on:
       - web/**
       - tools/smoke_*.py
       - tools/verify-image.sh
+      - tools/verify-index.py
       - tools/verify-proxy.py
       - tools/console-smoke/**
       - docs/02-getting-started/02-offline.md
@@ -40,7 +41,7 @@ jobs:
   images:
     name: Linux ${{ matrix.arch }} · build and restore
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +97,57 @@ jobs:
           path: |
             release-packages/LumaPier-Server-linux-${{ matrix.arch }}.tar.gz
             release-packages/LumaPier-Server-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  index:
+    name: Verify a local multi-platform OCI archive
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: LumaPier-Server-linux-*
+          path: ${{ runner.temp }}/native
+          digest-mismatch: error
+      - name: Merge only the verified application images and read back both platforms offline
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          work=$(mktemp -d "$RUNNER_TEMP/index.XXXXXXXX")
+          mkdir "$work/checked"
+          python3 -B tools/verify-release.py "$RUNNER_TEMP/native" "$work/checked" "$GITHUB_SHA"
+          for arch in amd64 arm64; do
+            name="LumaPier-Server-linux-$arch"
+            mkdir "$work/$arch"
+            tar -xOzf "$work/checked/$name.tar.gz" "$name/images.tar.gz" |
+              tar -xzf - -C "$work/$arch" --no-same-owner --no-same-permissions
+          done
+          sudo unshare --net --fork -- env -i PATH=/usr/sbin:/usr/bin:/bin HOME="$work" TMPDIR="$work" \
+            python3 -I -B tools/verify-index.py "$work" "$GITHUB_SHA"
+          mkdir oci-output
+          cp "$work/LumaPier-Server-linux.oci.tar" oci-output/
+          (cd oci-output && sha256sum LumaPier-Server-linux.oci.tar > LumaPier-Server-linux.oci.tar.sha256)
+          image="lumapier-server:${GITHUB_SHA:0:12}"
+          {
+            echo "双架构应用镜像 \`$image\`，不含 PostgreSQL 或部署脚本。"
+            echo '下载并解压后，核对摘要并按本机架构导入独立的 OCI 目录。'
+            echo '```bash'
+            echo 'sha256sum --check LumaPier-Server-linux.oci.tar.sha256'
+            echo "skopeo copy --preserve-digests --dest-oci-accept-uncompressed-layers oci-archive:LumaPier-Server-linux.oci.tar:$image oci:./app:$image"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the application index separately from the deployment packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: LumaPier-Server-OCI
+          path: oci-output/
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

@@ -1,0 +1,18 @@
+diff --git a/src/routing_auth.rs b/src/routing_auth.rs
+--- a/src/routing_auth.rs
++++ b/src/routing_auth.rs
+@@ -108,5 +108,5 @@
+     ).await?;
+-    // The only allowed bits encode denials for keyboard, clipboard and file
+-    // transfer. An allow bit could weaken the target client's local policy.
+-    const ALLOWED_BITS: u64 = 1 | (1 << 4) | (1 << 6);
++    // Each of the 13 ControlPermissions fields can inherit (00) or deny (01).
++    // Never accept a force-enable bit, a reserved combination or an unknown field.
++    const ALLOWED_BITS: u64 = 0x0155_5555;
+     (response.allowed && response.control_permissions & !ALLOWED_BITS == 0)
+@@ -419,2 +419,5 @@
+             ("200 OK", "{\"allowed\":true,\"control_permissions\":81}".to_string(), true),
++            ("200 OK", "{\"allowed\":true,\"control_permissions\":22369621}".to_string(), true),
++            ("200 OK", "{\"allowed\":true,\"control_permissions\":33554432}".to_string(), false),
++            ("200 OK", "{\"allowed\":true,\"control_permissions\":67108864}".to_string(), false),
+             ("200 OK", "{\"allowed\":true,\"control_permissions\":2}".to_string(), false),

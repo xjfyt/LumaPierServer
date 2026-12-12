@@ -40,7 +40,11 @@ else
         "https://github.com/dockers-x/rustdesk-server/releases/download/v0.2.68/rustdesk-server-linux-$bundle.tar.gz" -o "$archive"
 fi
 printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
-tar --no-same-owner -xzf "$archive" -C "$stage" hbbs hbbr rustdesk-utils
+tar --no-same-owner -xzf "$archive" -C "$stage" hbbr rustdesk-utils
+# The upstream prebuilt hbbs only accepts the original three denials.
+routing_sha=4b64b3633fa3889e3cbb08441359927909153ccd473359782a6aba25c8660ecb
+docker build --platform "$platform" --build-arg ROUTING_SHA256="$routing_sha" \
+    --output "type=local,dest=$stage" deploy/signal
 for file in rustdesk-console hbbs hbbr rustdesk-utils; do
     if [[ $(od -An -tx1 -N6 "$stage/$file" | tr -d ' ') != 7f454c460201 ||
           $(od -An -tu2 -j18 -N2 "$stage/$file" | tr -d ' ') != "$machine" ]]; then
@@ -54,6 +58,7 @@ cp conf/config.yaml "$stage/conf/"
 cp conf/admin/hello.html "$stage/conf/admin/"
 chmod 755 "$stage/conf" "$stage/conf/admin"
 chmod 644 "$stage/conf/config.yaml" "$stage/conf/admin/hello.html"
-docker build --platform "$platform" --build-arg BUILD_REVISION="$revision" -t "$image" "$stage"
+docker build --platform "$platform" --build-arg BUILD_REVISION="$revision" \
+    --build-arg ROUTING_SHA256="$routing_sha" -t "$image" "$stage"
 [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == "$platform" ]]
 echo "Built $image for $platform at $revision."
