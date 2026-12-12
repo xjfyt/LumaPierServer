@@ -390,6 +390,109 @@ async fn partial_strategy_edits_preserve_effective_options_and_reject_invalid_ma
 }
 
 #[tokio::test]
+async fn effective_strategy_tracks_legacy_reset_and_repeated_heartbeat_reports() {
+    let state = fixture().await;
+    let schema = Schema::new(DbBackend::Sqlite);
+    state
+        .db
+        .execute(DbBackend::Sqlite.build(&schema.create_table_from_entity(strategy::Entity)))
+        .await
+        .unwrap();
+    let path = "/api/admin/peer/effective-strategy/1";
+    let effective = || json_request(&state, "GET", path, Value::Null, Some("token-3"));
+    let beat = |revision: i64| {
+        json_request(
+            &state,
+            "POST",
+            "/api/heartbeat",
+            json!({"id":"device-1","uuid":"device-uuid","version":"1.5.5","modified_at":revision}),
+            Some("token-1"),
+        )
+    };
+    let write =
+        |path: &'static str, body| json_request(&state, "POST", path, body, Some("token-3"));
+    let assign = |id: i32| {
+        write(
+            "/api/admin/strategy/assign",
+            json!({"strategy_id":id,"target_type":"peer","target_id":"device-1"}),
+        )
+    };
+    let policy = json!({"name":"Work","status":1,"config_options":{"allow-remove-wallpaper":"Y"}});
+    assert_eq!(
+        write("/api/admin/strategy/create", policy).await.1["code"],
+        0
+    );
+    assert_eq!(assign(1).await.1["code"], 0);
+    let (_, denied) = json_request(&state, "GET", path, Value::Null, Some("token-1")).await;
+    assert_eq!(denied["code"], 401);
+    let waiting = json!({"state":"waiting","changed_at":null});
+    assert_eq!(effective().await.1["data"]["delivery"], waiting);
+    entity::strategy_delivery::ActiveModel {
+        peer_row_id: Set(1),
+        managed_keys: Set(json!([])),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        effective().await.1["data"]["delivery"],
+        json!({"state":"unknown","changed_at":null})
+    );
+    let (_, first) = beat(0).await;
+    assert_eq!(
+        first["strategy"]["config_options"]["allow-remove-wallpaper"], "Y",
+        "{first}"
+    );
+    let revision = first["modified_at"].as_i64().unwrap();
+    let offered = effective().await.1;
+    assert_eq!(offered["data"]["delivery"]["state"], "offered");
+    assert!(offered["data"]["delivery"]["changed_at"].is_string());
+    assert_eq!(
+        beat(revision).await.1["strategy"]["config_options"],
+        json!({})
+    );
+    assert_eq!(effective().await.1["data"]["delivery"]["state"], "reported");
+    state
+        .db
+        .execute_unprepared(
+            "UPDATE strategy_delivery SET changed_at='2020-01-01 00:00:00' WHERE peer_row_id=1",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        beat(revision).await.1["strategy"]["config_options"],
+        json!({})
+    );
+    assert_eq!(
+        effective().await.1["data"]["delivery"]["changed_at"],
+        "2020-01-01 00:00:00"
+    );
+
+    assert_eq!(assign(0).await.1["code"], 0);
+    assert!(effective().await.1["data"].is_null());
+    let (_, reset) = beat(revision).await;
+    assert_eq!(reset["modified_at"], 0);
+    assert_eq!(
+        reset["strategy"]["config_options"],
+        json!({"allow-remove-wallpaper":""})
+    );
+    assert_eq!(beat(0).await.1["strategy"]["config_options"], json!({}));
+    assert_eq!(assign(1).await.1["code"], 0);
+    assert_eq!(effective().await.1["data"]["delivery"], waiting);
+    assert_eq!(beat(0).await.1["modified_at"], revision);
+    let edit = json!({"id":1,"config_options":{"allow-remove-wallpaper":"N"}});
+    assert_eq!(write("/api/admin/strategy/update", edit).await.1["code"], 0);
+    assert_eq!(effective().await.1["data"]["delivery"], waiting);
+    let (_, switched) = beat(revision).await;
+    assert_eq!(
+        switched["strategy"]["config_options"]["allow-remove-wallpaper"],
+        "N"
+    );
+    assert_eq!(effective().await.1["data"]["delivery"]["state"], "offered");
+}
+
+#[tokio::test]
 async fn incomplete_assignment_forms_never_unassign_an_existing_target() {
     let state = fixture().await;
     let schema = Schema::new(DbBackend::Sqlite);

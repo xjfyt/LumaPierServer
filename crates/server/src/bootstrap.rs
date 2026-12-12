@@ -39,7 +39,7 @@ use crate::support::webclient_config::{WebClientConfig, WebClientConfigStore};
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
-pub const DATABASE_VERSION: i32 = 293;
+pub const DATABASE_VERSION: i32 = 294;
 
 type MigrationFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 // SeaORM entity methods require a sized connection type, so instantiate the
@@ -58,7 +58,7 @@ impl<C> fmt::Display for SchemaMigration<C> {
     }
 }
 
-fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 23] {
+fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 24] {
     [
         SchemaMigration {
             version: 271,
@@ -174,6 +174,11 @@ fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 23] {
             version: 293,
             name: "login verification indexes",
             apply: migration_293,
+        },
+        SchemaMigration {
+            version: 294,
+            name: "strategy delivery observations",
+            apply: migration_294,
         },
     ]
 }
@@ -709,6 +714,36 @@ fn migration_293<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> Migra
             &["expires_at", "id"],
         )
         .await
+    })
+}
+
+fn migration_294<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> MigrationFuture<'a> {
+    use entity::strategy_delivery::{Column as C, Entity};
+    Box::pin(async move {
+        for (name, mut definition) in [
+            (
+                "offered_revision",
+                ColumnDef::new(C::OfferedRevision).big_integer().to_owned(),
+            ),
+            (
+                "reported_current",
+                ColumnDef::new(C::ReportedCurrent).boolean().to_owned(),
+            ),
+            (
+                "changed_at",
+                ColumnDef::new(C::ChangedAt).date_time().to_owned(),
+            ),
+        ] {
+            if !column_exists(db, "strategy_delivery", name).await? {
+                let statement = Table::alter()
+                    .table(Entity)
+                    .add_column(&mut definition)
+                    .to_owned();
+                db.execute(db.get_database_backend().build(&statement))
+                    .await?;
+            }
+        }
+        Ok(())
     })
 }
 
@@ -2072,6 +2107,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn schema_293_preserves_managed_keys_and_new_delivery_observations_on_restart() {
+        use entity::strategy_delivery;
+        let db = memory_db().await;
+        let config = test_config("");
+        create_tables(&db).await.unwrap();
+        for column in ["offered_revision", "reported_current", "changed_at"] {
+            db.execute_unprepared(&format!(
+                "ALTER TABLE strategy_delivery DROP COLUMN {column}"
+            ))
+            .await
+            .unwrap();
+        }
+        db.execute_unprepared(
+            r#"INSERT INTO strategy_delivery (peer_row_id, managed_keys) VALUES (0,'[]'),(41,'["enable-clipboard"]')"#
+        ).await.unwrap();
+        record_schema_version(&db, 293).await.unwrap();
+        apply_schema(&db, &config).await.unwrap();
+        assert_eq!(
+            latest_schema_version(&db).await.unwrap(),
+            Some(DATABASE_VERSION)
+        );
+        let row = || strategy_delivery::Entity::find_by_id(41).one(&db);
+        let initial = row().await.unwrap().unwrap();
+        assert_eq!(
+            initial.managed_keys,
+            serde_json::json!(["enable-clipboard"])
+        );
+        assert!(
+            initial.offered_revision.is_none()
+                && initial.reported_current.is_none()
+                && initial.changed_at.is_none()
+        );
+        db.execute_unprepared(
+            "UPDATE strategy_delivery SET offered_revision=1234, reported_current=1, changed_at='2026-01-10 12:00:00' WHERE peer_row_id=41"
+        ).await.unwrap();
+        let observed = row().await.unwrap().unwrap();
+        apply_schema(&db, &config).await.unwrap();
+        assert_eq!(row().await.unwrap().unwrap(), observed);
+        let lock = strategy_delivery::Entity::find_by_id(0)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lock.managed_keys, serde_json::json!([]));
+        assert!(lock.offered_revision.is_none());
+    }
+
+    #[tokio::test]
     async fn schema_292_gains_login_verification_indexes_without_rewriting_challenges() {
         let db = memory_db().await;
         let config = test_config("");
@@ -2086,7 +2169,10 @@ mod tests {
 
         for _ in 0..2 {
             apply_schema(&db, &config).await.unwrap();
-            assert_eq!(latest_schema_version(&db).await.unwrap(), Some(293));
+            assert_eq!(
+                latest_schema_version(&db).await.unwrap(),
+                Some(DATABASE_VERSION)
+            );
             assert_eq!(
                 login_verification::Entity::find().count(&db).await.unwrap(),
                 2

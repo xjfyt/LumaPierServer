@@ -3048,10 +3048,23 @@ pub async fn peer_effective_strategy(
         return resp::fail(101, "ItemNotFound");
     };
     match services::strategy::effective_for_peer(&state.db, &peer).await {
-        Ok(Some(policy)) => resp::success(json!({
-            "id": policy.id, "name": policy.name,
-            "source": policy.source, "revision": policy.modified_at,
-        })),
+        Ok(Some(policy)) => {
+            let delivery = match services::strategy::delivery_status(
+                &state.db,
+                id,
+                policy.modified_at,
+            )
+            .await
+            {
+                Ok(status) => status,
+                Err(_) => return resp::fail(101, "OperationFailed"),
+            };
+            resp::no_store(resp::success(json!({
+                "id": policy.id, "name": policy.name,
+                "source": policy.source, "revision": policy.modified_at,
+                "delivery": delivery,
+            })))
+        }
         Ok(None) => resp::success(Value::Null),
         Err(_) => resp::fail(101, "OperationFailed"),
     }

@@ -440,22 +440,40 @@ def check_policy_edits(qa, stamp, device, device_uuid, effective):
     check(invalid["code"] == 101 and qa.admin(f"strategy/detail/{policy}") == paused,
           "Damaged policy input changed the saved policy")
     qa.admin("strategy/update", {"id": policy, "status": 1})
+    waiting = {"state": "waiting", "changed_at": None}
+    check(qa.admin(effective)["delivery"] == waiting, "Policy should wait for its first heartbeat")
     first = heartbeat()
     revision = first["modified_at"]
     check(revision and first["strategy"]["config_options"][key] == "Y", "Saved policy was not delivered")
+    offered = qa.admin(effective)["delivery"]
+    check(offered["state"] == "offered" and offered["changed_at"], "Missing first delivery observation")
     qa.admin("strategy/update", {"id": policy, "note": ""})
     check(qa.admin(effective)["revision"] == revision and not heartbeat(revision)["strategy"]["config_options"],
           "Note-only edits redelivered existing policy options")
+    reported = qa.admin(effective)["delivery"]
+    check(reported["state"] == "reported" and reported["changed_at"]
+          and not heartbeat(revision)["strategy"]["config_options"] and qa.admin(effective)["delivery"] == reported,
+          "Repeated heartbeat did not preserve the current observation")
+    qa.admin("strategy/assign", dict(target, strategy_id=0))
+    withdrawn = heartbeat(revision)
+    check(qa.admin(effective) is None and withdrawn["modified_at"] == 0
+          and withdrawn["strategy"]["config_options"] == {key: ""}
+          and not heartbeat()["strategy"]["config_options"], "Withdrawal did not reset the presentation option")
+    qa.admin("strategy/assign", dict(target, strategy_id=policy))
+    check(qa.admin(effective)["delivery"] == waiting and heartbeat()["modified_at"] == revision
+          and not heartbeat(revision)["strategy"]["config_options"], "Reassigned policy reused a stale report")
     qa.admin("strategy/update", {"id": policy, "config_options": {}, "extra": ""})
+    check(qa.admin(effective)["delivery"] == waiting, "A changed policy reused a stale report")
     reset = heartbeat(revision)
     check(reset["modified_at"] != revision and reset["strategy"]["config_options"] == {key: ""}
-          and not heartbeat(reset["modified_at"])["strategy"]["config_options"], "Policy reset was not acknowledged")
+          and not heartbeat(reset["modified_at"])["strategy"]["config_options"]
+          and qa.admin(effective)["delivery"]["state"] == "reported", "Policy reset was not acknowledged")
     qa.admin("strategy/assign", dict(target, strategy_id=0))
     stale = qa.request("/api/admin/strategy_assignment/delete", {"id": assignment}, admin=True)
     check(qa.admin(query)["total"] == 0 and stale["code"] == 101, "Assignment removal was ambiguous")
     qa.admin("strategy/delete", {"id": policy})
     check(qa.admin(effective) is None, "Deleted policy still applies to the synthetic device")
-    print("PASS  partial policy edits, delivery revision, explicit reset and acknowledgement", flush=True)
+    print("PASS  partial policy edits, withdrawal, reassign, reset and reported delivery revision", flush=True)
 
 
 def check_device(qa, call, stamp, username, stations, policy):

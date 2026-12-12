@@ -254,6 +254,7 @@ async fn lock_policy_writes(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     strategy_delivery::Entity::insert(strategy_delivery::ActiveModel {
         peer_row_id: Set(POLICY_LOCK_ROW),
         managed_keys: Set(serde_json::json!([])),
+        ..Default::default()
     })
     .on_conflict(OnConflict::column(strategy_delivery::Column::PeerRowId).do_nothing().to_owned())
     .exec_without_returning(tx)
@@ -576,6 +577,33 @@ fn to_effective(row: strategy::Model, source: &str) -> Result<EffectiveStrategy,
     })
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct DeliveryStatus {
+    state: &'static str,
+    #[serde(serialize_with = "::entity::datetime::serialize_opt")]
+    changed_at: Option<chrono::NaiveDateTime>,
+}
+
+pub(crate) async fn delivery_status(
+    db: &DatabaseConnection,
+    peer_row_id: i32,
+    revision: i64,
+) -> Result<DeliveryStatus, DbErr> {
+    let row = strategy_delivery::Entity::find_by_id(peer_row_id)
+        .one(db)
+        .await?;
+    let (state, changed_at) = match row {
+        None => ("waiting", None),
+        Some(row) => match row.offered_revision.zip(row.reported_current) {
+            None => ("unknown", None),
+            Some((offered, _)) if offered != revision => ("waiting", None),
+            Some((_, true)) => ("reported", row.changed_at),
+            Some((_, false)) => ("offered", row.changed_at),
+        },
+    };
+    Ok(DeliveryStatus { state, changed_at })
+}
+
 pub async fn options_for_delivery(
     db: &DatabaseConnection,
     p: &peer::Model,
@@ -588,6 +616,9 @@ pub async fn options_for_delivery(
     if !has_delivery_state && effective.is_none() {
         return Ok(None);
     }
+    let observed = row
+        .as_ref()
+        .and_then(|r| r.offered_revision.zip(r.reported_current));
     let previous: BTreeSet<String> = row
         .map(|r| serde_json::from_value(r.managed_keys))
         .transpose()
@@ -600,7 +631,8 @@ pub async fn options_for_delivery(
         .filter(|key| SAFE_RESET_OPTIONS.contains(&key.as_str()))
         .cloned()
         .collect();
-    let keys = if revision == reported_revision {
+    let reported_current = revision == reported_revision;
+    let keys = if reported_current {
         options.clear();
         current
     } else {
@@ -611,16 +643,39 @@ pub async fn options_for_delivery(
         }
         previous.union(&current).cloned().collect()
     };
+    if keys == previous && observed == Some((revision, reported_current)) {
+        return Ok(Some((revision, options)));
+    }
+    let status = strategy_delivery::ActiveModel {
+        offered_revision: Set(Some(revision)),
+        reported_current: Set(Some(reported_current)),
+        changed_at: Set(now()),
+        ..Default::default()
+    };
     if !has_delivery_state || keys != previous {
         strategy_delivery::Entity::insert(strategy_delivery::ActiveModel {
             peer_row_id: Set(p.row_id),
             managed_keys: Set(serde_json::to_value(keys).map_err(|error| DbErr::Json(error.to_string()))?),
+            ..status
         })
         .on_conflict(OnConflict::column(strategy_delivery::Column::PeerRowId)
-            .update_column(strategy_delivery::Column::ManagedKeys)
+            .update_columns([
+                strategy_delivery::Column::ManagedKeys,
+                strategy_delivery::Column::OfferedRevision,
+                strategy_delivery::Column::ReportedCurrent,
+                strategy_delivery::Column::ChangedAt,
+            ])
             .to_owned())
         .exec_without_returning(db)
         .await?;
+    } else if let Err(error) = strategy_delivery::Entity::update_many()
+        .set(status)
+        .filter(strategy_delivery::Column::PeerRowId.eq(p.row_id))
+        .exec(db)
+        .await
+    {
+        // A failed observation must not suppress delivery or overwrite a concurrent reset.
+        tracing::trace!(%error, "Unable to record strategy delivery status");
     }
     Ok(Some((revision, options)))
 }
