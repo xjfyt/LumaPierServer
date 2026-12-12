@@ -1,14 +1,16 @@
-# 光渡 LumaPier 服务端
+# LumaPier 服务端
 
 [下载预发布版](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/lumapier) · [开源许可](LICENSE)
 
 ## 一、项目简介
 
-光渡面向自托管远程协助。管理台集中维护用户和设备、连接授权、地址簿、策略、审计与下载，客户端保留 RustDesk 原生操作。设备页可切换列表和状态墙，按设备组、系统及在线状态筛选。
+LumaPier 面向自托管远程协助。管理台集中维护用户和设备、连接授权、地址簿、策略、审计与下载，客户端保留 RustDesk 原生操作。设备页可切换列表和状态墙，按设备组、系统及在线状态筛选。
 
 **当前为 0.1 试用版。** 管理后台使用 PostgreSQL 17，hbbs 的设备注册索引保留 SQLite。原生客户端已在隔离桌面验证直连、中继和管理员断开。与官方 Pro 的差异按[逐项验收表](docs/08-progress/01-acceptance.md)登记。浏览器远控和跨平台打包请先看[平台状态](docs/11-hosts/01-support.md)。
 
-![光渡设备状态墙，合成示例](docs/assets/devices-wall.png)
+主分支更新了网页远控、管理台及会话限制。打开 `/webclient/`，使用客户端账号登录，再输入设备 ID 或选择获准的设备。原入口保留在页脚「经典版」。下图为当前源码界面，已发布的 beta.9 仍是原版入口。详见[网页连接步骤](docs/02-getting-started/01-deploy.md)及[本轮回归范围](docs/08-progress/05-current.md)。
+
+![LumaPier 网页远控，浅色模式](docs/assets/web-client.jpg)
 
 ## 二、选择部署方式
 
@@ -49,6 +51,6 @@ curl -fsS http://127.0.0.1:21114/health
 
 ## 五、项目来源
 
-本仓基于 [dockers-x/rustdesk-console v0.2.66](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) 保留 Git 历史，配套 [dockers-x/rustdesk-server v0.2.68](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68)。客户端沿用 [RustDesk](https://github.com/rustdesk/rustdesk)，状态墙与运行统计借鉴 [CrossDesk](https://github.com/kunkundi/crossdesk)。各组件的来源与许可见[依赖记录](docs/07-inspired/00-overview.md)和 [Web 资源说明](resources/web/VENDOR.md)。光渡为独立开源项目，与官方商业服务无隶属关系。
+本仓基于 [dockers-x/rustdesk-console v0.2.66](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) 保留 Git 历史，配套 [dockers-x/rustdesk-server v0.2.68](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68)。客户端沿用 [RustDesk](https://github.com/rustdesk/rustdesk)，状态墙与运行统计借鉴 [CrossDesk](https://github.com/kunkundi/crossdesk)。各组件的来源与许可见[依赖记录](docs/07-inspired/00-overview.md)和 [Web 资源说明](resources/web/VENDOR.md)。LumaPier 为独立开源项目，与官方商业服务无隶属关系。
 
 [上游控制台文档](https://github.com/dockers-x/rustdesk-console/blob/15a73c145a9cadd194c00d6494da66a8bb01adb6/README.md) · [首次部署清单](README.zh-CN.md)

@@ -1,0 +1,145 @@
+# LumaPier 服务端主分支回归范围
+
+> **状态** — CURRENT · 已发布版本之后的主分支改动，含本轮工作区内容<br>
+> **对应代码** — 自 `e75ae37cde3931dbb58de14ae6186db59fb00150` 至本轮主分支及工作区，路径均以服务端仓库根目录为准。<br>
+> **维护提示** — 合入后复核文件范围，按同一提交的测试、镜像和恢复记录更新证据。另发版本时单独编写发行说明。<br>
+> **最后验证** — 2026-12-13（核对源码差异、构建入口和本轮已完成的测试记录）
+
+## 一、如何判断是否需要复测
+
+已发布的 [0.1.0-beta.9](04-beta9.md) 保持不变。现有下载包不会因主分支更新获得以下功能。此前的[验收记录](01-acceptance.md)和[回归清单](03-regression.md)保留原验证条件。本页列出本轮变化、受影响的运行路径和复核原因，已完成的验证集中在第七章。
+
+- **已有部署**先记录数据库版本、二次验证策略、控制角色与个人限制。升级会把数据库从 294 迁到 295。先备份并在隔离目录验证恢复，回退应使用匹配旧程序的升级前备份。
+- **浏览器用户**分别检查管理台、网页远控、经典版和访客链接。页面能打开、账号能登录、能看见设备、被控端同意和收到首帧是不同的验收步骤。
+- **打包与运维人员**核对同一提交的管理台、网页入口、内嵌脚本与配套信令。应用镜像、完整离线部署包和实际发布附件分别检查。
+
+## 二、账号登录、删除和个人限制
+
+### 1、登录与账号生命周期
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `crates/server/src/services/login_security.rs`、`web/src/pages/SystemSettingsPage.tsx` | 初始策略与缺省字段统一为管理员可选绑定验证器。核对空库可进入管理台、显式强制策略仍要求绑定、已绑定账号重新登录仍须验证。 |
+| `web/src/i18n.ts`、`web/src/locales/ru.ts` | 管理员未绑定时说明可稍后启用。中文默认标题、欢迎语、版本标签和发件人占位符采用 LumaPier，避免品牌名重复或与中文粘连。 |
+| `conf/admin/hello.html`、`crates/server/src/services/mail_templates.rs` | 更新默认欢迎内容与中文邀请邮件，让收件人能识别设置密码的站点。复核账号替换、口令流程与自定义模板。 |
+| `crates/server/src/services/user.rs` | 删除账号的事务同时删除个人控制限制。失败回滚时须保留旧限制，删除成功后不能把上一个账号的限制留给相同编号。 |
+| `crates/server/src/http/security.rs`、`crates/server/src/http/delegated_admin_tests.rs` | 测试分别核对默认登录与显式强制策略，以及删除成功和失败后的个人限制，防止只验证成功响应。 |
+| `crates/server/src/http/console_audit.rs`、`crates/server/src/http/developer.rs` | 仅补齐测试库的控制限制表，使原有审计、开发者接口涉及的删号测试经过同一事务。 |
+
+### 2、从保存到新连接授权
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `crates/entity/src/control_role.rs`、`crates/server/src/bootstrap.rs` | 在 `control_roles` 增加可空的 `extra_denies`，保留键鼠、剪贴板、文件三列。核对 294 旧记录迁移、扩展值写入和重启后再次读取。 |
+| `crates/server/src/http/router.rs`、`crates/server/src/http/routing_policy.rs` | 新增管理员能力查询 `GET /api/admin/control-capabilities`，个人保存改由服务层校验。列表只表示后端识别的字段，不能证明终端已经执行。 |
+| `crates/server/src/services/device_admission.rs` | 将 13 项限制编码为协议中的禁用位。旧请求仍须提交原三项布尔值，未提交的扩展项保持不变。拒绝未知字段、无效值或异常存储内容，避免误开放操作。 |
+| `crates/server/src/services/pro_roles.rs` | 个人和命名角色写入支持 `expected_info` 校验，旧快照与现值不符时拒绝覆盖。新连接取个人与启用角色禁用项的并集。停用或删除角色后，个人限制继续生效。 |
+| `crates/server/src/http/security/tests/pro_roles.rs` | 从真实路由验证能力、受限账号、旧版写入、过期快照和成员冲突。核对被拒请求不会留下部分分配。 |
+
+新增十项涵盖远程打印、音频、摄像头、终端、TCP 隧道、重启、会话录制、屏蔽本地输入、远程修改设置和隐私模式。USB 没有对应的被控端实现。启用 `MUST_LOGIN=Y` 后，限制适用于经配套信令授权的新连接。客户端本地设置与被控端确认仍然生效。旧版 `hbbs` 遇到扩展禁用项可能拒绝整个连接。Android 被控端、旧客户端与 IP 直连不能按此推断限制生效。对已建立会话，仍应单独核对断开和审计结果。
+
+## 三、管理台操作与显示
+
+### 1、控制角色和个人权限
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `web/src/features/roles/model.ts`、`web/src/features/roles/RoleEditor.tsx` | 按服务端能力构造角色草稿与提交内容，编辑时保留原始快照。仅能力接口返回 HTTP 404 时切换至三项旧版模式。读取失败或结构异常时阻止危险写入。 |
+| `web/src/features/roles/RolesPage.tsx`、`web/src/features/roles/RoleMembers.tsx` | 列表和成员窗口展示现有限制。改变状态或成员前重新读取角色，防止使用已过期的内容分配权限。复核同一账号重复添加、与其他角色冲突和撤销。 |
+| `web/src/features/roles/RoleControls.tsx`、`web/src/features/roles/messages.ts` | 中英俄提示区分角色已更新、已有归属、能力不全与网络失败，使管理员能判断应刷新还是先解除旧分配。 |
+| `web/src/pages/DeviceAdmissionPage.tsx`、`web/src/features/roles/ControlSummary.tsx` | 用户列表中的主控权限分别显示个人设置、继承来源、当前生效值和保存后预览。解除个人限制时核对角色仍禁止的操作。 |
+
+新增 `web/src/features/roles/ControlFields.tsx`、`web/src/features/roles/controlApi.ts`、`web/src/features/roles/controlPolicy.ts` 集中处理控件、能力读取和字段校验。相邻的 `web/src/features/roles/controlApi.test.ts`、`web/src/features/roles/controlPolicy.test.tsx` 覆盖兼容与冲突。成员和启停操作的前端重读仍有并发窗口，不能替代服务端事务校验。
+
+### 2、首次配置与日常操作
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `web/src/pages/LoginPage.tsx`、`web/src/components/AppShell.tsx`、`web/src/styles.css` | 登录与初始化共用品牌区。桌面使用本地灯塔插画，手机保留紧凑标识和表单。复核深浅色、导航收起、键盘焦点与连续打开弹窗时保存按钮是否可点。 |
+| `web/src/pages/OverviewPage.tsx`、`web/src/components/WelcomeConfiguration.tsx`、`web/src/components/ActivityTrend.tsx` | 空库先展示接入配置，有设备时先展示关键指标。复核复制、二维码、下载状态、趋势切换和按日期跳转审计。 |
+| `web/src/resource/ResourcePage.tsx`、`web/src/resource/registry.tsx`、`web/src/components/TableState.tsx` | 设备表窄屏改为带字段名的纵向布局，调整快捷操作、选中行、启停标记和空态。检查表格与状态墙切换、批量选择及长文本时固定栏是否遮挡按钮。 |
+| `web/src/locales/backupAndGrants.ts`、`web/src/components/LumaPierViews.test.tsx` | 更新部署备份的中文品牌提示，验证默认标题替换并保留管理员自定义标题。备份命令和恢复条件不随文案变更。 |
+
+## 四、网页远控与旧入口
+
+### 1、首页、登录和会话交接
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `web/package.json`、`web/vite.config.ts` | 分别构建管理台与网页远控，后者放在 `resources/admin/connect/`。在编译 Rust 前检查两份入口及其静态资源，避免只更新其中一份。 |
+| `crates/server/src/http/static_files.rs` | `/webclient/` 优先返回新入口，缺少新入口时回退到经典版。`/webclient/ui/` 仅提供相应静态资源，客户端网络无需开放管理台。`/webclient/viewer.html` 使用独立会话页并读取站点下发的公开配置。 |
+| `resources/web/guest.html`、`resources/web/guest.css`、`resources/web/favicon.svg` | 普通会话与访客会话共用画布、工具栏和状态提示。检查两种入口的文案、深浅色、全屏退出和断开后返回链接，避免访客误用普通账号流程。 |
+| `resources/web/js/src/guest.ts`、`resources/web/js/src/guest-viewer.ts` | 区分普通账号的一次性跳转和访客凭据。核对目标、账号归属和权限变化，区分离线、等待批准、仅查看及管理员断开。刷新会话页不得自行重连。 |
+
+新增 `web/connect.html`、`web/src/connect/main.tsx`、`web/src/connect/client.ts`、`web/src/connect/messages.ts` 和 `web/src/connect/style.css`，分别提供入口、页面、客户端请求、三语提示和样式。网页远控使用同源客户端接口，登录状态与管理台分开。ID 链接可预填，用户确认后才发起连接。最近记录按账号保存在浏览器，设备目录按当前授权分页，撤权后要分别检查目录和再次连接。旧分享参数转交经典版。`web/src/assets/lighthouse.webp` 仅作本地配图。
+
+### 2、消息处理与缓存
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `resources/web/js/src/connection.ts`、`resources/web/js/src/message.ts` | 为每次会话生成非零编号并在登录重试时复用，按协议编解码。去掉空闲轮询，处理不支持的权限通知后继续读取后续画面与关闭消息。桌面端校正 Shift 字母的按下和抬起，保留组合快捷键。 |
+| `resources/web/js/src/globals.js`、`resources/web/js/src/ljw.js` | 普通会话页与访客页跳过经典版画布初始化、网址参数和默认配置读取路径，减少重复初始化及不必要的调试输出。复核经典版仍可单独打开。 |
+| `resources/web/js/dist/index.js`、`resources/web/flutter_service_worker.js`、`resources/web/index.html` | 同步运行脚本、缓存修订值和经典版加载动画。既要检查全新浏览器，也要检查有旧缓存的浏览器能否取得新版脚本。 |
+| `resources/web/VENDOR.md` | 记录新版、经典版与访客页各自的资源来源和复建方法，避免在嵌入目录安装开发依赖。 |
+
+## 五、信令、备份回归与发布
+
+### 1、镜像和配套信令
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `deploy/package.sh`、`deploy/.gitattributes`、`deploy/Dockerfile` | 从校验后的上游包提取 `hbbr` 和工具，另行编译 `hbbs`。补丁固定 LF，镜像标签记录路由授权源码摘要。复核最终二进制架构与标签，防止混入只识别三项的旧信令。 |
+| `deploy/offline.sh` | 离线压缩包内生成的中文入口和手册统一品牌。抽查解压后的文档、源码和恢复说明链接。 |
+| `.github/workflows/lumapier.yml` | Linux 在临时目录重建 Web Client v1，运行连接单测并逐文件比对已跟踪的 JavaScript，避免源码已改但服务端仍嵌入旧脚本。 |
+| `.github/workflows/lumapier-images.yml` | 给原生架构构建留出信令编译时间。两份部署包通过各自检查后，再离线合并和回读应用镜像索引，单独保留归档和摘要。 |
+
+新增 `deploy/signal/Dockerfile` 固定上游源码与子模块，应用 `deploy/signal/denials.patch` 后校验源码摘要并运行授权测试。信令只接受继承与禁用，不允许强制开启。新增 `tools/verify-index.py` 分别核对 amd64、arm64 子清单、镜像配置和层摘要。合并的 OCI 应用归档不含 PostgreSQL 或部署脚本，不能直接替代完整离线包。
+
+### 2、隔离验证和备份恢复
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `tools/smoke_console.py` | 空库初始化先确认未绑定管理员可以进入设置，再按场景主动绑定并重新登录，避免自动绑定掩盖默认策略错误。 |
+| `tools/smoke_roles.py`、`tools/smoke_operations.py` | 对照能力清单逐项核对授权位、个人与角色并集、停用、删除、旧请求和过期写入。兼容测试需确保旧编辑器没有清除扩展限制。 |
+| `tools/console-smoke/run.mjs` | 浏览器覆盖首次跳过绑定、角色与个人限制预览及保存。新增 `tools/console-smoke/web-client.mjs` 检查预填、独立登录、设备授权撤回、移动深色模式和退出。该用例拦截 WebSocket，不会建立真实远控会话。 |
+| `tools/verify-image.sh` | 增加配套信令摘要和三种网页入口检查，继续执行原有备份、恢复、失败和重试流程。最后另起空库运行短时连续回归，避免污染恢复前后的对照数据。 |
+
+备份复测要核对互斥、归档摘要与大小，在独立空目录恢复后比较账号、设备、连接、文件和告警审计、策略回报及信令公钥。再模拟归档失败，核对上次成功记录仍在、失败可见、重试成功后失败提示清除。升级后的复测还要对照个人扩展限制和角色关联，不能仅凭备份摘要确认恢复成功。
+
+新增 `tools/smoke_soak.py` 在一次性 PostgreSQL 实例上模拟设备心跳和连接上报，反复检查分页归属、策略回报、权限、活动连接和审计闭合。镜像流程配置的 36 秒检查只能发现短时数据漂移或服务重启，不能证明真实桌面连接质量或长期容量。
+
+### 3、预发行规则
+
+| 既有文件 | 受影响的入口、改动及复核原因 |
+| --- | --- |
+| `tools/github-release.py` | 按 beta 编号定位唯一的版本说明，保留 beta.9 的既有说明路径。核对构建任务编号、完成状态、提交和附件来源，拒绝错配的清单字段或归档。 |
+| `.github/workflows/lumapier-release.yml` | 引入 `tools/test_github_release.py` 的离线规则测试。仅发布脚本变更且清单与版本说明未变时跳过候选预检，避免把历史发布当作新候选。 |
+
+## 六、说明与入口同步
+
+| 既有文件 | 受影响的读者及复查原因 |
+| --- | --- |
+| `README.md`、`README.zh-CN.md`、`docs/README.md`、`docs/00-doc-rules.md` | 统一 LumaPier 品牌和文档入口，区分主分支操作说明与已发布附件。 |
+| `docs/01-overview/01-architecture.md`、`docs/04-modules/01-console.md`、`docs/07-inspired/projects/crossdesk.md` | 核对系统组成、登录策略与借鉴范围，避免把参考项目能力写成已完成的端到端验证。 |
+| `docs/02-getting-started/01-deploy.md`、`docs/02-getting-started/02-offline.md`、`docs/03-config/01-network.md`、`docs/03-config/02-proxy.md` | 区分源码部署、离线包和代理入口。浏览器本地覆盖在经典版验证，新版网页连接取部署配置。 |
+| `docs/10-developer-api/01-contract.md`、`docs/assets/control-roles.png` | 对照能力接口、个人限制与启用角色合并规则更新接口说明和角色截图，防止沿用三项旧界面判断可配置范围。 |
+| `docs/assets/README.md` | 登记新版角色编辑器及新增的管理台登录截图 `docs/assets/console-login.png`、网页远控桌面截图 `docs/assets/web-client.jpg` 与手机截图 `docs/assets/web-client-mobile.jpg`，区分两个登录入口。 |
+| `docs/06-build/01-build.md`、`docs/08-progress/01-acceptance.md` | 记录双架构制品、信令来源和验收边界，保留旧版会话证据对应的版本。 |
+| `docs/developer-access.zh-CN.md`、`docs/local-maintenance.zh-CN.md`、`docs/notification-routing.zh-CN.md`、`docs/security-upgrade.zh-CN.md`、`docs/self-signed-client.zh-CN.md` | 中文对照资料沿用原路径，核对品牌和引用，保留历史来源及管理台内嵌帮助入口。 |
+
+## 七、本轮证据与未覆盖项
+
+| 已完成的验证 | 证据适用范围 |
+| --- | --- |
+| Windows 工作区 `cargo test --workspace --locked --offline` | 10 套，424 项通过，0 项失败，3 项忽略。忽略项未计入通过数量。 |
+| 管理台 `pnpm --dir web test` | 27 套共 87 项通过。另在隔离 Edge 中用合成数据核对中英俄、明暗主题、320 像素窄屏和桌面布局。 |
+| PostgreSQL 17.10 空库浏览器联调 | 在管理台逐项选择 13 项限制，保存、重新打开和撤销均通过。该结果只证明管理流程和读写一致性。 |
+| 连接脚本、信令与发布规则 | `resources/web/js/connection.test.cjs` 的 3 项 Node 测试通过，覆盖 Shift 字母、未识别权限通知与会话编号。信令授权测试 2 项、发布规则离线测试 3 项通过。 |
+
+以下项目需用本次最终提交和对应运行环境另行验收。
+
+1. 在配套信令与受支持的被控端上核对新入口的登录、批准、首帧、输入、授权限制、撤权与断开。单测和经典版历史记录不覆盖本次新入口的真实连接。
+2. 在隔离 PostgreSQL 实例中重做 294 到 295 的升级、备份失败重试和空目录恢复对账，保留升级前后的限制与审计结果。
+3. 核对最终提交的持续集成、双架构镜像、离线部署包、OCI 索引和候选发布预检。尚无结果的任务不计为通过，本页不代表已生成新发行版。
+
+[返回文档中心](../README.md)

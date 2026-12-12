@@ -36,7 +36,7 @@
 
 1. 用户组可分别设置 `allowed_incomings` 与 `allowed_outgoings`。设备组只接受入站规则，个人只接受出站规则。省略方向表示保留，显式空数组表示清空对应方向。保存后从两端读回并预览，再由有权限的客户端复查。保存地址簿条目不会添加连接授权。
 2. `my/peer/accessible/list` 返回 `id`、`alias`、`hostname`、`os`、`version`、`group_id`、`group_name` 和 `last_online_time`。不返回远端登录名、UUID 或最近 IP。用 `exact_id=true` 配合 `id` 做单设备核对。在线、允许发起连接、已获对方确认分别验证。
-3. 控制限制预览的 `personal` 与 `effective` 各有 `deny_keyboard`、`deny_clipboard`、`deny_file`。未分配时 `role` 为 null，已分配时含 `guid`、`name`、`enabled`、`info`。启用角色与个人限制按位合并，停用后只算个人限制。该查询与授予连接权限分开。
+3. 先查 `GET /api/admin/control-capabilities`，按返回的 `supported` 和[字段表](../../web/src/features/roles/controlPolicy.ts)核对 13 项限制。仅在旧服务返回 HTTP 404 时使用 `deny_keyboard`、`deny_clipboard`、`deny_file` 三项。控制限制预览的 `personal` 与 `effective` 分别表示个人限制和生效限制。未分配时 `role` 为 null，已分配时含 `guid`、`name`、`enabled`、`info`。启用角色与个人限制按位合并，停用后只算个人限制。新版编辑时通过 `expected_info` 附带读取时的原值，遇到冲突要重新读取后再改。限制只禁止操作，授予连接权限需单独配置。
 4. 原生用户创建接口省略 `group_id` 时使用默认组 1，若其已删除则回到未分组。明确提交 0 表示未分组。编辑用户和登录验证开关只更新提交的字段，空的变更请求拒绝。用户组与设备组各自校验名称，去除首尾空白后为 1 至 255 个字符，同类中不可重名。
 5. 管理员删除组时，关联用户或设备退回未分组，清理相应规则与策略。操作前确认影响范围。按日检索使用 `from` 和 `to`，格式 `YYYY-MM-DD`，包含结束日。趋势中的桌面连接要求双方标识齐全，日志可能包含其他类型，数量不能直接等同。
 

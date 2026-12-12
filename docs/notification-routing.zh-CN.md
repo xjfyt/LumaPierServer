@@ -1,6 +1,6 @@
 # 设备上线与下线通知
 
-> **状态** — CURRENT · 光渡管理台，沿用上游 v0.2.66 的渠道和模板，补充投递追踪<br>
+> **状态** — CURRENT · LumaPier 管理台，沿用上游 v0.2.66 的渠道和模板，补充投递追踪<br>
 > **对应代码** — [通知规则](../web/src/pages/NotificationRoutingPage.tsx)、[投递列表](../web/src/pages/NotificationTracking.tsx)、[投递队列](../crates/server/src/services/notification_delivery.rs)、[渠道处理](../crates/server/src/services/notification_channel.rs)<br>
 > **维护提示** — 渠道、事件、模板变量、重试或投递记录的显示规则变更时复核。<br>
 > **最后验证** — 2026-12-13（核对管理台与服务端源码，未向外部渠道投递）

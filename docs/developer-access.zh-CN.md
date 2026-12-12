@@ -1,6 +1,6 @@
 # 开发者接入
 
-> **状态** — CURRENT · 光渡管理台的开发者 API，沿用上游 v0.2.66 的接入方式<br>
+> **状态** — CURRENT · LumaPier 管理台的开发者 API，沿用上游 v0.2.66 的接入方式<br>
 > **对应代码** — [密钥与权限](../crates/server/src/services/developer.rs)、[接口路由](../crates/server/src/http/developer.rs)、[管理台示例](../web/src/features/developer/examples.ts)<br>
 > **维护提示** — 密钥策略、接口权限、分页或内置 SDK 示例变更时同步核对。<br>
 > **最后验证** — 2026-12-13（核对本仓源码和内置示例，未验证外部 SDK）

@@ -1,8 +1,8 @@
 # 源码构建与 Windows 分发
 
 > **状态** — CURRENT · 0.1 试用版<br>
-> **对应代码** — `Dockerfile`、`deploy/package.sh`、`deploy/install-client.sh`、`web/`<br>
-> **维护提示** — 变更锁文件、运行依赖、信令版本、包格式或 CI 时同步验证。<br>
+> **对应代码** — [构建环境](../../Dockerfile)、[镜像打包](../../deploy/package.sh)、[镜像工作流](../../.github/workflows/lumapier-images.yml)、[启动器分发](../../deploy/install-client.sh)、[发布预检](../../tools/github-release.py)<br>
+> **维护提示** — 变更锁文件、运行依赖、信令版本、包格式、持续集成或发布条件时同步验证。<br>
 > **最后验证** — 2026-12-13
 
 ## 一、开发构建
@@ -18,7 +18,7 @@ cargo build --release --locked -p rustdesk-console
 pwsh -NoProfile -File tools/check-docs.ps1 -Mode docs:check:strict
 ```
 
-控制台前端在 `web/`，输出至 `resources/admin/`，不直接提交构建产物。独立浏览器远控页面的已构建代码在 `resources/web/`，依赖来源、摘要与许可证见 [VENDOR](../../resources/web/VENDOR.md)。更新这些资源后需重新编译服务端。Linux 为服务端交付平台，Windows 上游兼容性限制见[平台记录](../11-hosts/01-support.md)。
+控制台和网页连接首页在 `web/`，依次输出至 `resources/admin/` 和其子目录 `connect/`，不直接提交构建产物。会话画布、通信组件和经典版位于 `resources/web/`，重建步骤、依赖来源、摘要与许可证见 [VENDOR](../../resources/web/VENDOR.md)。更新这些资源后需重新编译服务端。Linux 为服务端交付平台，Windows 上游兼容性限制见[平台记录](../11-hosts/01-support.md)。
 
 ## 二、服务端镜像
 
@@ -36,7 +36,9 @@ bash deploy/offline.sh
 (cd release-packages && sha256sum --check "LumaPier-Server-linux-$arch.tar.gz.sha256")
 ```
 
-`package.sh` 从 Docker 的 builder 阶段取得管理后台，按 Docker 平台选择 [v0.2.68 信令包](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68) 的 amd64 或 arm64v8 归档，校验固化的 SHA-256 与各二进制 ELF 架构。也可以传入与源码版本匹配的 `LP_BINARY`、`LP_SIGNAL_ARCHIVE` 和 `BUILD_REVISION`。未设置 `LP_IMAGE` 时镜像名为 `lumapier-server:local`。仓库根的 Compose 转发至 `deploy/`，使用 `docker compose --env-file deploy/.env up -d --wait` 或直接在部署目录运行。
+`package.sh` 从 Docker 的 builder 阶段取得管理后台。按 Docker 平台选择 [v0.2.68 信令包](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68)的 amd64 或 arm64v8 归档，核对固定的 SHA-256 后提取 `hbbr` 和 `rustdesk-utils`。另用[信令构建脚本](../../deploy/signal/Dockerfile)检出固定版本的源码和子模块，应用[权限限制补丁](../../deploy/signal/denials.patch)，核对路由授权代码摘要，运行授权测试并编译 `hbbs`。打包前核对四份 ELF 文件的架构。
+
+可以传入与源码版本匹配的 `LP_BINARY`、`LP_SIGNAL_ARCHIVE` 和 `BUILD_REVISION`。即使提供前两个文件，仍需单独编译 `hbbs`。未设置 `LP_IMAGE` 时镜像名为 `lumapier-server:local`。仓库根的 Compose 转发至 `deploy/`，使用 `docker compose --env-file deploy/.env up -d --wait` 或直接在部署目录运行。
 
 `offline.sh` 要求应用镜像的完整提交号与当前检出一致，只从该提交提取部署脚本、许可证和安装文档，再导出对应平台应用及数据库镜像。不同提交使用不同的应用标签。部署端按[离线手册](../02-getting-started/02-offline.md)校验，不要把运行目录或用户数据当作分发包。
 
@@ -44,10 +46,45 @@ bash deploy/offline.sh
 
 - [工作区检查](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier.yml) 在 Linux 和 Windows 分别执行文档、前端与 Rust 测试。Linux 还用一次性 PostgreSQL 运行接口回归。
 - [镜像作业](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml) 使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 分开构建 x86_64 和 ARM64。对应 [Docker 多架构构建](https://docs.docker.com/build/ci/github-actions/multi-platform/) 的原生运行器方案。修改构建输入并推送主分支，或在 Actions 里手动启动。
-- 每台机器都重新导入归档，验证启动、数据库类型、客户端脚本、隔离邮件与回调接收器、Web 资源、备份与恢复。只有通过的目标才生成可下载包和校验文件，测试制品保留 14 天。日常镜像构建不发布版本，不推送镜像仓库。
+- 每台机器都重新导入归档，核对镜像上的完整提交号和 `io.lumapier.hbbs.routing-sha256`，验证启动、数据库类型、客户端脚本、隔离邮件与回调接收器、Web 资源、备份与恢复。各架构作业限时 150 分钟，通过后上传该架构的部署包和校验文件。
+- 两个原生作业都通过后，`index` 作业才取回本次运行的两份制品，限时 30 分钟。它生成单独的双架构应用镜像。三种制品均保留 14 天。日常构建不发布版本，不向外部镜像仓库推送。
 - 上游 `build.yml` 用于手动编译独立服务，缺少完整部署所需的信令和数据库镜像。
 
-### 2、单独复核代理样例
+### 2、读取和导入双架构应用镜像
+
+完整离线部署请使用 `LumaPier-Server-linux-amd64` 或 `LumaPier-Server-linux-arm64`。需要在本地核对镜像层、读取版本或按架构提取应用时，才下载 `LumaPier-Server-OCI`。它只含 `LumaPier-Server-linux.oci.tar` 和同名 `.sha256`，不含 PostgreSQL、部署脚本或运行数据。
+
+工作流先用[离线包检查脚本](../../tools/verify-release.py)检查两份部署包。随后在隔离的网络命名空间中，[索引检查脚本](../../tools/verify-index.py)从两份 Docker 归档的 OCI 布局选取应用镜像，使用 Podman 合并到 `lumapier-server:<提交号前12位>`。脚本核对索引摘要后，用 Skopeo 分别回读 `linux/amd64` 和 `linux/arm64`，核对子清单、镜像配置与各层的摘要和大小，确认配置摘要与原部署包一致，平台和完整提交号匹配。缺少 OCI 布局或校验失败时不上传合并归档。
+
+在 Linux 上准备 Bash、GNU coreutils、Python 3 和 Skopeo。确认制品来自目标仓库的成功运行，解开外层 ZIP 后进入文件所在目录。从镜像作业复制完整提交号，执行下列命令查看索引。
+
+```bash
+set -euo pipefail
+read -r -p '镜像作业的 40 位提交号 > ' revision
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+image="lumapier-server:${revision:0:12}"
+archive=LumaPier-Server-linux.oci.tar
+sha256sum --check "$archive.sha256"
+source="oci-archive:$archive:$image"
+skopeo inspect --raw "$source" | sha256sum
+skopeo inspect --raw "$source" | python3 -m json.tool
+```
+
+第一项校验对应整个 tar 文件。后一项摘要应与 `index` 作业日志中的 `OCI index sha256:` 后 64 位相符。确认索引中只有上述两个 Linux 架构。继续在同一个终端中选择目标架构，导入全新的本地 OCI 目录。以下选用 `amd64`，需要 ARM64 时将第一行改为 `arch=arm64`。
+
+```bash
+arch=amd64
+work=$(mktemp -d)
+local_image="oci:$work/app:$image"
+skopeo --override-os linux --override-arch "$arch" copy --preserve-digests \
+  --dest-oci-accept-uncompressed-layers "$source" "$local_image"
+skopeo inspect --raw --config "$local_image" | python3 -m json.tool
+printf '本地 OCI 目录 %s\n' "$work/app"
+```
+
+核对配置中的 `os`、`architecture` 和 `config.Labels` 中的 `org.opencontainers.image.revision`。导入仅写入上述目录，不会在 Docker 中部署或启动服务。命令参数见 Skopeo 的 [inspect](https://github.com/containers/skopeo/blob/v1.13.3/docs/skopeo-inspect.1.md)、[copy](https://github.com/containers/skopeo/blob/v1.13.3/docs/skopeo-copy.1.md) 和 [OCI 本地传输格式](https://github.com/containers/image/blob/v5.29.2/docs/containers-transports.5.md)。
+
+### 3、单独复核代理样例
 
 在安装了 Nginx、OpenSSL、Python 3 的 Linux 测试机上使用普通账号。保留回环访问，在全新独立实例将端口前缀设为 381，`LP_PUBLIC_API=https://desk.example.org`、`LP_WS_ID=wss://desk.example.org/ws/id`、`LP_WS_RELAY=wss://desk.example.org/ws/relay`，保持其他地址为回环。启动后从仓库根目录运行。
 
@@ -69,7 +106,7 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 导出的 ZIP 写入 `profiles/local.json`，仅含 `host`、`relay`、`api` 和 `key`，不嵌入账号和密码。后台校验基础包的摘要、条目和大小。浏览器核对下载摘要。导出后还需核对服务器身份，尤其是非本机使用回环 API 时的转发设置。不要把已预配置的包发布到公共仓库。
 
-原版 RustDesk 运行程序具有上游签名，光渡 WPF 启动器为本地编译、未签名。管理员提供的压缩包摘要只能用于一致性检查，不能替代可靠的来源和发布者核验。自有签名的源码定制是[另一条构建流程](../self-signed-client.zh-CN.md)。
+原版 RustDesk 运行程序具有上游签名，LumaPier WPF 启动器为本地编译、未签名。管理员提供的压缩包摘要只能用于一致性检查，不能替代可靠的来源和发布者核验。自有签名的源码定制是[另一条构建流程](../self-signed-client.zh-CN.md)。
 
 ## 四、补跑三个需要外部环境的测试
 
@@ -98,13 +135,32 @@ cargo test --locked -p rustdesk-console \
 
 ## 五、从验收批次创建预发行版
 
-1. 用同一提交运行工作区和双架构镜像检查。记录两次运行的编号、完整提交号和两个外层归档在 GitHub 中的 SHA-256。使用经过验证的 `.github/lumapier-release.json` 格式锁定编号、提交和摘要。
-2. 更新中文版本说明、清单与索引，先在主分支跑只读预检。流程会检查构建来源、提交差异、包内清单、内外摘要、两份 Docker 镜像的标签、架构及应用修订号。缺少文件、含额外文件或摘要错误时停止。
-3. 仅在取得该版本的发布授权、主分支预检成功后，给已检查的提交推送相同的预发行标签。标签作业再次核验，通过 [GitHub CLI](https://cli.github.com/manual/gh_api) 调用[发布接口](https://docs.github.com/en/rest/releases/releases#create-a-release)创建草稿。待列表中同标签草稿与返回的编号相符，才上传并核对七份附件，最后标为预发行，不设为最新稳定版。
-4. 两个离线包和各自校验文件共四份，另有 `RELEASE.zh-CN.md`、`BUILDINFO.json` 和 `SHA256SUMS`。再次核对公开页附件名、字节数和摘要。中断重跑时仅补缺失项。已存在但不同的文件或未完成的上传会使任务停止，需要核对草稿，不能自动覆盖。
+### 1、固定同一提交的构建和检查记录
+
+选择本仓 `main` 分支同一提交的两次成功运行，允许推送或手动触发。所选提交须在待发布提交的历史中。检查[发布清单](../../.github/lumapier-release.json)的 `runs` 只有以下两项。每项的 `id` 是对应运行的正整数编号，`commit` 是相同的 40 位小写提交号。
+
+| 记录 | 必填字段 | 要求 |
+|---|---|---|
+| `checks` | `id`、`commit` | [工作区检查](../../.github/workflows/lumapier.yml)整体成功 |
+| `images` | `id`、`commit`、`artifacts` | [镜像工作流](../../.github/workflows/lumapier-images.yml)整体成功。两个原生作业上传成功后，还要等 `index` 作业结束 |
+
+`images.artifacts` 仅填 `LumaPier-Server-linux-amd64` 和 `LumaPier-Server-linux-arm64`。每个值是 GitHub 外层 ZIP 的 `sha256:` 加 64 位小写十六进制摘要。不要填内部 tar 文件的摘要，也不要把 `LumaPier-Server-OCI` 加入清单。双架构 OCI 归档只通过 Actions 单独分发。
+
+### 2、准备中文版本说明
+
+清单的 `version` 使用 `v主版本.次版本.补丁号-beta.N`，各段都填数字。后续版本在 `docs/08-progress/` 中新增一份 `两位序号-betaN.md`，例如 `v0.1.0-beta.10` 对应文件名末尾的 `-beta10.md`。同一 beta 序号只能匹配一份说明。保留历史文件，按[文档约定](../00-doc-rules.md)更新索引。正文须写明完整版本号，至少包含「一、」和「二、」两章。
+
+用 Markdown 直接链接 `https://github.com/xjfyt/lumapier-server/releases/download/<版本>/<文件名>` 下的六个文件，包含两份部署包 `.tar.gz`、各自的 `.tar.gz.sha256`、`BUILDINFO.json` 和 `SHA256SUMS`。说明本身生成第七个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
+
+### 3、先预检再发布
+
+1. 在仓库根目录执行 `python3 -B tools/test_github_release.py` 离线检查规则。仅修改发布工具、相关测试或[发布工作流](../../.github/workflows/lumapier-release.yml)时，主分支作业只做脚本回归，不重新下载历史制品。
+2. 将清单和对应说明一起推送到 `main`，或在该分支手动运行「LumaPier 预发行版」。确认 `stage` 步骤已执行并成功。预检检查构建来源、受检查路径的提交差异、两份未过期外层归档的大小和摘要、包内文件清单和内层摘要、应用及数据库镜像的标签和架构、应用提交号与说明链接。
+3. 仅在取得该版本发布授权、主分支预检成功后，给已检查的提交推送与 `version` 一致的标签。标签作业重跑回归和预检，通过 [GitHub CLI](https://cli.github.com/manual/gh_api) 调用[发布接口](https://docs.github.com/en/rest/releases/releases#create-a-release)创建草稿。待列表中同标签草稿与返回的编号相符，才上传并核对七份附件，最后标为预发行版，不设为最新稳定版。
+4. 再次核对公开页附件名、字节数和摘要。`BUILDINFO.json` 的 `revision` 记录发行提交，`runs.images.commit` 记录镜像构建提交。中断重跑时仅补传草稿缺失项。已有文件不一致或上传未完成时先核对草稿，不覆盖已有附件。
 
 创建草稿后，列表可能暂时查不到它。脚本只提交一次创建请求，最多等待 30 秒再判断。若任务仍在此处停止，在 Releases 页面核对草稿标题、标签和提交，再进入对应的 Actions 运行记录选择「Re-run failed jobs」。不要为同一版本移动标签或手工新建第二份草稿。
 
 若制品已过期或运行代码有变化，重新构建和验收。分发页与原生客户端预发行版分别维护，版本标签相同，源码提交各自独立。
 
-[返回文档中心](../README.md)
+[离线部署](../02-getting-started/02-offline.md) · [返回文档中心](../README.md)

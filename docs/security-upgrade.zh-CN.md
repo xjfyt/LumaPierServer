@@ -1,14 +1,14 @@
 # 安全升级与客户端兼容性
 
-> **状态** — CURRENT · 前三章说明光渡现行行为，第四章保留上游版本与审查背景<br>
+> **状态** — CURRENT · 前三章说明 LumaPier 现行行为，第四章保留上游版本与审查背景<br>
 > **对应代码** — [组合部署](../deploy/compose.yaml)、[服务启动](../deploy/start.sh)、[上报与连接权限](../crates/server/src/http/security.rs)、[登录策略](../crates/server/src/services/login_security.rs)<br>
 > **维护提示** — 登录策略、信令回查、原版客户端上报或升级流程变更时复核。历史记录保留原版本与审查范围。<br>
-> **最后验证** — 2026-12-13（核对光渡服务端源码、部署脚本和本仓历史说明）
+> **最后验证** — 2026-12-13（核对 LumaPier 服务端源码、部署脚本和本仓历史说明）
 
-## 一、升级光渡组合部署
+## 一、升级 LumaPier 组合部署
 
 1. 在旧实例记录版本、信令公钥摘要、用户与设备数量。核对设备归属、用户组、设备组、连接权限、共享地址簿及策略。按[备份与恢复](05-maintenance/01-recovery.md)完成备份并在隔离环境演练恢复。
-2. 光渡默认组合镜像同时提供管理服务、信令服务 `hbbs` 和中继服务 `hbbr`，管理库使用 PostgreSQL。按[离线部署说明](02-getting-started/02-offline.md)核对镜像、版本与校验文件。第四章所列的旧 Console 和 Server 版本只用于追溯上游变更。
+2. LumaPier 默认组合镜像同时提供管理服务、信令服务 `hbbs` 和中继服务 `hbbr`，管理库使用 PostgreSQL。按[离线部署说明](02-getting-started/02-offline.md)核对镜像、版本与校验文件。第四章所列的旧 Console 和 Server 版本只用于追溯上游变更。
 3. 核对[网络和端口](03-config/01-network.md)。组合部署要求登录，配套信令和中继通过容器内的回环地址访问管理服务。外部客户端使用对外配置的 API 和 WebSocket 地址。跨主机访问按[代理手册](03-config/02-proxy.md)配置 HTTPS 与 WSS。
 4. 在隔离测试设备上分别检查允许和拒绝的结果。先在管理台预览连接权限，再用测试账号核对登录、连接、被控端确认和审计。只有地址簿共享权限的账号不应因此获得连接权限。
 
@@ -71,7 +71,7 @@ security:
 
 ## 四、上游版本与历史审查
 
-以下记录来自 `dockers-x/rustdesk-console` 在光渡派生之前的发布说明与专题，版本号属于上游。早期事件的原因不能由这些修订直接推断。
+以下记录来自 `dockers-x/rustdesk-console` 在 LumaPier 派生之前的发布说明与专题，版本号属于上游。早期事件的原因不能由这些修订直接推断。
 
 ### 1、版本变化
 
@@ -84,6 +84,6 @@ security:
 
 ### 2、审查范围
 
-[早期工作区审查](2026-10-29-workspace-review.md)涵盖 v0.2.38 及此前的代码，[后续 Rust 工作区审查](2026-10-29-workspace-rust-review.md)记录 v0.2.39 的复核与限制。[自有签名专项审查](2026-10-29-self-signed-review.md)针对配置签名和客户端兼容性。以上均为上游历史资料。当前光渡实测项目见[验收清单](08-progress/01-acceptance.md)。
+[早期工作区审查](2026-10-29-workspace-review.md)涵盖 v0.2.38 及此前的代码，[后续 Rust 工作区审查](2026-10-29-workspace-rust-review.md)记录 v0.2.39 的复核与限制。[自有签名专项审查](2026-10-29-self-signed-review.md)针对配置签名和客户端兼容性。以上均为上游历史资料。当前 LumaPier 实测项目见[验收清单](08-progress/01-acceptance.md)。
 
 [升级与恢复](05-maintenance/01-recovery.md) · [日常巡检](05-maintenance/02-operations.md) · [返回文档中心](README.md)

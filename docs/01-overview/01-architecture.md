@@ -1,7 +1,7 @@
 # 组件和版本
 
 > **状态** — CURRENT · 0.1 试用版<br>
-> **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`crates/server/src/http/router.rs`<br>
+> **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`crates/server/src/http/router.rs`、[会话限制](../../crates/server/src/services/device_admission.rs)、[启动迁移](../../crates/server/src/bootstrap.rs)<br>
 > **维护提示** — 更新母版、协议边界、存储或运行平台后修订。<br>
 > **最后验证** — 2026-12-13
 
@@ -9,11 +9,12 @@
 
 | 层 | 当前组件 | 边界 |
 | --- | --- | --- |
-| Windows 接入 | [光渡启动器 0.1.0](https://github.com/xjfyt/lumapier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
-| 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带光渡启动器的基础包。 |
+| Windows 接入 | [LumaPier 启动器 0.1.0](https://github.com/xjfyt/lumapier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
+| 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带 LumaPier 启动器的基础包。 |
 | 管理台 | React、Kumo、TypeScript 和 Rust Axum | 管理员通过 `/_admin/` 管理身份、授权和日志，客户端走 `/api/`。 |
-| 管理后台 | [dockers-x Console 0.2.66 基线](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) | 为兼容上游，二进制仍名为 `rustdesk-console`，健康接口中的 revision 用于区分光渡构建。 |
-| 信令和中继 | [dockers-x Server 0.2.68](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68) 的 hbbs、hbbr | 配对身份、直连协商、中继和受管连接准入。原生直连成功后画面流量不经过管理 API。 |
+| 网页远控 | [新版入口与经典版](../02-getting-started/01-deploy.md) | 主分支的 `/webclient/` 使用客户端账号。选择设备后在当前标签页一次性跳转至 `/webclient/viewer.html`。`/webclient/index.html` 保留经典版。访客授权独立。 |
+| 管理后台 | [dockers-x Console 0.2.66 基线](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) | 为兼容上游，二进制仍名为 `rustdesk-console`，健康接口中的 revision 用于区分 LumaPier 构建。 |
+| 信令和中继 | [dockers-x Server 0.2.68](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68) 的 hbbr，按[配套构建](../../deploy/signal/Dockerfile)编译的 hbbs | 配对身份、直连协商、中继和受管连接准入。原生直连成功后画面流量不经过管理 API。 |
 | 存储 | PostgreSQL 17.10、信令本地 SQLite、持久化目录 | PostgreSQL 存管理业务和审计。hbbs 的 `db_v2.sqlite3` 只维护协议索引。信令密钥、TOTP 密钥和文件另行持久化。 |
 
 ## 二、一次连接
@@ -23,12 +24,31 @@
 3. 被控端按照自身设置确认连接。管理员角色和控制角色分别限制管理操作与会话内能力。
 4. 客户端心跳上报活动连接，连接和文件事件进入各自审计。后台发出的断开请求通过心跳送达。结束事件和新快照用于核验结果。
 
-## 三、可替换边界
+## 三、控制角色能限制什么
+
+主分支配套 hbbs 在 `MUST_LOGIN=Y` 的受管连接中传递 13 项禁用设置。管理员可在「控制角色」和用户的「个人限制」中分别设置。新连接取两者的并集，只计算已启用的角色。关闭个人开关只解除该项个人限制，角色或被控端仍可禁止操作。控制角色不能授予连接权限，也不能绕过被控端确认。
+
+| 类别 | 可禁止的操作 |
+| --- | --- |
+| 输入与数据 | 键鼠操作、远程打印、剪贴板、文件传输 |
+| 媒体与隐私 | 传输音频、访问摄像头、会话录制、隐私模式 |
+| 系统操作 | 访问终端、TCP 隧道、远程重启、屏蔽被控端输入、远程修改设置 |
+
+**升级时先核对信令和被控端版本。** 未加[配套补丁](../../deploy/signal/denials.patch)的上游 hbbs 0.2.68 仅接受键鼠、剪贴板和文件传输三项，收到其余禁用项会拒绝整条连接。限制需要支持相应能力的桌面被控端执行。旧客户端可能忽略限制，直接输入 IP 连接和 Android 被控端不在适用范围。管理台显示的合并结果不能证明终端已执行，部署前请逐项验证。
+
+## 四、可替换边界
 
 部署将信令和管理 API 放在同一容器，授权回查使用容器回环。数据库在独立容器，未发布数据库端口。生产环境若拆分信令与 API，需要同时调整回查服务、证书和信任配置。当前 [CrossDesk 借鉴](../07-inspired/projects/crossdesk.md) 涉及设备状态墙、趋势和接入检测，未引入第二套远控协议栈。
 
-## 四、版本核对
+## 五、版本核对
 
-附件名里的架构对应运行 Docker 的 Linux 主机。应用镜像和数据库镜像分开，按同一目标架构打入离线包。控制台版本沿用上游 `v0.2.66`，具体代码以 `/health` 中的 `revision` 为准。管理库结构版本从 293 升至 294，新增策略版本、回报状态和变化时间三个可空字段，保留原先的托管键。新版本首次启动前请完成[备份和恢复演练](../05-maintenance/01-recovery.md)。
+附件名里的架构对应运行 Docker 的 Linux 主机。应用镜像和数据库镜像分开，按同一目标架构打入离线包。控制台版本沿用上游 `v0.2.66`，具体代码以 `/health` 中的 `revision` 为准。新版本首次启动前请完成[备份和恢复演练](../05-maintenance/01-recovery.md)，保留旧镜像和升级前的数据副本。
+
+| 管理库迁移 | 变动与复核重点 |
+| --- | --- |
+| 293 → 294（beta.9） | 新增策略版本、回报状态和变化时间三个可空字段，保留原先的托管键。 |
+| 294 → 295（主分支） | `control_roles` 新增可空整数列 `extra_denies`，保存额外十项禁用设置。旧记录的空值表示没有额外禁用，原三项保留。升级后对照原有用户和角色检查合并结果。 |
+
+管理库结构版本与 PostgreSQL 版本相互独立。需要回退时，用升级前备份与对应旧镜像在独立目录恢复，不要将旧程序直接指向已迁移的库。
 
 [返回文档中心](../README.md)

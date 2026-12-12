@@ -1,10 +1,10 @@
-# 光渡 LumaPier 服务端
+# LumaPier 服务端
 
 [返回项目首页](README.md) · [文档中心](docs/README.md) · [客户端源码](https://github.com/xjfyt/lumapier)
 
 ## 一、下载与首次部署
 
-光渡将身份、设备、连接授权、策略、通讯录和审计放在同一管理台。在[预发布页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)选择 Linux amd64 或 arm64，按[离线部署手册](docs/02-getting-started/02-offline.md)核验包和摘要。首次部署按下列顺序操作。
+LumaPier 将身份、设备、连接授权、策略、通讯录和审计放在同一管理台。在[预发布页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)选择 Linux amd64 或 arm64，按[离线部署手册](docs/02-getting-started/02-offline.md)核验包和摘要。首次部署按下列顺序操作。
 
 1. 参照[安装与首次连接](docs/02-getting-started/01-deploy.md)准备镜像、PostgreSQL 和信令组件。
 2. 设置[服务地址和 WebSocket](docs/03-config/01-network.md)，打开 `/_admin/`，创建管理员。主分支默认可选二次验证，beta.9 的首次登录仍按该版提示绑定验证器。
@@ -14,7 +14,7 @@
 
 ## 二、验证与维护
 
-![光渡控制台，合成示例](docs/assets/overview.png)
+![LumaPier 控制台，合成示例](docs/assets/overview.png)
 
 按[巡检手册](docs/05-maintenance/02-operations.md)查看健康状态、部署容量和最近一次备份。升级前先记录旧服务版本、镜像、用户数、设备数和审计行数。
 

@@ -9,11 +9,13 @@
 
 | 截图 | 用途 | 采集环境 |
 | --- | --- | --- |
+| [网页远控](web-client.jpg) · [深色手机视图](web-client-mobile.jpg) | 输入设备 ID、切换主题、登录或进入经典版 | 主分支生产构建，桌面与 360 像素宽度，未登录 |
+| [管理台登录](console-login.png) | 客户端账号与管理登录的区别 | 主分支，独立浏览器，未输入身份信息 |
 | [总览](overview.png) · [活动](activity.png) | 核对概览、趋势和最近活动的入口 | 0.1 管理台，合成数据 |
 | [设备墙](devices-wall.png) · [手机宽度](devices-mobile.png) | 设备状态卡、窄屏筛选与布局 | 0.1 管理台，合成设备 |
 | [邀请用户](invite.png) | 设置组和邮件邀请 | 0.1 管理台，示例地址 |
 | [批量移组](group-move.png) | 变更前核对原组、目标组、编号和权限影响 | 2026-12-13，Chromium、独立 PostgreSQL 实例、专用合成账号和分组 |
-| [管理角色](admin-roles.png) · [控制角色](control-roles.png) · [连接规则](group-rules.png) | 区分后台权限、会话限制与设备连接范围 | 0.1 管理台，合成成员和分组 |
+| [管理角色](admin-roles.png) · [控制角色](control-roles.png) · [连接规则](group-rules.png) | 区分后台权限、会话限制与设备连接范围 | 主分支 13 项控制角色编辑器，其余为 0.1 管理台，合成成员和分组 |
 | [核对自定义权限](role-review.png) | 在已分配的角色上增加查看设备组权限，复核组范围、成员数和可用入口 | 2026-12-13，Chromium、独立 PostgreSQL 实例、合成成员与设备组 |
 | [审计列表](audit.png) | 日期筛选和导出入口。新版增加「导出本页」 | 0.1 管理台，合成记录 |
 | [部署备份](backup.png) | 校验完成后的时间、归档字节及只读操作说明 | 2026-12-13，Chromium、独立 PostgreSQL 17.10 实例，运行 `backup.sh` 后采集 |

@@ -1,6 +1,6 @@
 # 本地运维命令与独立数据库备份
 
-> **状态** — CURRENT · 光渡组合部署与上游独立管理服务的适用范围<br>
+> **状态** — CURRENT · LumaPier 组合部署与上游独立管理服务的适用范围<br>
 > **对应代码** — [部署配置](../deploy/compose.yaml)、[启动脚本](../deploy/start.sh)、[运维命令](../crates/server/src/operator_cli.rs)、[远程备份](../crates/server/src/services/remote_backup.rs)<br>
 > **维护提示** — 命令参数、配置路径、备份范围或恢复方式改变时复核。<br>
 > **最后验证** — 2026-12-13（对照本仓源码与部署脚本，未在生产实例执行）
@@ -9,11 +9,11 @@
 
 | 部署方式 | 用什么备份 |
 | --- | --- |
-| 光渡默认 Compose | 管理库为 PostgreSQL 17。维护窗口内由有权限的运维人员在部署目录运行 `bash backup.sh`。恢复时指定一个不存在的新目录，详见[备份、恢复与升级](05-maintenance/01-recovery.md) |
+| LumaPier 默认 Compose | 管理库为 PostgreSQL 17。维护窗口内由有权限的运维人员在部署目录运行 `bash backup.sh`。恢复时指定一个不存在的新目录，详见[备份、恢复与升级](05-maintenance/01-recovery.md) |
 | 独立管理服务使用 SQLite | 第三节制作本地快照，第五节配置加密远程备份 |
 | 独立管理服务使用 PostgreSQL、MySQL 或 MariaDB | 使用与数据库配套的 `pg_dump`、`mysqldump` 或 `mariadb-dump`，并另存配置、密钥、文件与录像 |
 
-光渡组合部署中的 `state/signal/db_v2.sqlite3` 是信令索引。管理服务的 `database backup` 只处理独立 SQLite 管理库，不能备份 PostgreSQL 或信令索引。组合镜像发现旧 SQLite 管理库时会停止启动，请保留原库，先处理迁移。
+LumaPier 组合部署中的 `state/signal/db_v2.sqlite3` 是信令索引。管理服务的 `database backup` 只处理独立 SQLite 管理库，不能备份 PostgreSQL 或信令索引。组合镜像发现旧 SQLite 管理库时会停止启动，请保留原库，先处理迁移。
 
 部署脚本会短暂停止管理、信令和中继服务，可能中断现有连接。完成后到「系统设置 > 备份」查看摘要，另行核对归档、校验文件并演练恢复。归档含敏感配置，默认未加密。外部对象存储、挂载的 Windows 基础包等请按[恢复手册](05-maintenance/01-recovery.md)另行保存。
 
@@ -82,7 +82,7 @@ Unix 下目录权限为 `0700`、文件权限为 `0600`，更严格的 umask 仍
 
 录像可以单独选择本地、S3 或 WebDAV。切换只影响新录像，已有录像保留原存储关联。更换存储位置请新建配置项，原配置项可更新名称和凭据。
 
-存储配置默认保存在 `data/storage-profiles.json`，可用 `storage-profiles-file` 指定路径。文件包含凭据，须限制访问。独立 SQLite 快照不含此文件。光渡默认 Compose 的部署归档包含 `state/api` 下的文件，整个归档要按敏感资料保管。
+存储配置默认保存在 `data/storage-profiles.json`，可用 `storage-profiles-file` 指定路径。文件包含凭据，须限制访问。独立 SQLite 快照不含此文件。LumaPier 默认 Compose 的部署归档包含 `state/api` 下的文件，整个归档要按敏感资料保管。
 
 ### 2、保留上游 YAML 配置
 
@@ -127,6 +127,6 @@ age --decrypt --identity identity.txt --output console.zip console.zip.age
 
 将 ZIP 解压到私有目录，按第三节核对 `manifest.json` 和 `rustdeskapi.db` 并演练恢复。
 
-上游 S6 联合部署另有 `database upload-backup` 命令，用于将已有离线归档加密并上传至所有已配置目标，任何目标失败时返回退出码 4。该命令不负责制作归档。光渡默认 Compose 请遵循第一节的部署备份流程。
+上游 S6 联合部署另有 `database upload-backup` 命令，用于将已有离线归档加密并上传至所有已配置目标，任何目标失败时返回退出码 4。该命令不负责制作归档。LumaPier 默认 Compose 请遵循第一节的部署备份流程。
 
 [日常巡检](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md) · [返回文档中心](README.md) · [上游英文说明](local-maintenance.en.md)

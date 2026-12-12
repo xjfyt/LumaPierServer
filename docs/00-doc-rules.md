@@ -1,6 +1,6 @@
 # 文档与开发约定
 
-> **状态** — CURRENT · 光渡服务端开发和交付约定<br>
+> **状态** — CURRENT · LumaPier 服务端开发和交付约定<br>
 > **维护提示** — 调整模块、接口、仓库协作或发布方式时同步修订本页和文档索引。<br>
 > **最后验证** — 2026-12-13（对照 MiWork 的 `AGENTS.md`、`docs/00-doc-rules.md`、07 与 09 索引，以及 RustDesk 的 `AGENTS.md`）
 
