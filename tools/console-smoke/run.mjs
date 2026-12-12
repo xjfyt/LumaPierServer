@@ -1,6 +1,7 @@
 // Run only against the disposable QA service. No browser data, screenshots or account details are exported.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { json } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import { TOTP } from "otpauth";
 import { chromium } from "playwright-core";
@@ -144,6 +145,21 @@ async function verifyStorage(page) {
   assert.equal(data.checks.find((c) => c.key === "storage_capacity")?.status, low ? "warning" : "ok");
   const section = page.locator("section").filter({ has: page.getByRole("heading", { name: "存储容量", exact: true }) });
   await section.getByText("PostgreSQL 数据库占用", { exact: true }).waitFor();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    button(page, "下载脱敏诊断报告").click(),
+  ]);
+  assert.equal(download.suggestedFilename(), "lumapier-diagnostics.json");
+  const report = await json(await download.createReadStream());
+  await download.delete();
+  assert.deepEqual(report, {
+    generated_at: new Date(data.generated_at).toISOString(), summary: data.summary,
+    checks: data.checks.map(({ key, status, elapsed_ms }) => ({ key, status, elapsed_ms })),
+    omitted_checks: 0,
+    capacity: { database_bytes, threshold_mib, volumes: volumes.map(({ kind, status, available_bytes, total_bytes }) =>
+      ({ kind, status, available_bytes, total_bytes })), omitted_volumes: 0 },
+  });
+  console.log("PASS  local diagnostic export contains only measurements and known status fields");
   assert.equal(await section.locator("details[open]").count(), low ? 1 : 0);
   if (!low) await section.locator("summary").click();
   assert.equal(await section.locator("li:visible").count(), volumes.length);
@@ -240,6 +256,36 @@ async function verifyMember(browser, delegated) {
   console.log("PASS  " + stage);
 }
 
+async function editPermissions(page, name) {
+  stage = "custom role review, saved scope and permission removal";
+  const panel = dialog(page);
+  await go(page, "admin-roles");
+  const item = row(page, name);
+  await button(item, "编辑").click();
+  await field(panel, "权限范围").selectOption("custom");
+  assert.ok(await field(panel, "资源范围").isDisabled());
+  assert.ok(await check(panel, "查看设备").isChecked() && await check(panel, "查看设备").isDisabled());
+  await check(panel, "查看设备组").click();
+  await button(panel, "核对变更").click();
+  await panel.getByText(/全部 1 名现有成员/).waitFor();
+  assert.ok((await panel.innerText()).includes(devices));
+  await button(panel, "返回编辑").click();
+  assert.ok(await check(panel, "查看设备组").isChecked());
+  await button(panel, "核对变更").click();
+  await finish(page, "确认变更");
+  await item.getByText(/自定义权限/).first().waitFor();
+  await button(item, "编辑").click();
+  assert.ok(await check(panel, "查看设备组").isChecked());
+  await check(panel, devices).waitFor();
+  assert.ok(await check(panel, devices).isChecked());
+  await button(panel, "清空权限").click();
+  await button(panel, "核对变更").click();
+  await panel.getByText(/全部 1 名现有成员/).waitFor();
+  await finish(page, "确认变更");
+  await item.getByText(/尚未分配权限/).first().waitFor();
+  console.log("PASS  edited custom permissions, retained group and cleared rights without dropping membership");
+}
+
 async function roles(browser, page) {
   stage = "role creation and assignment";
   const panel = dialog(page);
@@ -277,6 +323,7 @@ async function roles(browser, page) {
   assert.equal(await current.innerText(), "禁止剪贴板 · 禁止文件传输");
   await finish(page, "取消");
   await verifyMember(browser, true);
+  await editPermissions(page, roles.find((item) => item.scope === "devices").name);
   stage = "role membership removal";
   for (const { path, name } of roles) {
     await go(page, path);
