@@ -16,6 +16,7 @@
 | [管理角色](admin-roles.png) · [控制角色](control-roles.png) · [连接规则](group-rules.png) | 区分后台权限、会话限制与设备连接范围 | 0.1 管理台，合成成员和分组 |
 | [审计列表](audit.png) | 日期筛选和导出入口。新版增加「导出本页」 | 0.1 管理台，合成记录 |
 | [部署备份](backup.png) | 校验完成后的时间、归档字节及只读操作说明 | 2026-12-13，Chromium、独立 PostgreSQL 17.10 实例，运行 `backup.sh` 后采集 |
+| [备份失败记录](backup-failure.png) | 最近一次失败与上次已校验归档并列显示 | 2026-12-13，Chromium、独立 PostgreSQL 17.10 实例，仅在测试任务中模拟归档工具失败 |
 
 ## 二、更新要求
 

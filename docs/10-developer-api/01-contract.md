@@ -59,7 +59,13 @@
 {"status":"verified","finished_at":"2026-12-12T12:00:00Z","bytes":123456}
 ```
 
-这里表示最近一次成功备份，不能证明归档仍在、可解密或已恢复。接口不接收路径，禁止通过 `POST /api/admin/backups/run` 操作 PostgreSQL。请在主机按[运维手册](../05-maintenance/01-recovery.md)备份。
+`GET /api/admin/backups` 的 `data` 还可能包含独立的 `deployment_backup_failure`。它不会覆盖最近一次校验结果。成功重跑后不再返回此字段。失败记录不可读时只返回 `{"status":"unreadable"}`。
+
+```json
+{"status":"failed","failed_at":"2026-12-12T15:30:00Z","stage":"archive"}
+```
+
+阶段限定为 `stop`、`export`、`archive`、`restart`、`checksum`、`report` 或 `cleanup`。未返回失败字段时还应核对宿主机上的调度记录。摘要不能证明归档仍在、可解密或已恢复。接口不接收路径，禁止通过 `POST /api/admin/backups/run` 操作 PostgreSQL。请在主机按[运维手册](../05-maintenance/01-recovery.md)备份。
 
 ### 3、组织和设备
 
@@ -95,6 +101,14 @@
 完整管理员请求 `GET /api/admin/webhook/deliveries?summary=true&page=1&page_size=20`。可用正整数 `subscription_id` 指定规则，`status` 支持 `pending`、`sending`、`success`、`failed`。状态为空时不筛选，非法值返回业务错误 101。摘要模式每页最多 100 条，响应禁止缓存。
 
 摘要只返回事件与订阅标识、规则名、渠道、状态、HTTP 状态码、尝试次数、时间及错误分类。删除订阅后旧记录保留，规则名可为空。`delivered_at` 为 Unix 秒，0 表示还没有结束时间。只有已尝试并待重试的记录才给出 `next_retry_at`。未传 `summary=true` 的旧接口保留原详细字段，可能包含业务正文，不应写入公开日志。
+
+### 6、WebClient 服务端默认值
+
+后台账号读取 `GET /api/admin/config/server`，完整管理员使用相同路径的 `PATCH` 变更默认值。返回原有 `id_server`、`relay_server`、`api_server`、`ws_host`、`ws_id_host`、`ws_relay_host`、`key` 和 `managed_fields`。后者将托管字段名映射为环境变量名称，旧版响应可能没有它。
+
+- 只发送要改的可写字段。例如 `{"ws_host":null}` 清除通用代理，未提供的字段保持原值。显式空字符串同样清空。
+- 旧表单回传与当前值相同的托管字段时允许保存。对托管字段做实际修改会返回业务错误 101，整批不生效，部署值不会写入 YAML。
+- 服务端按启动时实际加载的来源判断托管关系。浏览器本地覆盖不调用该更新接口。部署变量对应关系和操作步骤见[配置说明](../03-config/01-network.md)。
 
 ## 三、重现原版脚本联调
 
