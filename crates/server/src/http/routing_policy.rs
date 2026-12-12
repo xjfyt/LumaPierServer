@@ -188,6 +188,22 @@ pub async fn role(
     }
 }
 
+pub async fn effective_role(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Path(user_id): Path<i32>,
+) -> Response {
+    match crate::services::user::info_by_id(&state.db, user_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return resp::fail(101, "ItemNotFound"),
+        Err(_) => return resp::fail(101, "OperationFailed"),
+    }
+    match crate::services::pro_roles::control_restrictions(&state.db, user_id).await {
+        Ok(restrictions) => resp::no_store(resp::success(restrictions)),
+        Err(_) => resp::fail(101, "OperationFailed"),
+    }
+}
+
 pub async fn update_role(
     State(state): State<AppState>,
     _user: AdminUser,

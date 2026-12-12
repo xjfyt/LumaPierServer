@@ -198,10 +198,26 @@ def check_roles(call, stamp, username):
         if admin:
             call(57, script, "remove-users", *target, "--users", username)
         else:
-            call(64, script, "remove-users", "--users", username)
+            qa = call.qa
+            endpoint = f"user/control-role/{qa.find('user', 'username', username)['id']}"
+            personal = {"deny_keyboard": True, "deny_clipboard": False, "deny_file": False}
+            role_deny = {"deny_keyboard": False, "deny_clipboard": True, "deny_file": True}
+            qa.admin(endpoint, personal, method="PUT")
+            qa.request(f"/api/control-roles/{guid[1]}", {"info": role_deny}, method="PUT", bearer=qa.token)
             for command, status in [("disable", 0), ("enable", 1)]:
                 call(63, script, command, *target)
                 check(call(59, script, "view", *guid)["status"] == status, "Control role status mismatch")
+                restrictions = qa.admin(endpoint + "/effective")
+                expected = dict.fromkeys(personal, True) if status else personal
+                check(restrictions["personal"] == personal and restrictions["effective"] == expected
+                      and restrictions["role"] == {"guid": guid[1], "name": target[1],
+                                                    "enabled": bool(status), "info": role_deny},
+                      "Effective control limits do not match personal and assigned controls")
+            call(64, script, "remove-users", "--users", username)
+            check(qa.admin(endpoint + "/effective") == {"personal": personal, "role": None, "effective": personal},
+                  "Removed control role still applied")
+            qa.admin(endpoint, dict.fromkeys(personal, False), method="PUT")
+            print("PASS  effective control limits reflect personal restrictions and active role", flush=True)
         check(call(1, script, "view-users", *target)["total"] == 0, "Role removal did not persist")
         call(base + 4, script, "delete", *target)
         check(call(base, script, "view", *target)["total"] == 0, "Deleted role still visible")

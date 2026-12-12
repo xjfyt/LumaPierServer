@@ -751,10 +751,27 @@ pub(super) async fn retire_scope(
     Ok(())
 }
 
-pub(crate) async fn control_mask(db: &DatabaseConnection, id: i32) -> Result<u64, DbErr> {
-    let personal = device_admission::control_role(db, id).await?.mask();
+#[derive(Serialize)]
+struct AssignedControlRole {
+    guid: String,
+    name: String,
+    enabled: bool,
+    info: ControlRole,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ControlRestrictions {
+    personal: ControlRole,
+    role: Option<AssignedControlRole>,
+    effective: ControlRole,
+}
+
+async fn assigned_control_role(
+    db: &DatabaseConnection,
+    id: i32,
+) -> Result<Option<AssignedControlRole>, DbErr> {
     let Some(guid) = Kind::Control.memberships(db, id).await?.pop() else {
-        return Ok(personal);
+        return Ok(None);
     };
     let named: Role = console_roles::setting(db, &Kind::Control.role_key(&guid))
         .await?
@@ -763,7 +780,35 @@ pub(crate) async fn control_mask(db: &DatabaseConnection, id: i32) -> Result<u64
         return Err(DbErr::Custom("Invalid assigned control role".into()));
     }
     match named.policy {
-        Policy::Control { enabled, info } => Ok(personal | if enabled { info.mask() } else { 0 }),
+        Policy::Control { enabled, info } => Ok(Some(AssignedControlRole {
+            guid,
+            name: named.name,
+            enabled,
+            info,
+        })),
         Policy::Admin { .. } => Err(DbErr::Custom("Invalid assigned control role".into())),
     }
+}
+
+pub(crate) async fn control_restrictions(
+    db: &DatabaseConnection,
+    id: i32,
+) -> Result<ControlRestrictions, DbErr> {
+    let personal = device_admission::control_role(db, id).await?;
+    let role = assigned_control_role(db, id).await?;
+    let mut effective = personal;
+    if let Some(assigned) = role.as_ref().filter(|role| role.enabled) {
+        effective.deny_keyboard |= assigned.info.deny_keyboard;
+        effective.deny_clipboard |= assigned.info.deny_clipboard;
+        effective.deny_file |= assigned.info.deny_file;
+    }
+    Ok(ControlRestrictions {
+        personal,
+        role,
+        effective,
+    })
+}
+
+pub(crate) async fn control_mask(db: &DatabaseConnection, id: i32) -> Result<u64, DbErr> {
+    Ok(control_restrictions(db, id).await?.effective.mask())
 }

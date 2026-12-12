@@ -513,6 +513,12 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
     let state = fixture().await;
     let personal = json!({"deny_keyboard":true,"deny_clipboard":false,"deny_file":false});
     let direct = "/api/admin/user/control-role/1";
+    let summary = format!("{direct}/effective");
+    assert_ne!(console(&state, "GET", &summary, Value::Null, 1).await["code"], 0);
+    assert_ne!(
+        console(&state, "GET", "/api/admin/user/control-role/999/effective", Value::Null, 3).await["code"],
+        0
+    );
     assert_eq!(
         console(&state, "PUT", direct, personal.clone(), 3).await["code"],
         0
@@ -573,6 +579,15 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
             json!({"guids":[guid],"disable":disabled}),
         )
         .await;
+        let restrictions = console(&state, "GET", &summary, Value::Null, 3).await;
+        assert_eq!(
+            restrictions["data"],
+            json!({
+                "personal": personal,
+                "role": {"guid":guid,"name":"Guest","enabled":!disabled,"info":info},
+                "effective": {"deny_keyboard":true,"deny_clipboard":!disabled,"deny_file":!disabled}
+            })
+        );
         let (_, result) = json_request(
             &state,
             "POST",
@@ -606,6 +621,8 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
     )
     .await;
     assert_eq!(result["control_permissions"], 1);
+    let removed = console(&state, "GET", &summary, Value::Null, 3).await;
+    assert_eq!(removed["data"], json!({"personal":personal,"role":null,"effective":personal}));
     script(&state, "POST", &members, json!({"user_guids":["1"]})).await;
     assert_eq!(
         console(&state, "DELETE", &members, json!({"user_guids":["2"]}), 3).await["code"],

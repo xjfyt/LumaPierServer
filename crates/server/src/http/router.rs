@@ -70,6 +70,7 @@ pub fn build(state: AppState) -> Router {
         .route("/api/admin/device-admission/list", get(super::routing_policy::list))
         .route("/api/admin/device-admission/review", post(super::routing_policy::review))
         .route("/api/admin/user/control-role/:id", get(super::routing_policy::role).put(super::routing_policy::update_role))
+        .route("/api/admin/user/control-role/:id/effective", get(super::routing_policy::effective_role))
         .route("/api/logout", post(api::logout))
         .route("/api/currentUser", post(api::user_info))
         .route("/api/user/info", get(api::user_info))
