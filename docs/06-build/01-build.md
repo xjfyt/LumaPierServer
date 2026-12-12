@@ -44,7 +44,7 @@ bash deploy/offline.sh
 
 - [工作区检查](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier.yml) 在 Linux 和 Windows 分别执行文档、前端与 Rust 测试。Linux 还用一次性 PostgreSQL 运行接口回归。
 - [镜像作业](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml) 使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 分开构建 x86_64 和 ARM64。对应 [Docker 多架构构建](https://docs.docker.com/build/ci/github-actions/multi-platform/) 的原生运行器方案。修改构建输入并推送主分支，或在 Actions 里手动启动。
-- 每台机器都重新导入归档，验证启动、数据库类型、客户端脚本、邮件测试接收器、Web 资源、备份与恢复。只有通过的目标才生成可下载包和校验文件，默认保留 14 天。未自动创建发行版，也不推送镜像仓库。
+- 每台机器都重新导入归档，验证启动、数据库类型、客户端脚本、隔离邮件与回调接收器、Web 资源、备份与恢复。只有通过的目标才生成可下载包和校验文件，测试制品保留 14 天。日常镜像构建不发布版本，不推送镜像仓库。
 - 上游 `build.yml` 用于手动编译独立服务，缺少完整部署所需的信令和数据库镜像。
 
 ### 2、单独复核代理样例
@@ -95,5 +95,14 @@ LUMAPIER_TEST_BUNDLE_DIR=/artifacts cargo test --locked -p rustdesk-console \
 cargo test --locked -p rustdesk-console \
   services::audit_devices::tests::exact_device_ids_survive_case_insensitive_mariadb_collation -- --ignored --exact
 ```
+
+## 五、从验收批次创建预发行版
+
+1. 用同一提交运行工作区和双架构镜像检查。记录两次运行的编号、完整提交号和两个外层归档在 GitHub 中的 SHA-256。使用经过验证的 `.github/lumapier-release.json` 格式锁定编号、提交和摘要。
+2. 更新中文版本说明、清单与索引，先在主分支跑只读预检。流程会检查构建来源、提交差异、包内清单、内外摘要、两份 Docker 镜像的标签、架构及应用修订号。缺少文件、含额外文件或摘要错误时停止。
+3. 仅在取得该版本的发布授权、主分支预检成功后，给已检查的提交推送相同的预发行标签。标签作业再次核验，使用 [GitHub CLI](https://cli.github.com/manual/gh_release_create) 创建草稿，上传并核对七份附件，最后标为预发行，不设为最新稳定版。
+4. 两个离线包和各自校验文件共四份，另有 `RELEASE.zh-CN.md`、`BUILDINFO.json` 和 `SHA256SUMS`。再次核对公开页附件名、字节数和摘要。中断重跑时仅补缺失项。已存在但不同的文件或未完成的上传会使任务停止，需要核对草稿，不能自动覆盖。
+
+若制品已过期或运行代码有变化，重新构建和验收。分发页与原生客户端预发行版分别维护，版本标签相同，源码提交各自独立。
 
 [返回文档中心](../README.md)

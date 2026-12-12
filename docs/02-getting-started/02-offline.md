@@ -7,7 +7,9 @@
 
 ## 一、选包与准备
 
-先在联网电脑上打开 [GitHub 镜像构建](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml)。确认源码提交、平台作业和恢复验证都通过。在运行页的 Artifacts 区下载对应目标并解开外层 ZIP。把其中的 `.tar.gz` 及同名 `.sha256` 一起带到目标机器，校验文件应来自可信渠道。
+联网电脑可以从[光渡服务端预发布页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)直接下载对应的 `.tar.gz` 和 `.tar.gz.sha256`。另取 `BUILDINFO.json` 与 `SHA256SUMS` 核对来源及摘要。`runs.images.commit` 指向镜像构建提交，等于包内 `REVISION`。`revision` 指向发布标签，可能比镜像提交多出校验清单、发布程序和说明。请勿把 GitHub 自动生成的源码归档当作离线镜像。
+
+复核开发版可打开 [GitHub 镜像构建](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml)。确认源码提交、平台作业和恢复验证都通过。在运行页的 Artifacts 区下载对应目标并解开外层 ZIP。把其中的 `.tar.gz` 及同名 `.sha256` 一起带到目标机器，校验文件应来自可信渠道。
 
 | 目标平台 | Docker 架构 | 离线包名 |
 | --- | --- | --- |
