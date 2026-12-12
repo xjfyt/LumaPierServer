@@ -74,10 +74,12 @@ async fn setup() -> (DatabaseConnection, Router) {
         schema.create_table_from_entity(address_book_trash::Entity),
         schema.create_table_from_entity(tag::Entity),
         schema.create_table_from_entity(console_audit::Entity),
+        schema.create_table_from_entity(entity::login_log::Entity),
         schema.create_table_from_entity(login_verification::Entity),
         schema.create_table_from_entity(system_setting::Entity),
         schema.create_table_from_entity(audit_conn::Entity),
         schema.create_table_from_entity(audit_file::Entity),
+        schema.create_table_from_entity(entity::audit_alarm::Entity),
         schema.create_table_from_entity(active_connection::Entity),
     ] {
         db.execute(DbBackend::Sqlite.build(&table)).await.unwrap();
@@ -154,7 +156,13 @@ async fn audit_exports_grant_the_same_access_as_lists() {
     assert_eq!(body["code"], 0);
     user_token::Entity::delete_by_id(6).exec(&db).await.unwrap();
     session(&db, 6).await;
-    for kind in ["audit_conn", "audit_file"] {
+    for (kind, first_column) in [
+        ("audit_conn", "peer_id"),
+        ("audit_file", "peer_id"),
+        ("audit_alarm", "device_id"),
+        ("login_log", "user_id"),
+        ("console-audit", "action"),
+    ] {
         for path in ["list", "export"] {
             let denied = format!("/api/admin/{kind}/{path}");
             let (_, body) = request(&app, "GET", &denied, 3, Value::Null).await;
@@ -189,7 +197,117 @@ async fn audit_exports_grant_the_same_access_as_lists() {
                 .unwrap()
                 .ends_with(".csv"));
             assert_eq!(parts.headers["cache-control"], "no-store");
-            assert!(csv.starts_with("\u{feff}\"id\",\"peer_id\"".as_bytes()));
+            let prefix = format!("\u{feff}\"id\",\"{first_column}\"");
+            assert!(csv.starts_with(prefix.as_bytes()));
+            let headers = std::str::from_utf8(&csv).unwrap().lines().next().unwrap();
+            assert!(headers.contains("created_at_utc") && headers.contains("created_at_local"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn audit_lists_and_exports_share_date_ranges_and_resource_filters() {
+    let (db, app) = setup().await;
+    for (day, marker) in [(1, "early"), (10, "inside"), (10, "filtered"), (20, "late")] {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, day)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let included = marker != "filtered";
+        console_audit::ActiveModel {
+            actor_id: Set(if included { 1 } else { 2 }),
+            action: Set(marker.into()),
+            result: Set("success".into()),
+            created_at: Set(date),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        entity::login_log::ActiveModel {
+            client: Set(if included {
+                "client".into()
+            } else {
+                "webadmin".into()
+            }),
+            device_id: Set(marker.into()),
+            created_at: Set(Some(date)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        audit_file::ActiveModel {
+            peer_id: Set(if included {
+                "host".into()
+            } else {
+                "other".into()
+            }),
+            path: Set(marker.into()),
+            created_at: Set(Some(date)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        entity::audit_alarm::ActiveModel {
+            id: Set(if included {
+                "host".into()
+            } else {
+                "other".into()
+            }),
+            info: Set(marker.into()),
+            typ: Set(3),
+            conn_id: Set(Some(44)),
+            nonce: Set(Some("private-reference".into())),
+            uuid: Set("private-device".into()),
+            created_at: Set(Some(date)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    for (kind, filter) in [
+        ("login_log", "client=native"),
+        ("console-audit", "actor_id=1"),
+        ("audit_file", "peer_id=host"),
+        ("audit_alarm", "device=hos&typ=3&conn_id=44&info=inside"),
+    ] {
+        let query = format!("from=2026-01-09&to=2026-01-11&{filter}");
+        let list = format!("/api/admin/{kind}/list?{query}");
+        let (_, body) = request(&app, "GET", &list, 1, Value::Null).await;
+        assert_eq!(body["data"]["total"], 1, "{kind}: {body}");
+        if kind == "audit_alarm" {
+            let row = &body["data"]["list"][0];
+            assert_eq!(row["info"], "inside");
+            assert!(row.get("uuid").is_none() && row.get("nonce").is_none());
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/admin/{kind}/export?{query}&page=2&page_size=1"
+                    ))
+                    .header("api-token", "token1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let csv = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(csv.lines().count(), 2, "{kind}: {csv}");
+        assert!(
+            csv.contains("\"inside\"") && !csv.contains("filtered"),
+            "{kind}: {csv}"
+        );
+        assert!(!csv.contains("private-"));
+        for op in ["list", "export"] {
+            let bad = format!("/api/admin/{kind}/{op}?from=2026-02-01&to=2026-01-01");
+            let (_, body) = request(&app, "GET", &bad, 1, Value::Null).await;
+            assert_eq!(body["code"], 101, "{kind}: {body}");
         }
     }
 }

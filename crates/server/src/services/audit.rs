@@ -8,17 +8,64 @@ use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use ::entity::{active_connection, audit_conn, audit_file, peer};
+use ::entity::{
+    active_connection, audit_alarm, audit_conn, audit_file, console_audit, login_log, peer,
+};
 
 use crate::services::paginate;
 
 // ---- AuditConn ----
 
-pub struct AuditConnListResult {
-    pub list: Vec<audit_conn::Model>,
-    pub page: i64,
-    pub page_size: i64,
-    pub total: i64,
+#[derive(Default)]
+pub(crate) struct ScriptSearch {
+    pub page: u64,
+    pub page_size: u64,
+    pub target: Option<String>,
+    pub created_at: Option<NaiveDateTime>,
+}
+
+impl ScriptSearch {
+    pub(super) async fn list<E: EntityTrait>(
+        self,
+        db: &DatabaseConnection,
+        mut query: Select<E>,
+        target: E::Column,
+        created_at: E::Column,
+        id: E::Column,
+    ) -> Result<::entity::ListResult<E::Model>, DbErr>
+    where
+        E::Model: Serialize + Send + Sync,
+    {
+        if let Some(text) = self
+            .target
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            query = match text {
+                "-" => query.filter(target.eq("")),
+                _ if text.contains('%') => query.filter(target.like(text)),
+                _ => query.filter(target.contains(text)),
+            };
+        }
+        if let Some(start) = self.created_at {
+            query = query.filter(created_at.gte(start));
+        }
+        let (page, size) = paginate(self.page, self.page_size);
+        let total = query.clone().count(db).await? as i64;
+        let list = query
+            .order_by_desc(id)
+            .offset((page - 1) * size)
+            .limit(size)
+            .all(db)
+            .await?;
+        Ok(::entity::ListResult::new(
+            list,
+            page as i64,
+            size as i64,
+            total,
+        ))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -63,21 +110,43 @@ fn start_of_day(date: NaiveDate, zone: Tz) -> Result<NaiveDateTime, &'static str
     .ok_or("AuditDateFormat")
 }
 
-impl ConnSearch {
-    pub(crate) fn query(&self, zone: Tz) -> Result<Select<audit_conn::Entity>, &'static str> {
-        let from = parse_date(self.from.as_deref())?;
-        let to = parse_date(self.to.as_deref())?;
+#[derive(Debug, Default)]
+pub(crate) struct TimeWindow {
+    start: Option<NaiveDateTime>,
+    end: Option<NaiveDateTime>,
+}
+
+impl TimeWindow {
+    pub(crate) fn new(
+        from: Option<&str>,
+        to: Option<&str>,
+        zone: Tz,
+    ) -> Result<Self, &'static str> {
+        let from = parse_date(from)?;
+        let to = parse_date(to)?;
         if matches!((from, to), (Some(from), Some(to)) if from > to) {
             return Err("AuditDateOrder");
         }
-        let mut query = conn_query(self.peer_id.as_deref(), self.from_peer.as_deref());
-        if let Some(from) = from {
-            query = query.filter(audit_conn::Column::CreatedAt.gte(start_of_day(from, zone)?));
-        }
-        if let Some(to) = to {
-            let next = to.succ_opt().ok_or("AuditDateFormat")?;
-            query = query.filter(audit_conn::Column::CreatedAt.lt(start_of_day(next, zone)?));
-        }
+        Ok(Self {
+            start: from.map(|day| start_of_day(day, zone)).transpose()?,
+            end: to
+                .map(|day| start_of_day(day.succ_opt().ok_or("AuditDateFormat")?, zone))
+                .transpose()?,
+        })
+    }
+
+    pub(crate) fn condition(&self, column: impl ColumnTrait) -> Condition {
+        Condition::all()
+            .add_option(self.start.map(|start| column.gte(start)))
+            .add_option(self.end.map(|end| column.lt(end)))
+    }
+}
+
+impl ConnSearch {
+    pub(crate) fn query(&self, zone: Tz) -> Result<Select<audit_conn::Entity>, &'static str> {
+        let window = TimeWindow::new(self.from.as_deref(), self.to.as_deref(), zone)?;
+        let mut query = conn_query(self.peer_id.as_deref(), self.from_peer.as_deref())
+            .filter(window.condition(audit_conn::Column::CreatedAt));
         if let Some(keyword) = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             let literal = keyword
                 .replace('!', "!!")
@@ -290,28 +359,18 @@ pub(crate) async fn conn_list_with_details(
     ))
 }
 
-pub async fn conn_list(
+pub(crate) async fn conn_list(
     db: &DatabaseConnection,
-    page: u64,
-    page_size: u64,
-    peer_id: Option<String>,
-    from_peer: Option<String>,
-) -> Result<AuditConnListResult, DbErr> {
-    let (page, page_size) = paginate(page, page_size);
-    let q = conn_query(peer_id.as_deref(), from_peer.as_deref());
-    let total = q.clone().count(db).await? as i64;
-    let list = q
-        .order_by_desc(audit_conn::Column::Id)
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all(db)
-        .await?;
-    Ok(AuditConnListResult {
-        list,
-        page: page as i64,
-        page_size: page_size as i64,
-        total,
-    })
+    search: ScriptSearch,
+    conn_type: Option<i32>,
+) -> Result<::entity::ListResult<audit_conn::Model>, DbErr> {
+    use audit_conn::Column as C;
+    let mut query = audit_conn::Entity::find();
+    if let Some(kind) = conn_type {
+        // A pending "new" event has a default zero type until the peer logs in.
+        query = query.filter(C::Type.eq(kind)).filter(C::FromPeer.ne(""));
+    }
+    search.list(db, query, C::PeerId, C::CreatedAt, C::Id).await
 }
 
 pub async fn conn_info_by_id(
@@ -1162,9 +1221,15 @@ mod tests {
         assert_eq!(filtered.total, 1);
         assert_eq!(filtered.list[0].row.peer_id, "host");
 
-        let pro = file_list(&db, 1, 10, Some("host".to_owned()), None)
-            .await
-            .unwrap();
+        let pro = file_list(
+            &db,
+            ScriptSearch {
+                target: Some("host".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let raw = serde_json::to_value(&pro.list[0]).unwrap();
         assert_eq!(raw["type"], 0);
         assert!(raw["info"].is_string());
@@ -1190,11 +1255,14 @@ pub struct FileSearch {
     from_peer: Option<String>,
     path: Option<String>,
     direction: Option<FileDirection>,
+    #[serde(skip)]
+    pub(crate) window: TimeWindow,
 }
 
 impl FileSearch {
     fn query(&self) -> Select<audit_file::Entity> {
-        let mut query = audit_file::Entity::find();
+        let mut query =
+            audit_file::Entity::find().filter(self.window.condition(audit_file::Column::CreatedAt));
         if let Some(id) = self.peer_id.as_deref().filter(|id| !id.is_empty()) {
             query = query.filter(audit_file::Column::PeerId.contains(id));
         }
@@ -1302,24 +1370,20 @@ fn unsigned_json_number(value: &JsonValue) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-pub async fn file_list(
+pub(crate) async fn file_list(
     db: &DatabaseConnection,
-    page: u64,
-    page_size: u64,
-    peer_id: Option<String>,
-    from_peer: Option<String>,
+    search: ScriptSearch,
 ) -> Result<::entity::ListResult<audit_file::Model>, DbErr> {
-    find_file_reports(
-        db,
-        FileSearch {
-            page: Some(page),
-            page_size: Some(page_size),
-            peer_id,
-            from_peer,
-            ..FileSearch::default()
-        },
-    )
-    .await
+    use audit_file::Column as C;
+    search
+        .list(
+            db,
+            audit_file::Entity::find(),
+            C::PeerId,
+            C::CreatedAt,
+            C::Id,
+        )
+        .await
 }
 
 pub async fn file_list_with_details(
@@ -1440,10 +1504,121 @@ fn csv_time(value: Option<NaiveDateTime>) -> String {
         .unwrap_or_default()
 }
 
+fn csv_local_time(value: Option<NaiveDateTime>, zone: Tz) -> String {
+    value
+        .map(|time| {
+            time.and_utc()
+                .with_timezone(&zone)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) async fn alarm_export(
+    db: &DatabaseConnection,
+    query: Select<audit_alarm::Entity>,
+) -> Result<String, ExportError> {
+    let zone = audit_timezone();
+    let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
+    export_csv(
+        rows,
+        &[
+            "id",
+            "device_id",
+            "typ",
+            "info",
+            "conn_id",
+            "created_at_utc",
+            "created_at_local",
+        ],
+        |csv, row| {
+            csv.write_row([
+                row.row_id.to_string().as_str(),
+                &row.id,
+                &row.typ.to_string(),
+                &row.info,
+                &row.conn_id.map(|id| id.to_string()).unwrap_or_default(),
+                &csv_time(row.created_at),
+                &csv_local_time(row.created_at, zone),
+            ])
+        },
+    )
+    .await
+}
+
+pub(crate) async fn console_export(
+    db: &DatabaseConnection,
+    query: Select<console_audit::Entity>,
+) -> Result<String, ExportError> {
+    let zone = audit_timezone();
+    let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
+    export_csv(
+        rows,
+        &[
+            "id",
+            "action",
+            "result",
+            "actor_id",
+            "subject_id",
+            "created_at_utc",
+            "created_at_local",
+        ],
+        |csv, row| {
+            csv.write_row([
+                row.id.to_string().as_str(),
+                &row.action,
+                &row.result,
+                &row.actor_id.to_string(),
+                &row.subject_id.map(|id| id.to_string()).unwrap_or_default(),
+                &csv_time(Some(row.created_at)),
+                &csv_local_time(Some(row.created_at), zone),
+            ])
+        },
+    )
+    .await
+}
+
+pub(crate) async fn login_export(
+    db: &DatabaseConnection,
+    query: Select<login_log::Entity>,
+) -> Result<String, ExportError> {
+    let zone = audit_timezone();
+    let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
+    export_csv(
+        rows,
+        &[
+            "id",
+            "user_id",
+            "client",
+            "type",
+            "device_id",
+            "platform",
+            "ip",
+            "created_at_utc",
+            "created_at_local",
+        ],
+        |csv, row| {
+            csv.write_row([
+                row.id.to_string().as_str(),
+                &row.user_id.to_string(),
+                &row.client,
+                &row.r#type,
+                &row.device_id,
+                &row.platform,
+                &row.ip,
+                &csv_time(row.created_at),
+                &csv_local_time(row.created_at, zone),
+            ])
+        },
+    )
+    .await
+}
+
 pub(crate) async fn conn_export(
     db: &DatabaseConnection,
     query: Select<audit_conn::Entity>,
 ) -> Result<String, ExportError> {
+    let zone = audit_timezone();
     let rows = conn_reports(query)
         .order_by_desc(audit_conn::Column::Id)
         .limit(EXPORT_MAX_ROWS + 1)
@@ -1469,6 +1644,9 @@ pub(crate) async fn conn_export(
             "type",
             "uuid",
             "updated_at_utc",
+            "created_at_local",
+            "closed_at_local",
+            "updated_at_local",
         ],
         |csv, report| {
             let report = ConnAuditRow::from(report);
@@ -1493,6 +1671,9 @@ pub(crate) async fn conn_export(
                 &row.r#type.to_string(),
                 &row.uuid,
                 &csv_time(row.updated_at),
+                &csv_local_time(row.created_at, zone),
+                &csv_local_time(report.closed_at, zone),
+                &csv_local_time(row.updated_at, zone),
             ])
         },
     )
@@ -1503,6 +1684,7 @@ pub(crate) async fn file_export(
     db: &DatabaseConnection,
     search: &FileSearch,
 ) -> Result<String, ExportError> {
+    let zone = audit_timezone();
     let rows = search
         .query()
         .order_by_desc(audit_file::Column::Id)
@@ -1528,6 +1710,8 @@ pub(crate) async fn file_export(
             "conn_id",
             "uuid",
             "updated_at_utc",
+            "created_at_local",
+            "updated_at_local",
         ],
         |csv, row| {
             let report = FileAuditRow::from_row(row);
@@ -1559,6 +1743,8 @@ pub(crate) async fn file_export(
                 &report.conn_id.map(|v| v.to_string()).unwrap_or_default(),
                 &row.uuid,
                 &csv_time(row.updated_at),
+                &csv_local_time(row.created_at, zone),
+                &csv_local_time(row.updated_at, zone),
             ])
         },
     )

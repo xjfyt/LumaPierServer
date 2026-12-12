@@ -26,7 +26,10 @@ pub async fn list(
     page_size: u64,
     filters: LoginLogFilters,
 ) -> Result<LoginLogListResult, DbErr> {
-    let (page, page_size) = paginate(page, page_size);
+    list_query(db, page, page_size, query(filters)).await
+}
+
+pub(crate) fn query(filters: LoginLogFilters) -> Select<login_log::Entity> {
     let mut q = login_log::Entity::find().filter(login_log::Column::IsDeleted.eq(0));
     if let Some(uid) = filters.user_id {
         q = q.filter(login_log::Column::UserId.eq(uid));
@@ -41,9 +44,18 @@ pub async fn list(
     if let Some(login_type) = filters.login_type.and_then(non_empty) {
         q = q.filter(login_log::Column::Type.eq(login_type));
     }
+    q.order_by_desc(login_log::Column::Id)
+}
+
+pub(crate) async fn list_query(
+    db: &DatabaseConnection,
+    page: u64,
+    page_size: u64,
+    q: Select<login_log::Entity>,
+) -> Result<LoginLogListResult, DbErr> {
+    let (page, page_size) = paginate(page, page_size);
     let total = q.clone().count(db).await? as i64;
     let list = q
-        .order_by_desc(login_log::Column::Id)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all(db)

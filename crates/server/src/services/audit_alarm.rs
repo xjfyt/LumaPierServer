@@ -1,13 +1,17 @@
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    sea_query::LikeExpr, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr,
+    EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select,
+    Set,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ::entity::audit_alarm;
 
-use crate::services::{now, paginate};
+use crate::services::{
+    audit::{ScriptSearch, TimeWindow},
+    now, paginate,
+};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -40,37 +44,92 @@ pub async fn record_event<C: ConnectionTrait>(db: &C, body: &Value) -> Result<()
     Ok(())
 }
 
-pub struct AlarmListResult {
-    pub list: Vec<audit_alarm::Model>,
-    pub page: i64,
-    pub page_size: i64,
-    pub total: i64,
+pub(crate) async fn list(
+    db: &DatabaseConnection,
+    search: ScriptSearch,
+) -> Result<::entity::ListResult<audit_alarm::Model>, DbErr> {
+    use audit_alarm::Column as C;
+    search
+        .list(
+            db,
+            audit_alarm::Entity::find(),
+            C::Id,
+            C::CreatedAt,
+            C::RowId,
+        )
+        .await
 }
 
-pub async fn list(
-    db: &DatabaseConnection,
-    page: u64,
-    page_size: u64,
-    id: Option<String>,
-) -> Result<AlarmListResult, DbErr> {
-    let (page, page_size) = paginate(page, page_size);
-    let mut query = audit_alarm::Entity::find();
-    if let Some(id) = id.filter(|id| !id.is_empty()) {
-        query = query.filter(audit_alarm::Column::Id.contains(&id));
+#[derive(Default, Deserialize)]
+pub(crate) struct Search {
+    page: Option<u64>,
+    page_size: Option<u64>,
+    device: Option<String>,
+    typ: Option<i32>,
+    info: Option<String>,
+    conn_id: Option<i64>,
+}
+
+#[derive(FromQueryResult, Serialize)]
+pub(crate) struct Row {
+    row_id: i32,
+    id: String,
+    typ: i32,
+    info: String,
+    conn_id: Option<i64>,
+    #[serde(serialize_with = "entity::datetime::serialize_opt")]
+    created_at: Option<chrono::NaiveDateTime>,
+}
+
+impl Search {
+    pub(crate) fn query(&self, window: TimeWindow) -> Select<audit_alarm::Entity> {
+        use audit_alarm::Column as C;
+        let mut query = audit_alarm::Entity::find().filter(window.condition(C::CreatedAt));
+        if let Some(typ) = self.typ {
+            query = query.filter(C::Typ.eq(typ));
+        }
+        if let Some(conn_id) = self.conn_id {
+            query = query.filter(C::ConnId.eq(conn_id));
+        }
+        for (field, value) in [(C::Id, &self.device), (C::Info, &self.info)] {
+            if let Some(text) = value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let literal = text
+                    .replace('!', "!!")
+                    .replace('%', "!%")
+                    .replace('_', "!_");
+                query = query.filter(field.like(LikeExpr::new(format!("%{literal}%")).escape('!')));
+            }
+        }
+        query.order_by_desc(C::CreatedAt).order_by_desc(C::RowId)
     }
-    let total = query.clone().count(db).await? as i64;
-    let list = query
-        .order_by_desc(audit_alarm::Column::RowId)
-        .offset((page - 1).saturating_mul(page_size))
-        .limit(page_size)
-        .all(db)
-        .await?;
-    Ok(AlarmListResult {
-        list,
-        page: page as i64,
-        page_size: page_size as i64,
-        total,
-    })
+
+    pub(crate) async fn results(
+        self,
+        db: &DatabaseConnection,
+        window: TimeWindow,
+    ) -> Result<entity::ListResult<Row>, DbErr> {
+        use audit_alarm::Column as C;
+        let (page, size) = paginate(
+            self.page.unwrap_or_default(),
+            self.page_size.unwrap_or_default(),
+        );
+        let query = self.query(window);
+        let total = query.clone().count(db).await?;
+        let rows = query
+            .select_only()
+            .columns([C::RowId, C::Id, C::Typ, C::Info, C::ConnId, C::CreatedAt])
+            .offset((page - 1) * size)
+            .limit(size)
+            .into_model::<Row>()
+            .all(db)
+            .await?;
+        Ok(entity::ListResult::new(
+            rows,
+            page as i64,
+            size as i64,
+            total as i64,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -100,7 +159,7 @@ mod tests {
             "nonce": "alarm-nonce", "conn_audit_ref": "connection-ref"
         });
         record_event(&db, &body).await.unwrap();
-        let result = list(&db, 0, 0, None).await.unwrap();
+        let result = list(&db, ScriptSearch::default()).await.unwrap();
         assert_eq!((result.total, result.page, result.page_size), (1, 1, 10));
         let saved = serde_json::to_value(&result.list[0]).unwrap();
         for (field, value) in body.as_object().unwrap() {
@@ -118,7 +177,7 @@ mod tests {
         });
         record_event(&db, &body).await.unwrap();
         record_event(&db, &body).await.unwrap();
-        let result = list(&db, 1, 10, None).await.unwrap();
+        let result = list(&db, ScriptSearch::default()).await.unwrap();
         assert_eq!(result.total, 2);
         assert_eq!(result.list[0].conn_id, None);
         assert_eq!(result.list[0].nonce, None);
@@ -133,11 +192,17 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let result = list(&db, 2, 2, Some("target".to_string())).await.unwrap();
+        let filtered = |page| ScriptSearch {
+            page,
+            page_size: 2,
+            target: Some("target".to_string()),
+            ..Default::default()
+        };
+        let result = list(&db, filtered(2)).await.unwrap();
         assert_eq!((result.total, result.page, result.page_size), (3, 2, 2));
         assert_eq!(result.list.len(), 1);
         assert_eq!(result.list[0].id, "target-1");
-        let first = list(&db, 1, 2, Some("target".to_string())).await.unwrap();
+        let first = list(&db, filtered(1)).await.unwrap();
         assert_eq!(first.list[0].id, "target-3");
         assert_eq!(first.list[1].id, "target-2");
     }

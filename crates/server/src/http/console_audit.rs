@@ -1,7 +1,8 @@
 //! Console role assignment, audit list, and opt-in retention endpoints.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{FromRequestParts, Path, Query, State},
+    http::request::Parts,
     response::Response,
     Json,
 };
@@ -9,16 +10,46 @@ use chrono::Utc;
 use serde::Deserialize;
 
 use crate::services::{
+    audit,
     console_audit::{self, Retention, Search},
     console_roles::{self, ConsoleRole},
 };
 use crate::state::AppState;
 
 use super::{
-    middleware::{AdminUser, AuditReader},
+    middleware::{AcceptLang, AdminUser, AuditReader},
     response as resp,
     security_audit::AuditContext,
 };
+
+pub(crate) struct AuditDates(pub audit::TimeWindow);
+
+#[async_trait::async_trait]
+impl FromRequestParts<AppState> for AuditDates {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        #[derive(Deserialize)]
+        struct Dates {
+            from: Option<String>,
+            to: Option<String>,
+        }
+        let lang = parts
+            .headers
+            .get("Accept-Language")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let Query(dates) = Query::<Dates>::try_from_uri(&parts.uri)
+            .map_err(|_| resp::fail(101, state.tr(lang, "AuditDateFormat")))?;
+        audit::TimeWindow::new(
+            dates.from.as_deref(),
+            dates.to.as_deref(),
+            audit::audit_timezone(),
+        )
+        .map(Self)
+        .map_err(|key| resp::fail(101, state.tr(lang, key)))
+    }
+}
 
 pub(crate) async fn role(
     State(state): State<AppState>,
@@ -49,12 +80,28 @@ pub(crate) async fn assign_role(
 pub(crate) async fn list(
     State(state): State<AppState>,
     _actor: AuditReader,
+    AuditDates(window): AuditDates,
     Query(search): Query<Search>,
 ) -> Response {
-    match console_audit::list(&state.db, search).await {
+    match console_audit::list(&state.db, search, window).await {
         Ok(list) => resp::no_store(resp::success(list)),
         Err(_) => resp::fail(101, "Unable to load Console audit records"),
     }
+}
+
+pub(crate) async fn export(
+    State(state): State<AppState>,
+    _actor: AuditReader,
+    AcceptLang(lang): AcceptLang,
+    AuditDates(window): AuditDates,
+    Query(search): Query<Search>,
+) -> Response {
+    super::admin::audit_export_response(
+        &state,
+        &lang,
+        audit::console_export(&state.db, console_audit::query(search, window)).await,
+        "attachment; filename=console-audit.csv",
+    )
 }
 
 pub(crate) async fn retention(State(state): State<AppState>, _actor: AdminUser) -> Response {
@@ -147,6 +194,7 @@ mod tests {
             schema.create_table_from_entity(active_connection::Entity),
             schema.create_table_from_entity(audit_conn::Entity),
             schema.create_table_from_entity(audit_file::Entity),
+            schema.create_table_from_entity(entity::audit_alarm::Entity),
             schema.create_table_from_entity(record_file::Entity),
         ] {
             db.execute(DbBackend::Sqlite.build(&statement))
@@ -635,6 +683,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alarm_retention_requires_explicit_days_and_preserves_open_connections() {
+        use entity::audit_alarm;
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        schema(&db).await;
+        let now = Utc::now();
+        let old = now - Duration::days(20);
+        for (device, date) in [("closed", old), ("open", old), ("recent", now)] {
+            audit_alarm::ActiveModel {
+                id: Set(device.into()),
+                created_at: Set(Some(date.naive_utc())),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        audit_conn::ActiveModel {
+            peer_id: Set("open".into()),
+            close_time: Set(0),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        for days in [7, 0] {
+            let settings = serde_json::from_value(json!({"days":days})).unwrap();
+            console_audit::set_retention(&db, settings).await.unwrap();
+            let preview = json!(console_audit::preview(&db, now).await.unwrap());
+            assert!(preview.get("alarm").is_none());
+            assert_eq!(preview["cutoff"].is_null(), days == 0);
+        }
+        let settings = serde_json::from_value(json!({"log_days":{
+            "console":0, "login":null, "connection":0, "file":0, "alarm":7
+        }}))
+        .unwrap();
+        console_audit::set_retention(&db, settings).await.unwrap();
+        let preview = json!(console_audit::preview(&db, now).await.unwrap());
+        assert_eq!(preview["alarm"], 1);
+        assert_eq!(preview["cutoffs"]["alarm"], json!(now - Duration::days(7)));
+        assert!(preview["cutoffs"]["console"].is_null());
+        let result = json!(console_audit::cleanup(&db, now).await.unwrap());
+        assert_eq!(result, preview);
+        assert_eq!(audit_alarm::Entity::find().count(&db).await.unwrap(), 2);
+        assert_eq!(
+            audit_alarm::Entity::find()
+                .filter(audit_alarm::Column::Id.eq("open"))
+                .count(&db)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn retention_scheduling_is_opt_in_bounded_and_shared() {
         let path = std::env::temp_dir().join(format!(
             "rustdesk-console-retention-{}.db",
@@ -745,17 +847,15 @@ mod tests {
         assert_eq!(status["last_run"], json!({"at": now, "result": batch}));
 
         assert!(
-            console_audit::run_scheduled(&db, now + Duration::minutes(14))
+            console_audit::run_scheduled(&db, now + Duration::minutes(59))
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            console_audit::run_scheduled(&db, now + Duration::minutes(15))
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(console_audit::run_scheduled(&db, now + Duration::hours(1))
+            .await
+            .unwrap()
+            .is_some());
         assert_eq!(rows::Entity::find().count(&db).await.unwrap(), 0);
 
         // A legacy replacement can still disable all retention and automatic deletion.
@@ -829,12 +929,10 @@ mod tests {
         db.execute_unprepared("DROP TRIGGER block_login_cleanup")
             .await
             .unwrap();
-        assert!(
-            console_audit::run_scheduled(&db, now + Duration::minutes(15))
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(console_audit::run_scheduled(&db, now + Duration::hours(1))
+            .await
+            .unwrap()
+            .is_some());
         assert_eq!(rows::Entity::find().count(&db).await.unwrap(), 0);
         assert_eq!(login_log::Entity::find().count(&db).await.unwrap(), 0);
     }

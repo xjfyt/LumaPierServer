@@ -194,6 +194,17 @@ pub async fn trace(State(state): State<AppState>, request: Request, next: Next) 
 fn management_action(route: &str, method: &Method) -> Option<&'static str> {
     match (method.clone(), route) {
         (Method::PUT, "/api/admin/console-role/:id") => Some("roles.assign"),
+        (Method::POST, "/api/admin-roles") => Some("roles.create"),
+        (Method::PUT, "/api/admin-roles/:guid") => Some("roles.update"),
+        (Method::DELETE, "/api/admin-roles") => Some("roles.delete"),
+        (Method::POST, "/api/admin-roles/:guid/users") => Some("roles.assign"),
+        (Method::DELETE, "/api/admin-roles/:guid/users") => Some("roles.unassign"),
+        (Method::POST, "/api/control-roles") => Some("roles.control_create"),
+        (Method::PUT, "/api/control-roles/:guid") => Some("roles.control_update"),
+        (Method::PUT, "/api/control-roles/enable") => Some("roles.control_status"),
+        (Method::DELETE, "/api/control-roles") => Some("roles.control_delete"),
+        (Method::POST, "/api/control-roles/:guid/users") => Some("roles.control_assign"),
+        (Method::DELETE, "/api/control-roles/users" | "/api/control-roles/:guid/users") => Some("roles.control_unassign"),
         (Method::PUT, "/api/admin/delegated/groups/:id/users/status") => Some("delegation.user_status"),
         (Method::PUT, "/api/admin/delegated/collections/:id") => Some("delegation.collection_update"),
         (Method::PUT, "/api/admin/delegated/collections/:id/entries/:row_id") => Some("delegation.entry_update"),
@@ -211,6 +222,7 @@ fn management_action(route: &str, method: &Method) -> Option<&'static str> {
         (Method::PUT, "/api/admin/storage/backup") => Some("storage.backup_select"),
         (Method::POST, "/api/admin/backups/run") => Some("backup.run"),
         (Method::PUT, "/api/admin/connection-grants/:group/:device_group") => Some("connections.grant"),
+        (Method::PUT, "/api/admin/connection-rules/:kind/:id") => Some("connections.update_rules"),
         (Method::DELETE, "/api/admin/connection-grants/:group/:device_group") => Some("connections.revoke"),
         (Method::PUT, "/api/admin/client-downloads/settings") => Some("client_downloads.settings"),
         (Method::POST, "/api/admin/client-downloads") => Some("client_downloads.publish"),
@@ -218,6 +230,9 @@ fn management_action(route: &str, method: &Method) -> Option<&'static str> {
         (Method::POST, "/api/ab/rule") => Some("address_book.grant_create"),
         (Method::PATCH, "/api/ab/rule") => Some("address_book.grant_update"),
         (Method::DELETE, "/api/ab/rules") => Some("address_book.grant_delete"),
+        (Method::POST, "/api/ab/shared/add") => Some("address_book.create"),
+        (Method::PUT, "/api/ab/shared/update/profile") => Some("address_book.update"),
+        (Method::DELETE, "/api/ab/shared") => Some("address_book.delete"),
         (Method::PUT, "/api/admin/console-audit/retention") => Some("audit.retention"),
         (Method::POST, "/api/admin/console-audit/cleanup") => Some("audit.cleanup"),
         (Method::PUT, "/api/admin/ldap/settings") => Some("login_security.ldap"),
@@ -235,7 +250,10 @@ fn management_action(route: &str, method: &Method) -> Option<&'static str> {
         }
         (Method::POST, "/api/admin/user/tfa/reset") => Some("login_security.reset_totp"),
         (Method::POST, "/api/admin/user/security") => Some("login_security.account"),
+        (Method::POST, "/api/admin/peer/create") => Some("devices.create"),
         (Method::POST, "/api/admin/peer/update") => Some("devices.update"),
+        (Method::POST, "/api/admin/peer/delete") => Some("devices.delete"),
+        (Method::POST, "/api/admin/peer/disconnect") => Some("devices.disconnect_requested"),
         (Method::PUT, "/api/admin/peer/wake-on-lan/:id") => Some("devices.wake_mac_update"),
         (Method::POST, "/api/admin/peer/wake-on-lan/:id/send") => Some("devices.wake"),
         (Method::POST, "/api/admin/strategy/create") => Some("strategies.create"),
@@ -253,16 +271,30 @@ fn management_action(route: &str, method: &Method) -> Option<&'static str> {
         }
         (Method::POST, "/api/strategies/assign") => Some("strategies.assign"),
         (Method::PUT, "/api/strategies/:guid/status") => Some("strategies.update"),
-        (Method::POST, "/api/users" | "/api/users/invite") => Some("users.create"),
-        (Method::POST, "/api/users/:guid/enable" | "/api/users/:guid/disable") => Some("users.update"),
+        (Method::POST, "/api/users") => Some("users.create"),
+        (Method::POST, "/api/users/invite" | "/api/admin/user/invite") => Some("users.invite"),
+        (Method::POST, "/api/users/:guid/enable") => Some("users.enable"),
+        (Method::POST, "/api/users/:guid/disable") => Some("users.disable"),
         (Method::DELETE, "/api/users/:guid") => Some("users.delete"),
         (Method::POST, "/api/users/force-logout") => Some("login_security.account"),
         (Method::PUT, "/api/users/tfa/totp/enforce" | "/api/users/disable_login_verification") => Some("login_security.account"),
-        (Method::POST, "/api/devices/:guid/assign" | "/api/devices/:guid/enable" | "/api/devices/:guid/disable") => Some("devices.update"),
+        (Method::POST, "/api/devices/:guid/assign") => Some("devices.update"),
+        (Method::POST, "/api/devices/:guid/enable") => Some("devices.enable"),
+        (Method::POST, "/api/devices/:guid/disable") => Some("devices.disable"),
         (Method::DELETE, "/api/devices/:guid") => Some("devices.delete"),
-        (Method::POST, "/api/device-groups") | (Method::POST | Method::PATCH | Method::DELETE, "/api/device-groups/:guid")
+        (Method::POST, "/api/device-groups" | "/api/admin/device_group/create") => Some("device_groups.create"),
+        (Method::POST, "/api/user-groups" | "/api/admin/group/create") => Some("user_groups.create"),
+        (Method::POST, "/api/admin/device_group/delete")
+        | (Method::DELETE, "/api/device-groups/:guid") => Some("device_groups.delete"),
+        (Method::POST, "/api/admin/group/delete")
+        | (Method::DELETE, "/api/user-groups/:guid") => Some("user_groups.delete"),
+        (Method::POST, "/api/admin/device_group/update")
+        | (Method::PATCH, "/api/device-groups/:guid") => Some("device_groups.update"),
+        (Method::POST, "/api/admin/group/update")
+        | (Method::PATCH, "/api/user-groups/:guid") => Some("user_groups.update"),
+        (Method::POST, "/api/device-groups/:guid")
         | (Method::DELETE, "/api/device-groups/:guid/devices") => Some("roles.device_group"),
-        (Method::POST, "/api/user-groups") | (Method::POST | Method::PATCH | Method::DELETE, "/api/user-groups/:guid") => Some("roles.user_group"),
+        (Method::POST, "/api/user-groups/:guid") => Some("roles.user_group"),
         (Method::POST, _) if route.starts_with("/api/admin/user/trusted-login-device/") => {
             Some("login_security.account")
         }
@@ -295,6 +327,8 @@ fn audited_route(route: &str, method: &axum::http::Method) -> bool {
                 "/api/device-groups",
                 "/api/user-groups",
                 "/api/strategies",
+                "/api/admin-roles",
+                "/api/control-roles",
                 "/api/v1",
             ]
             .iter()

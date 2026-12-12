@@ -1,7 +1,8 @@
 //! Persisted management history and protected, bounded retention cleanup.
 
 use ::entity::{
-    active_connection, audit_conn, audit_file, console_audit, login_log, record_file, user_token,
+    active_connection, audit_alarm, audit_conn, audit_file, console_audit, login_log, record_file,
+    user_token,
 };
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
@@ -16,7 +17,7 @@ use super::{console_roles, paginate};
 const SETTING_KEY: &str = "console_audit_retention";
 const RUN_KEY: &str = "console_audit_retention_last_run";
 const BATCH_SIZE: u64 = 100;
-const RUN_INTERVAL: Duration = Duration::minutes(15);
+const RUN_INTERVAL: Duration = Duration::hours(1);
 
 pub(crate) async fn record(
     db: &impl ConnectionTrait,
@@ -50,12 +51,12 @@ pub(crate) struct Search {
     subject_id: Option<i32>,
 }
 
-pub(crate) async fn list(
-    db: &impl ConnectionTrait,
+pub(crate) fn query(
     search: Search,
-) -> Result<::entity::ListResult<console_audit::Model>, DbErr> {
-    let (page, size) = paginate(search.page, search.page_size.min(100));
-    let mut query = console_audit::Entity::find();
+    window: super::audit::TimeWindow,
+) -> sea_orm::Select<console_audit::Entity> {
+    let mut query =
+        console_audit::Entity::find().filter(window.condition(console_audit::Column::CreatedAt));
     if let Some(action) = search.action.filter(|s| !s.trim().is_empty()) {
         query = query.filter(console_audit::Column::Action.contains(action.trim()));
     }
@@ -68,14 +69,20 @@ pub(crate) async fn list(
     if let Some(id) = search.subject_id {
         query = query.filter(console_audit::Column::SubjectId.eq(id));
     }
-    let total = query.clone().count(db).await? as i64;
-    let rows = query
+    query
         .order_by_desc(console_audit::Column::CreatedAt)
         .order_by_desc(console_audit::Column::Id)
-        .offset((page - 1) * size)
-        .limit(size)
-        .all(db)
-        .await?;
+}
+
+pub(crate) async fn list(
+    db: &impl ConnectionTrait,
+    search: Search,
+    window: super::audit::TimeWindow,
+) -> Result<::entity::ListResult<console_audit::Model>, DbErr> {
+    let (page, size) = paginate(search.page, search.page_size.min(100));
+    let query = query(search, window);
+    let total = query.clone().count(db).await? as i64;
+    let rows = query.offset((page - 1) * size).limit(size).all(db).await?;
     Ok(::entity::ListResult::new(
         rows,
         page as i64,
@@ -101,6 +108,9 @@ pub(crate) struct LogValues<T> {
     login: T,
     connection: T,
     file: T,
+    // An existing four-log policy must never opt in to deleting alarm records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alarm: Option<T>,
 }
 
 impl<T> LogValues<T> {
@@ -110,11 +120,14 @@ impl<T> LogValues<T> {
             login: f(self.login),
             connection: f(self.connection),
             file: f(self.file),
+            alarm: self.alarm.map(f),
         }
     }
 
-    fn into_values(self) -> [T; 4] {
+    fn into_values(self) -> impl Iterator<Item = T> {
         [self.console, self.login, self.connection, self.file]
+            .into_iter()
+            .chain(self.alarm)
     }
 }
 
@@ -125,14 +138,15 @@ impl Retention {
             login: self.days,
             connection: self.days,
             file: self.days,
+            alarm: None,
         })
     }
 
     fn enabled(&self) -> bool {
         self.effective_days()
             .into_values()
-            .iter()
-            .any(Option::is_some)
+            .flatten()
+            .any(|days| days != 0)
     }
 }
 
@@ -189,22 +203,29 @@ pub(crate) async fn retention_status(db: &impl ConnectionTrait) -> Result<Retent
 
 pub(crate) async fn set_retention(
     db: &DatabaseConnection,
-    settings: Retention,
+    mut settings: Retention,
 ) -> Result<(), DbErr> {
     if settings.days.is_some() && settings.log_days.is_some() {
         return Err(DbErr::Custom(
             "Specify unified retention days or per-log retention days".to_owned(),
         ));
     }
+    let finite = |days: Option<u16>| days.filter(|days| *days != 0);
+    settings.days = finite(settings.days);
+    if let Some(days) = &mut settings.log_days {
+        *days = days.map(finite);
+        if days.alarm == Some(None) {
+            days.alarm = None;
+        }
+    }
     if settings
         .effective_days()
         .into_values()
-        .into_iter()
         .flatten()
-        .any(|days| !(1..=3650).contains(&days))
+        .any(|days| days > 3650)
     {
         return Err(DbErr::Custom(
-            "Retention days must be between 1 and 3650".to_owned(),
+            "Retention days must be between 0 and 3650".to_owned(),
         ));
     }
     if settings.scheduled && !settings.enabled() {
@@ -227,13 +248,13 @@ pub(crate) struct RetentionResult {
     counts: LogValues<u64>,
 }
 
-fn linked_peer_events<T: ColumnTrait>(peer_id: T, from_peer: T) -> Condition {
+fn linked_peer_events<T: ColumnTrait>(peer_id: T, from_peer: Option<T>) -> Condition {
     // Recordings only carry a peer ID. Preserve all rows for a known
     // participant while any recording or active connection refers to it.
     let mut condition = Condition::all()
         .add(peer_id.ne(""))
-        .add(from_peer.is_not_null());
-    for column in [peer_id, from_peer] {
+        .add_option(from_peer.map(|column| column.is_not_null()));
+    for column in std::iter::once(peer_id).chain(from_peer) {
         let active = Query::select()
             .from(active_connection::Entity)
             .expr(Expr::value(1))
@@ -257,10 +278,10 @@ fn linked_peer_events<T: ColumnTrait>(peer_id: T, from_peer: T) -> Condition {
     condition
 }
 
-fn unclosed_connections() -> Condition {
+fn unclosed_connections<T: ColumnTrait>(columns: impl IntoIterator<Item = T>) -> Condition {
     let mut protection = Condition::all();
-    for column in [audit_file::Column::PeerId, audit_file::Column::FromPeer] {
-        let file_side = Expr::col((audit_file::Entity, column));
+    for column in columns {
+        let file_side = Expr::col((column.entity_name(), column));
         let open = Query::select()
             .from(audit_conn::Entity)
             .expr(Expr::value(1))
@@ -293,7 +314,8 @@ fn active_logins(now: i64) -> sea_orm::sea_query::SelectStatement {
 }
 
 fn cutoff_for(now: DateTime<Utc>, days: Option<u16>) -> Option<DateTime<Utc>> {
-    days.map(|days| now - Duration::days(i64::from(days)))
+    days.filter(|days| *days != 0)
+        .map(|days| now - Duration::days(i64::from(days)))
 }
 
 struct CleanupPlan {
@@ -323,15 +345,31 @@ impl CleanupPlan {
                         )
                 }),
                 connection: cutoffs.connection.map(|cutoff| {
-                    linked_peer_events(audit_conn::Column::PeerId, audit_conn::Column::FromPeer)
-                        .add(audit_conn::Column::UpdatedAt.lt(cutoff.naive_utc()))
-                        .add(audit_conn::Column::CloseTime.gt(0))
-                        .add(audit_conn::Column::CloseTime.lt(cutoff.timestamp()))
+                    linked_peer_events(
+                        audit_conn::Column::PeerId,
+                        Some(audit_conn::Column::FromPeer),
+                    )
+                    .add(audit_conn::Column::UpdatedAt.lt(cutoff.naive_utc()))
+                    .add(audit_conn::Column::CloseTime.gt(0))
+                    .add(audit_conn::Column::CloseTime.lt(cutoff.timestamp()))
                 }),
                 file: cutoffs.file.map(|cutoff| {
-                    linked_peer_events(audit_file::Column::PeerId, audit_file::Column::FromPeer)
-                        .add(unclosed_connections())
-                        .add(audit_file::Column::CreatedAt.lt(cutoff.naive_utc()))
+                    linked_peer_events(
+                        audit_file::Column::PeerId,
+                        Some(audit_file::Column::FromPeer),
+                    )
+                    .add(unclosed_connections([
+                        audit_file::Column::PeerId,
+                        audit_file::Column::FromPeer,
+                    ]))
+                    .add(audit_file::Column::CreatedAt.lt(cutoff.naive_utc()))
+                }),
+                alarm: cutoffs.alarm.map(|date| {
+                    date.map(|cutoff| {
+                        linked_peer_events(audit_alarm::Column::Id, None)
+                            .add(unclosed_connections([audit_alarm::Column::Id]))
+                            .add(audit_alarm::Column::CreatedAt.lt(cutoff.naive_utc()))
+                    })
                 }),
             },
         }
@@ -359,6 +397,10 @@ pub(crate) async fn preview(
             login: count!(login_log, plan.eligible.login),
             connection: count!(audit_conn, plan.eligible.connection),
             file: count!(audit_file, plan.eligible.file),
+            alarm: match plan.eligible.alarm {
+                Some(filter) => Some(count!(audit_alarm, filter)),
+                None => None,
+            },
         },
     })
 }
@@ -383,14 +425,14 @@ async fn remove_batch(
 ) -> Result<RetentionResult, DbErr> {
     // Reapply eligibility on DELETE to check for new active connections and recordings.
     macro_rules! remove {
-        ($module:ident, $eligible:expr, $id_type:ty) => {
+        ($module:ident, $eligible:expr, $key:ident, $id_type:ty) => {
             match $eligible {
                 Some(eligible) => {
                     let ids = $module::Entity::find()
                         .select_only()
-                        .column($module::Column::Id)
+                        .column($module::Column::$key)
                         .filter(eligible.clone())
-                        .order_by_asc($module::Column::Id)
+                        .order_by_asc($module::Column::$key)
                         .limit(BATCH_SIZE)
                         .into_tuple::<$id_type>()
                         .all(db)
@@ -399,7 +441,7 @@ async fn remove_batch(
                         0
                     } else {
                         $module::Entity::delete_many()
-                            .filter($module::Column::Id.is_in(ids))
+                            .filter($module::Column::$key.is_in(ids))
                             .filter(eligible)
                             .exec(db)
                             .await?
@@ -414,10 +456,14 @@ async fn remove_batch(
         cutoff: plan.cutoff,
         cutoffs: plan.cutoffs,
         counts: LogValues {
-            console: remove!(console_audit, plan.eligible.console, i64),
-            login: remove!(login_log, plan.eligible.login, i32),
-            connection: remove!(audit_conn, plan.eligible.connection, i32),
-            file: remove!(audit_file, plan.eligible.file, i32),
+            console: remove!(console_audit, plan.eligible.console, Id, i64),
+            login: remove!(login_log, plan.eligible.login, Id, i32),
+            connection: remove!(audit_conn, plan.eligible.connection, Id, i32),
+            file: remove!(audit_file, plan.eligible.file, Id, i32),
+            alarm: match plan.eligible.alarm {
+                Some(filter) => Some(remove!(audit_alarm, filter, RowId, i32)),
+                None => None,
+            },
         },
     })
 }
@@ -481,6 +527,7 @@ pub(crate) fn spawn_retention_worker(db: DatabaseConnection) {
                     login = result.counts.login,
                     connection = result.counts.connection,
                     file = result.counts.file,
+                    alarm = result.counts.alarm.unwrap_or_default(),
                 ),
                 Ok(None) => {}
                 Err(err) => tracing::warn!(%err, "Scheduled audit cleanup failed"),

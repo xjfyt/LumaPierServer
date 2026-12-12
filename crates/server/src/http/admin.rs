@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
-use sea_orm::Set;
+use sea_orm::{QueryFilter, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use entity::{group, peer, user};
 
 use crate::http::browser_trust;
+use crate::http::console_audit::AuditDates;
 use crate::http::middleware::{AcceptLang, AdminUser, AuditReader, BackendUser, ClientIp, DeviceAccess};
 use crate::http::payloads::AdminLoginPayload;
 use crate::http::response as resp;
@@ -1399,23 +1400,86 @@ pub async fn user_send_password_reset(
     }
 }
 
-pub async fn user_current(user: BackendUser, role: Option<Extension<ConsoleRole>>) -> Response {
+async fn device_group_names(
+    db: &sea_orm::DatabaseConnection,
+    ids: impl Iterator<Item = i32>,
+) -> Result<std::collections::BTreeMap<i32, String>, sea_orm::DbErr> {
+    use entity::device_group;
+    use sea_orm::{ColumnTrait, EntityTrait, QuerySelect};
+
+    let ids = ids
+        .filter(|id| *id > 0)
+        .collect::<std::collections::BTreeSet<_>>();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    device_group::Entity::find()
+        .select_only()
+        .columns([device_group::Column::Id, device_group::Column::Name])
+        .filter(device_group::Column::Id.is_in(ids))
+        .into_tuple::<(i32, String)>()
+        .all(db)
+        .await
+        .map(|rows| rows.into_iter().collect())
+}
+
+pub async fn user_current(
+    State(state): State<AppState>,
+    user: BackendUser,
+    role: Option<Extension<ConsoleRole>>,
+) -> Response {
     let mut payload = AdminLoginPayload::from_user(
         &user.user,
         user.token,
         user.user_token.auth_level == AUTH_ENROLLMENT,
     );
+    let mut device_groups = None;
     if !payload.must_enroll_totp {
         match role.map(|Extension(role)| role) {
             Some(ConsoleRole::AuditReader) => payload.route_names = vec!["AuditReader".to_owned()],
-            Some(ConsoleRole::DeviceGroupOperator { .. }) => {
+            Some(ConsoleRole::DeviceGroupOperator { group_ids }) => {
                 payload.route_names = vec!["DeviceGroupOperator".to_owned()];
+                device_groups = Some(group_ids);
             }
             Some(ConsoleRole::ScopedAdministrator { .. }) => {
                 payload.route_names = vec!["ScopedAdministrator".to_owned()];
             }
+            Some(ConsoleRole::Combined {
+                audit,
+                user_group_ids,
+                device_group_ids,
+            }) => {
+                payload.route_names.clear();
+                if audit {
+                    payload.route_names.push("AuditReader".to_owned());
+                }
+                if !device_group_ids.is_empty() {
+                    payload.route_names.push("DeviceGroupOperator".to_owned());
+                    device_groups = Some(device_group_ids);
+                }
+                if !user_group_ids.is_empty() {
+                    payload.route_names.push("ScopedAdministrator".to_owned());
+                }
+            }
             _ => {}
         }
+    }
+    if let Some(ids) = device_groups.filter(|_| !payload.must_change_password) {
+        let groups = match device_group_names(&state.db, ids.into_iter()).await {
+            Ok(groups) => groups,
+            Err(error) => {
+                tracing::warn!(%error, "Unable to load assigned device groups");
+                return resp::fail(101, "Unable to load assigned device groups");
+            }
+        };
+        let mut body = json!(payload);
+        body["device_groups"] = Value::Array(
+            groups
+                .into_iter()
+                .map(|(id, name)| json!({"id":id, "name":name}))
+                .collect(),
+        );
+        return resp::no_store(resp::success(body));
     }
     resp::no_store(resp::success(payload))
 }
@@ -2543,6 +2607,97 @@ pub struct PeerQuery {
     pub ip: Option<String>,
     #[serde(default)]
     pub alias: Option<String>,
+    pub group_id: Option<i32>,
+    pub online: Option<bool>,
+    pub version: Option<String>,
+    pub os: Option<String>,
+    pub order_by: Option<String>,
+    pub order: Option<String>,
+}
+
+impl PeerQuery {
+    pub(super) async fn list(
+        self,
+        db: &sea_orm::DatabaseConnection,
+        user_id: Option<i32>,
+        group_ids: Option<&[i32]>,
+    ) -> Result<services::peer::PeerListResult, sea_orm::DbErr> {
+        let f = services::peer::PeerFilters {
+            user_id,
+            time_ago: self.time_ago,
+            id: self.id,
+            exact_id: self.exact_id,
+            hostname: self.hostname,
+            username: self.username,
+            ip: self.ip,
+            alias: self.alias,
+        };
+        let page = self.page.unwrap_or(0);
+        let size = self.page_size.unwrap_or(0);
+        if group_ids.is_none()
+            && self.group_id.is_none()
+            && self.online.is_none()
+            && self.version.is_none()
+            && self.os.is_none()
+            && self.order_by.is_none()
+            && self.order.is_none()
+        {
+            return services::peer::list_filtered(db, page, size, f).await;
+        }
+        let sort = match self.order_by.as_deref() {
+            None | Some("") => peer::Column::RowId,
+            Some("id") => peer::Column::Id,
+            Some("hostname") => peer::Column::Hostname,
+            Some("updated_at") => peer::Column::UpdatedAt,
+            Some("last_online_time") => peer::Column::LastOnlineTime,
+            _ => return Err(sea_orm::DbErr::Custom("Invalid device sort field".into())),
+        };
+        let order = match self.order.as_deref() {
+            None | Some("" | "asc") => sea_orm::Order::Asc,
+            Some("desc") => sea_orm::Order::Desc,
+            _ => {
+                return Err(sea_orm::DbErr::Custom(
+                    "Invalid device sort direction".into(),
+                ))
+            }
+        };
+        let directory = services::peer::DirectoryFilter {
+            scope: group_ids,
+            group_id: self.group_id,
+            online: self.online,
+            version: self.version,
+            os: self.os,
+            sort,
+            order,
+        };
+        services::peer::list_filtered_in_groups(db, page, size, f, Some(directory)).await
+    }
+}
+
+pub(super) async fn peer_list_response(
+    db: &sea_orm::DatabaseConnection,
+    result: services::peer::PeerListResult,
+) -> Response {
+    let groups = match device_group_names(db, result.list.iter().map(|peer| peer.group_id)).await {
+        Ok(groups) => groups,
+        Err(error) => {
+            tracing::warn!(%error, "Unable to load device group names");
+            return resp::fail(101, "Unable to load device group names");
+        }
+    };
+    let rows = result
+        .list
+        .into_iter()
+        .map(|peer| {
+            let mut row = json!(peer);
+            row["group_name"] = json!(groups
+                .get(&peer.group_id)
+                .map(String::as_str)
+                .unwrap_or_default());
+            row
+        })
+        .collect();
+    list_json(rows, result.page, result.total, result.page_size)
 }
 
 pub async fn peer_list(
@@ -2550,30 +2705,12 @@ pub async fn peer_list(
     access: DeviceAccess,
     Query(q): Query<PeerQuery>,
 ) -> Response {
-    let f = services::peer::PeerFilters {
-        user_id: None,
-        time_ago: q.time_ago,
-        id: q.id,
-        exact_id: q.exact_id,
-        hostname: q.hostname,
-        username: q.username,
-        ip: q.ip,
-        alias: q.alias,
-    };
     let group_ids = match &access {
         DeviceAccess::Admin => None,
         DeviceAccess::Operator { group_ids, .. } => Some(group_ids.as_slice()),
     };
-    match services::peer::list_filtered_in_groups(
-        &state.db,
-        q.page.unwrap_or(0),
-        q.page_size.unwrap_or(0),
-        f,
-        group_ids,
-    )
-    .await
-    {
-        Ok(r) => list_json(r.list, r.page, r.total, r.page_size),
+    match q.list(&state.db, None, group_ids).await {
+        Ok(r) => peer_list_response(&state.db, r).await,
         Err(e) => resp::fail(101, e.to_string()),
     }
 }
@@ -2880,20 +3017,29 @@ fn disconnect_key(uuid: &str, peer_id: &str) -> String {
 
 // ---------- login log (read) ----------
 
+fn login_log_query(
+    q: PageQuery,
+    window: audit::TimeWindow,
+) -> sea_orm::Select<entity::login_log::Entity> {
+    services::login_log::query(services::login_log::LoginLogFilters {
+        user_id: q.user_id,
+        client: q.client,
+        login_type: q.r#type,
+    })
+    .filter(window.condition(entity::login_log::Column::CreatedAt))
+}
+
 pub async fn login_log_list(
     State(state): State<AppState>,
     user: AuditReader,
+    AuditDates(window): AuditDates,
     Query(q): Query<PageQuery>,
 ) -> Response {
-    match services::login_log::list(
+    match services::login_log::list_query(
         &state.db,
         q.page.unwrap_or(0),
         q.page_size.unwrap_or(0),
-        services::login_log::LoginLogFilters {
-            user_id: None,
-            client: q.client,
-            login_type: q.r#type,
-        },
+        login_log_query(q, window),
     )
     .await
     {
@@ -2923,6 +3069,21 @@ pub async fn login_log_list(
         }
         Err(e) => resp::fail(101, e.to_string()),
     }
+}
+
+pub(crate) async fn login_log_export(
+    State(state): State<AppState>,
+    _user: AuditReader,
+    AcceptLang(lang): AcceptLang,
+    AuditDates(window): AuditDates,
+    Query(q): Query<PageQuery>,
+) -> Response {
+    audit_export_response(
+        &state,
+        &lang,
+        audit::login_export(&state.db, login_log_query(q, window)).await,
+        "attachment; filename=login-audit.csv",
+    )
 }
 
 // ---------- not-yet-implemented admin areas ----------
@@ -3258,11 +3419,43 @@ pub async fn audit_conn_batch_delete(
     }
 }
 
+pub(crate) async fn audit_alarm_list(
+    State(state): State<AppState>,
+    _user: AuditReader,
+    AuditDates(window): AuditDates,
+    Query(search): Query<services::audit_alarm::Search>,
+) -> Response {
+    match search.results(&state.db, window).await {
+        Ok(rows) => resp::no_store(list_json(rows.list, rows.page, rows.total, rows.page_size)),
+        Err(error) => {
+            tracing::warn!(%error, "Unable to load alarm audit records");
+            resp::fail(101, "Unable to load alarm audit records")
+        }
+    }
+}
+
+pub(crate) async fn audit_alarm_export(
+    State(state): State<AppState>,
+    _user: AuditReader,
+    AcceptLang(lang): AcceptLang,
+    AuditDates(window): AuditDates,
+    Query(search): Query<services::audit_alarm::Search>,
+) -> Response {
+    audit_export_response(
+        &state,
+        &lang,
+        audit::alarm_export(&state.db, search.query(window)).await,
+        "attachment; filename=alarm-audit.csv",
+    )
+}
+
 pub async fn audit_file_list(
     State(state): State<AppState>,
     user: AuditReader,
-    Query(search): Query<services::audit::FileSearch>,
+    AuditDates(window): AuditDates,
+    Query(mut search): Query<services::audit::FileSearch>,
 ) -> Response {
+    search.window = window;
     match services::audit::file_list_with_details(&state.db, search).await {
         Ok(r) => {
             let devices = services::audit_devices::lookup(
@@ -3291,8 +3484,10 @@ pub async fn audit_file_export(
     State(state): State<AppState>,
     _user: AuditReader,
     AcceptLang(lang): AcceptLang,
-    Query(search): Query<audit::FileSearch>,
+    AuditDates(window): AuditDates,
+    Query(mut search): Query<audit::FileSearch>,
 ) -> Response {
+    search.window = window;
     audit_export_response(
         &state,
         &lang,
@@ -3301,7 +3496,7 @@ pub async fn audit_file_export(
     )
 }
 
-fn audit_export_response(
+pub(super) fn audit_export_response(
     state: &AppState,
     lang: &str,
     result: Result<String, audit::ExportError>,
