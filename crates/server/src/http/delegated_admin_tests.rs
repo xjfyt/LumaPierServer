@@ -433,6 +433,77 @@ async fn assign(app: &Router, db: &DatabaseConnection) {
 }
 
 #[tokio::test]
+async fn deployment_history_is_admin_only_and_filters_before_pagination() {
+    use entity::deployment_event;
+    let (db, app) = setup().await;
+    let table = Schema::new(DbBackend::Sqlite).create_table_from_entity(deployment_event::Entity);
+    db.execute(DbBackend::Sqlite.build(&table)).await.unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 10)
+        .unwrap()
+        .and_hms_opt(12, 0, 0)
+        .unwrap();
+    for (token, peer, action, result) in [
+        (0, "", "assign", "OK"),
+        (4, "Desk", "assign", "ERROR"),
+        (4, "Desk", "deploy", "OK"),
+        (4, "Desk-1", "deploy", "OK"),
+        (6, "Desk", "deploy", "OK"),
+    ] {
+        deployment_event::ActiveModel {
+            token_id: Set(token),
+            peer_id: Set(peer.into()),
+            action: Set(action.into()),
+            result: Set(result.into()),
+            uuid: Set("not-for-list".into()),
+            ip: Set("192.0.2.1".into()),
+            message: Set("private failure detail".into()),
+            created_at: Set(Some(date)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    assign(&app, &db).await;
+    let path = "/api/admin/deployment_event/list";
+    assert_eq!(
+        request(&app, "GET", path, 2, Value::Null).await.1["code"],
+        401
+    );
+    let lookup = |filters: &str| format!("{path}?token_id=4&peer_id=Desk&{filters}");
+    let (_, page) = request(&app, "GET", &lookup("page=2&page_size=1"), 1, Value::Null).await;
+    assert_eq!(page["data"]["total"], 2, "{page}");
+    assert_eq!(
+        page["data"]["list"],
+        json!([{
+            "id":2, "token_id":4, "peer_id":"Desk", "action":"assign", "result":"ERROR",
+            "created_at":"2026-01-10 12:00:00"
+        }])
+    );
+    for (filter, total) in [
+        ("action=deploy&result=OK&from=2026-01-09&to=2026-01-11", 1),
+        ("action=deploy&result=ERROR", 0),
+        ("from=2026-01-15", 0),
+    ] {
+        let (_, page) = request(&app, "GET", &lookup(filter), 1, Value::Null).await;
+        assert_eq!(page["data"]["total"], total, "{filter}: {page}");
+    }
+    let legacy = format!("{path}?token_id=0");
+    let (_, legacy) = request(&app, "GET", &legacy, 1, Value::Null).await;
+    assert_eq!(legacy["data"]["total"], 1);
+    assert_eq!(legacy["data"]["list"][0]["peer_id"], "");
+    for filter in [
+        "token_id=-1",
+        "action=unknown",
+        "result=anything",
+        "from=2026-00-01",
+    ] {
+        let (_, invalid) = request(&app, "GET", &format!("{path}?{filter}"), 1, Value::Null).await;
+        assert_eq!(invalid["code"], 101, "{invalid}");
+    }
+}
+
+#[tokio::test]
 async fn user_batch_move_checks_roles_original_groups_and_delegated_visibility() {
     let (db, app) = setup().await;
     assign(&app, &db).await;

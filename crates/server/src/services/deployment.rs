@@ -34,6 +34,91 @@ pub struct DeploymentTokenListResult {
     pub total: i64,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct EventSearch {
+    page: u64,
+    page_size: u64,
+    token_id: Option<i32>,
+    peer_id: String,
+    action: String,
+    result: String,
+}
+
+#[derive(FromQueryResult, Serialize)]
+pub(crate) struct EventRow {
+    id: i32,
+    token_id: i32,
+    peer_id: String,
+    action: String,
+    result: String,
+    #[serde(serialize_with = "::entity::datetime::serialize_opt")]
+    created_at: Option<chrono::NaiveDateTime>,
+}
+
+pub(crate) async fn events(
+    db: &DatabaseConnection,
+    search: EventSearch,
+    window: super::audit::TimeWindow,
+) -> Result<::entity::ListResult<EventRow>, DbErr> {
+    use deployment_event::Column as C;
+    let peer = search.peer_id.trim();
+    if search.token_id.is_some_and(|id| id < 0)
+        || peer.len() > 128
+        || !matches!(
+            search.action.as_str(),
+            "" | deployment_event::ACTION_DEPLOY | deployment_event::ACTION_ASSIGN
+        )
+        || !matches!(
+            search.result.as_str(),
+            "" | "OK" | "ERROR" | "UNAUTHORIZED" | "INVALID_INPUT" | "ID_TAKEN"
+        )
+    {
+        return Err(DbErr::Custom("ParamsError".into()));
+    }
+    let (page, size) = paginate(search.page, search.page_size.min(100));
+    let mut query = deployment_event::Entity::find().filter(window.condition(C::CreatedAt));
+    if let Some(token) = search.token_id {
+        query = query.filter(C::TokenId.eq(token));
+    }
+    if !peer.is_empty() {
+        query = query.filter(super::exact_device_id_eq(
+            db.get_database_backend(),
+            C::PeerId,
+            peer,
+        ));
+    }
+    if !search.action.is_empty() {
+        query = query.filter(C::Action.eq(search.action));
+    }
+    if !search.result.is_empty() {
+        query = query.filter(C::Result.eq(search.result));
+    }
+    let total = query.clone().count(db).await? as i64;
+    let list = query
+        .select_only()
+        .columns([
+            C::Id,
+            C::TokenId,
+            C::PeerId,
+            C::Action,
+            C::Result,
+            C::CreatedAt,
+        ])
+        .order_by_desc(C::Id)
+        .offset((page - 1) * size)
+        .limit(size)
+        .into_model::<EventRow>()
+        .all(db)
+        .await?;
+    Ok(::entity::ListResult::new(
+        list,
+        page as i64,
+        size as i64,
+        total,
+    ))
+}
+
 pub async fn list_tokens(
     db: &DatabaseConnection,
     page: u64,

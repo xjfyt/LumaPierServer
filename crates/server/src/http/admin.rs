@@ -2211,6 +2211,20 @@ pub struct DeploymentTokenForm {
     pub max_uses: i32,
 }
 
+pub(crate) async fn deployment_event_list(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    AcceptLang(lang): AcceptLang,
+    AuditDates(window): AuditDates,
+    Query(search): Query<services::deployment::EventSearch>,
+) -> Response {
+    match services::deployment::events(&state.db, search, window).await {
+        Ok(events) => resp::no_store(resp::success(events)),
+        Err(sea_orm::DbErr::Custom(key)) => resp::fail(101, state.tr(&lang, &key)),
+        Err(_) => resp::fail(101, state.tr(&lang, "OperationFailed")),
+    }
+}
+
 pub async fn deployment_token_list(
     State(state): State<AppState>,
     _user: AdminUser,

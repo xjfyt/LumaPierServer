@@ -454,6 +454,7 @@ fn admin_routes() -> Router<AppState> {
             post(admin::device_group_delete),
         )
         // deployment tokens
+        .route("/api/admin/deployment_event/list", get(admin::deployment_event_list))
         .route(
             "/api/admin/deployment_token/list",
             get(admin::deployment_token_list),

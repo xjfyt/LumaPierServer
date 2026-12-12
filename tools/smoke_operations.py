@@ -362,6 +362,15 @@ def check_deployment(qa, stamp, username, stations, policy):
           "Token default owner, group or policy was not applied")
     qa.admin("peer/delete", {"row_id": row["row_id"]})
     qa.admin("deployment_token/delete", {"id": token_id})
+    events = f"deployment_event/list?token_id={token_id}&peer_id={device}"
+    history = qa.admin(events)
+    expected = {"id", "token_id", "peer_id", "action", "result", "created_at"}
+    check(history["total"] == 2 and all(set(r) == expected for r in history["list"])
+          and [(r["action"], r["result"]) for r in history["list"]] == [("deploy", "OK"), ("assign", "ERROR")],
+          "Deployment history did not preserve the failed attempt and successful retry")
+    check(qa.admin(events + "&page=2&page_size=1")["list"] == [history["list"][1]]
+          and qa.admin(events + "&action=assign&result=ERROR")["total"] == 1, "Deployment filters changed the page")
+    print("PASS  deployment history after cleanup, scoped filters and redacted assignment failures", flush=True)
     print("PASS  deployment defaults, failed assignment rollback and one-use quota recovery", flush=True)
 
 

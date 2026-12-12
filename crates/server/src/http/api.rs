@@ -1270,14 +1270,13 @@ pub async fn device_cli(
 ) -> Response {
     let event = services::deployment::EventSource {
         token_id: auth.deployment_token_id(),
-        peer_id: "",
+        peer_id: f.id.trim(),
         uuid: "",
         action: deployment_event::ACTION_ASSIGN,
         ip: &ip,
     };
     if !auth.has_scope(deployment_token::SCOPE_ASSIGN) {
         let _ = services::deployment::EventSource {
-            peer_id: &f.id,
             uuid: &f.uuid,
             ..event
         }
@@ -1291,7 +1290,7 @@ pub async fn device_cli(
         return "UNAUTHORIZED".into_response();
     }
 
-    match apply_device_cli_assignment(&state, &auth, f).await {
+    match apply_device_cli_assignment(&state, &auth, &f).await {
         Ok(message) => {
             let _ = event.record(&state.db, "OK", "").await;
             audit.decision("device_assignment", "accepted", "device_assigned");
@@ -1313,7 +1312,7 @@ pub async fn device_cli(
 async fn apply_device_cli_assignment(
     state: &AppState,
     auth: &DeploymentAuth,
-    f: DeviceCliForm,
+    f: &DeviceCliForm,
 ) -> Result<String, String> {
     if f.id.trim().is_empty() || f.uuid.trim().is_empty() {
         return Err("INVALID_INPUT".to_string());
@@ -1408,7 +1407,7 @@ async fn apply_device_cli_assignment(
     }
 
     if let Some(name) = book {
-        assign_peer_to_address_book(&tx, &target_user, &peer, &name, &f).await?;
+        assign_peer_to_address_book(&tx, &target_user, &peer, &name, f).await?;
     }
     let default_id = token.map_or(0, |token| token.default_strategy_id);
     services::strategy::assign_deployed_peer(&tx, &peer.id, default_id, strategy.as_deref())
@@ -3692,7 +3691,7 @@ pub(crate) mod deployment_tests {
                 deployment_token: None,
             };
             assert_eq!(
-                apply_device_cli_assignment(&state, &auth, serde_json::from_value(form).unwrap())
+                apply_device_cli_assignment(&state, &auth, &serde_json::from_value(form).unwrap())
                     .await
                     .unwrap_err(),
                 "UNAUTHORIZED"
@@ -3714,7 +3713,7 @@ pub(crate) mod deployment_tests {
                 json!({"id":format!("review-{target}"),"uuid":"review-uuid","user_name":target}),
             )
             .unwrap();
-            let result = apply_device_cli_assignment(&state, &auth, form).await;
+            let result = apply_device_cli_assignment(&state, &auth, &form).await;
             if is_admin {
                 assert!(result.is_ok());
             } else {
@@ -3729,7 +3728,7 @@ pub(crate) mod deployment_tests {
         let form =
             serde_json::from_value(json!({"id":"review-colleague","uuid":"review-uuid"})).unwrap();
         assert_eq!(
-            apply_device_cli_assignment(&state, &auth, form)
+            apply_device_cli_assignment(&state, &auth, &form)
                 .await
                 .unwrap_err(),
             "UNAUTHORIZED"
@@ -3740,7 +3739,7 @@ pub(crate) mod deployment_tests {
         .unwrap();
         prepare_deployment(&state.db).await;
         assert!(
-            apply_device_cli_assignment(&state, &deployment_auth(), form)
+            apply_device_cli_assignment(&state, &deployment_auth(), &form)
                 .await
                 .is_ok()
         );
@@ -4207,6 +4206,14 @@ pub(crate) mod deployment_tests {
             usize::from(deploy["result"] == "OK") + usize::from(assign.is_empty()),
             1
         );
+        let event = deployment_event::Entity::find()
+            .filter(deployment_event::Column::Action.eq(deployment_event::ACTION_ASSIGN))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.peer_id, "assign-2");
+        assert_eq!(event.token_id, 42);
         assert_eq!(peer::Entity::find().count(&db).await.unwrap(), 1);
         assert_eq!(
             services::deployment::info_by_id(&db, 42)
@@ -4255,7 +4262,7 @@ pub(crate) mod deployment_tests {
             strategy_name: Some("missing".into()),
             ..Default::default()
         };
-        assert!(apply_device_cli_assignment(&state, &deployment_auth(), form).await.is_err());
+        assert!(apply_device_cli_assignment(&state, &deployment_auth(), &form).await.is_err());
         assert_eq!(address_book_collection::Entity::find().count(&db).await.unwrap(), 0);
         assert_eq!(address_book::Entity::find().count(&db).await.unwrap(), 0);
         let mut auth = deployment_auth();
