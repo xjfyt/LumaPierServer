@@ -588,6 +588,7 @@ export const ru: Record<string, string> = {
   toId: "ID цели",
   selectResource: "Выберите ресурс",
   relationUnset: "Не назначено",
+  relationLoadMore: "Загрузить ещё ({{loaded}}/{{total}})",
   relationNotListed: "Нет в текущем списке",
   selectResourceHint: "Выберите существующий ресурс из списка.",
   selectUserFirst: "Сначала выберите пользователя.",

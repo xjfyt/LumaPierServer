@@ -1,7 +1,7 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { Table } from "@cloudflare/kumo/components/table";
@@ -1028,6 +1028,7 @@ function RelationInput({
   onChange: (v: unknown) => void;
 }) {
   const { t } = useTranslation();
+  const id = useId();
   const relation = field.relation;
   const api = typeof relation?.api === "function" ? relation.api(form) : relation?.api;
   const params =
@@ -1037,18 +1038,24 @@ function RelationInput({
   const valueField = relation?.valueField ?? "id";
   const labelFields = relation?.labelFields ?? ["name", "username", "hostname", "id"];
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["relation", field.name, api, params],
+  const options = useInfiniteQuery({
+    queryKey: ["relation-pages", getAuthSessionId(), field.name, api, params],
     enabled: Boolean(api),
-    queryFn: () =>
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
       apiGet<ListResult>(`${api}/list`, {
-        page: 1,
+        page: pageParam,
         page_size: RELATION_PAGE_SIZE,
         ...params,
-      }),
+      }, signal),
+    getNextPageParam: (last, pages) =>
+      last.list.length && pages.reduce((count, page) => count + page.list.length, 0) < last.total
+        ? pages.length + 1 : undefined,
   });
 
-  const rows = data?.list ?? [];
+  const { data, isLoading, error } = options;
+  const rows = data?.pages.flatMap((page) => page.list) ?? [];
+  const loadLabel = error ? t("retryLoad") : t("relationLoadMore", { loaded: rows.length, total: data?.pages.at(-1)?.total });
   const includeEmpty = relation?.includeEmptyOption ?? true;
   const selectedValue =
     value === null || value === undefined || Number(value) === 0
@@ -1058,12 +1065,14 @@ function RelationInput({
   const unlisted = selectedValue !== "" && !rows.some((row) => String(row[valueField]) === selectedValue);
 
   return (
-    <label className="block">
-      <span className="mb-1 block text-sm">{t(field.label)}</span>
+    <div className="min-w-0">
+      <label htmlFor={id} className="mb-1 block text-sm">{t(field.label)}</label>
       <select
+        id={id}
+        aria-describedby={`${id}-hint`}
         className="h-9 w-full rounded-lg border border-kumo-line bg-kumo-elevated px-3 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand"
         value={selectedValue}
-        disabled={locked || isLoading || Boolean(error)}
+        disabled={locked || isLoading || (!!error && !data)}
         onChange={(e) => {
           const raw = e.target.value;
           if (relation?.valueAsString) {
@@ -1093,7 +1102,7 @@ function RelationInput({
           );
         })}
       </select>
-      <span className="mt-1 block text-xs text-kumo-subtle">
+      <span id={`${id}-hint`} className={`mt-1 block text-xs ${error ? "text-kumo-danger" : "text-kumo-subtle"}`}>
         {error
           ? (error as Error).message || t("operationFailed")
           : isLoading
@@ -1102,7 +1111,14 @@ function RelationInput({
               ? t(field.hint)
               : t("selectResourceHint")}
       </span>
-    </label>
+      {(options.hasNextPage || error) && (
+        <Button type="button" size="sm" variant="ghost" disabled={options.isFetching} className="max-sm:min-h-11"
+          aria-controls={id} aria-label={`${t(field.label)} · ${loadLabel}`}
+          onClick={() => options.hasNextPage ? void options.fetchNextPage() : void options.refetch()}>
+          {loadLabel}
+        </Button>
+      )}
+    </div>
   );
 }
 
