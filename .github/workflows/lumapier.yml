@@ -1,0 +1,124 @@
+name: LumaPier checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lumapier-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTDESK_CONSOLE_BUILD_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Validate documentation
+        run: pwsh -NoProfile -File ./tools/check-docs.ps1 -Mode docs:check:strict
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10.34.0
+
+      - name: Test and build the console UI
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm run build
+          grep -q LumaPier ../resources/admin/index.html
+
+      - name: Test the Rust workspace and build the API
+        run: |
+          cargo test --workspace --locked
+          cargo build --locked -p rustdesk-console
+
+      - name: Validate fresh deployment settings
+        shell: bash
+        run: |
+          for script in deploy/*.sh; do bash -n "$script"; done
+          cp -R deploy "$RUNNER_TEMP/deploy"
+          cd "$RUNNER_TEMP/deploy"
+          bash prepare.sh
+          docker compose config --quiet
+          if bash prepare.sh >/dev/null 2>&1; then
+            echo 'Preparation must refuse an existing deployment'
+            exit 1
+          fi
+
+      - name: Exercise the API with disposable PostgreSQL
+        shell: bash
+        env:
+          QA_PORT: '32114'
+          RUSTDESK_API_DB_TYPE: postgresql
+          RUSTDESK_API_POSTGRESQL_HOST: 127.0.0.1
+          RUSTDESK_API_POSTGRESQL_DBNAME: lumapier
+          RUSTDESK_API_POSTGRESQL_USER: lumapier
+          RUSTDESK_API_POSTGRESQL_SSLMODE: disable
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install --disable-pip-version-check requests==2.34.2
+          # The generated settings and SQL are the same ones used by Compose.
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/deploy/.env"
+          echo "::add-mask::$LP_PG_ADMIN"
+          echo "::add-mask::$LP_PG_PASSWORD"
+          echo "::add-mask::$LP_JWT_KEY"
+          echo "::add-mask::$LP_ADMISSION_KEY"
+          export POSTGRES_PASSWORD="$LP_PG_ADMIN" LP_PG_PASSWORD
+
+          db=$(docker run --detach --rm --publish 127.0.0.1::5432 \
+            --env POSTGRES_PASSWORD --env LP_PG_PASSWORD \
+            --mount "type=bind,src=$RUNNER_TEMP/deploy/init-db.sql,dst=/docker-entrypoint-initdb.d/10-lumapier.sql,readonly" \
+            postgres:17.10-alpine)
+          cleanup() {
+            if [[ -n "${api_pid:-}" ]]; then
+              kill "$api_pid" 2>/dev/null || true
+              wait "$api_pid" || true
+            fi
+            docker stop -t 5 "$db" >/dev/null
+          }
+          trap cleanup EXIT
+          unset POSTGRES_PASSWORD LP_PG_ADMIN LP_ADMISSION_KEY
+          for attempt in {1..60}; do
+            if docker exec "$db" pg_isready -q -h 127.0.0.1 -U "$RUSTDESK_API_POSTGRESQL_USER" -d "$RUSTDESK_API_POSTGRESQL_DBNAME"; then
+              break
+            fi
+            if [[ "$attempt" -eq 60 ]]; then echo 'PostgreSQL did not become ready'; exit 1; fi
+            sleep 1
+          done
+
+          mapping=$(docker port "$db" 5432/tcp)
+          export RUSTDESK_API_POSTGRESQL_PORT="${mapping##*:}"
+          export RUSTDESK_API_POSTGRESQL_PASSWORD="$LP_PG_PASSWORD"
+          export RUSTDESK_API_JWT_KEY="$LP_JWT_KEY"
+          export RUSTDESK_API_GIN_API_ADDR="127.0.0.1:$QA_PORT"
+          ./target/debug/rustdesk-console -c conf/config.yaml config validate
+          ./target/debug/rustdesk-console -c conf/config.yaml >"$RUNNER_TEMP/api.log" 2>&1 &
+          api_pid=$!
+          curl --noproxy 127.0.0.1 --fail --silent --show-error --retry 30 --retry-delay 1 --retry-connrefused \
+            --max-time 3 --output /dev/null "http://127.0.0.1:$QA_PORT/health"
+          # Refuse to count an accidental SQLite fallback as a PostgreSQL test.
+          docker exec "$db" psql -U "$RUSTDESK_API_POSTGRESQL_USER" -d "$RUSTDESK_API_POSTGRESQL_DBNAME" \
+            -Atc "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')" | grep -qx t
+          "$RUNNER_TEMP/qa/bin/python" -B tools/smoke_console.py --empty-qa-port "$QA_PORT"
