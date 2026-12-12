@@ -291,7 +291,7 @@ function BookDevices({ book }: { book: Book }) {
   const qc = useQueryClient();
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, string>>({});
-  const [tagFilter, setTagFilter] = useState<string>();
+  const [tagFilter, setTagFilter] = useState<string[]>();
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<BookPeer | "new" | null>(null);
   const [tagEditor, setTagEditor] = useState<BookTag | "new" | null>(null);
@@ -303,7 +303,10 @@ function BookDevices({ book }: { book: Book }) {
   const guid = encodeURIComponent(book.guid);
   const peers = useQuery({
     queryKey: [...bookKey, book.guid, "peers", applied, tagFilter, page],
-    queryFn: () => apiGet<Page<BookPeer>>("/api/ab/peers", { ...applied, ab: book.guid, page, pageSize, tag: tagFilter }),
+    queryFn: () => apiGet<Page<BookPeer>>("/api/ab/peers", {
+      ...applied, ab: book.guid, page, pageSize,
+      ...(tagFilter?.length === 1 ? { tag: tagFilter[0] } : { tags: JSON.stringify(tagFilter) }),
+    }),
   });
   const tags = useQuery({
     queryKey: [...bookKey, book.guid, "tags"],
@@ -321,8 +324,10 @@ function BookDevices({ book }: { book: Book }) {
     },
   });
 
-  const selectedTag = tags.data?.find((tag) => tag.id > 0 && tag.name === tagFilter);
-  const selectTagFilter = (tag?: string) => { setTagFilter(tag); setPage(1); };
+  const selectedTag = tagFilter?.length === 1
+    ? tags.data?.find((tag) => tag.id > 0 && tag.name === tagFilter[0])
+    : undefined;
+  const selectTagFilter = (values?: string[]) => { setTagFilter(values); setPage(1); };
   const deleteBookTag = useMutation({
     mutationFn: (tag: BookTag) => remove(`/api/ab/tag/${guid}`, [tag.name]),
     onSuccess: () => {
@@ -344,22 +349,21 @@ function BookDevices({ book }: { book: Book }) {
       )}
       <section className={`${surface} grid gap-3 p-4`} aria-label={t("tags")}>
         <div className="max-w-2xl">
-          <TagPicker label={t("tags")} value={tagFilter ? [tagFilter] : []}
-            options={(tags.data ?? []).map((tag) => tag.name)} maxValues={1}
+          <TagPicker label={t("tags")} description={t("bookMatchTags")} value={tagFilter ?? []}
+            options={(tags.data ?? []).map((tag) => tag.name)}
             disabled={tags.isPending || tags.isError}
-            onChange={([tag]) => {
-              if (tag !== tagFilter && (tag !== undefined || tagFilter !== "")) selectTagFilter(tag);
-            }} />
+            onChange={(values) => selectTagFilter(values.length ? values : undefined)} />
         </div>
         {tags.error && <TableState tone="error">{t("operationFailed")}</TableState>}
         <div className="flex flex-wrap gap-2">
-          {[undefined, ""].map((tag) => (
-          <Button key={tag === undefined ? "all-tags" : "no-tags"} size="sm"
-            variant={tagFilter === tag ? "primary" : "secondary"} aria-pressed={tagFilter === tag}
-            onClick={() => selectTagFilter(tag)}>
-            {t(tag === undefined ? "bookAllTags" : "bookNoTags")}
+          <Button size="sm" variant={!tagFilter ? "primary" : "secondary"} aria-pressed={!tagFilter}
+            onClick={() => selectTagFilter()}>
+            {t("bookAllTags")}
           </Button>
-          ))}
+          <Button size="sm" variant={tagFilter?.length === 0 ? "primary" : "secondary"} aria-pressed={tagFilter?.length === 0}
+            onClick={() => selectTagFilter([])}>
+            {t("bookNoTags")}
+          </Button>
         {writable && <Button size="sm" variant="ghost" onClick={() => setTagEditor("new")}>
           <Plus size={16} />{t("bookAddTag")}
         </Button>}
@@ -415,7 +419,7 @@ function BookDevices({ book }: { book: Book }) {
       </section>
       {editing && <PeerDialog book={book} peer={editing} tags={tags.data ?? []} onClose={() => setEditing(null)} />}
       {tagEditor && <TagDialog book={book} tag={tagEditor === "new" ? undefined : tagEditor}
-        onSaved={(name) => { if (tagEditor !== "new") { setTagFilter(name); setPage(1); } }}
+        onSaved={(name) => { if (tagEditor !== "new") selectTagFilter([name]); }}
         onClose={() => setTagEditor(null)} />}
       {deleteTag && <ConfirmDialog open title={t("confirmDeleteTitle")}
         description={t("bookDeleteTagDescription", { name: deleteTag.name })}

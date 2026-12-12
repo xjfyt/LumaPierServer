@@ -12,6 +12,7 @@ import {
 } from "../components/FileAuditDetails";
 import { DeploymentTokenActions } from "../components/DeploymentTokenActions";
 import { DeviceAuditId } from "../components/DeviceAuditId";
+import { deviceSummaryColumns } from "../components/DeviceSummary";
 import { LoginPlatformCell } from "../components/LoginPlatformCell";
 import { OAuthProviderActions } from "../components/OAuthProviderActions";
 import { PeerInfoDrawer } from "../components/PeerInfoDrawer";
@@ -19,13 +20,41 @@ import { PeerQuickActions } from "../components/PeerQuickActions";
 import { OAuthProviderBadge } from "../components/OAuthProviderBadge";
 import { RecordFileActions } from "../components/RecordFileActions";
 import { UserControlRoleAction } from "../pages/DeviceAdmissionPage";
+import { GroupConnectionRules } from "../features/roles/GroupConnectionRules";
 import { ConsoleRoleAction } from "../components/ConsoleRoleAction";
 import { UserSecurityActions } from "../components/UserSecurityActions";
 import { WebClientActions } from "../components/WebClientActions";
 import { renderStrategyOptionsSummary } from "./strategyOptions";
-import type { ResourceConfig } from "./types";
+import type { FilterDef, ResourceConfig } from "./types";
 
 const DEVICES_PATH = "/peers";
+const ALARM_TYPES = [
+  "alarmUnknownIp", "alarmAccessCount", "alarmAccessMinute", "alarmLoginCount", "alarmLoginMinute", "alarmLoginHour",
+];
+const AUDIT_DATES: FilterDef[] = [
+  { name: "from", label: "auditDateFrom", type: "date" },
+  { name: "to", label: "auditDateTo", type: "date" },
+];
+const DEVICE_FILTERS: FilterDef[] = [
+  { name: "id", label: "deviceId" },
+  { name: "hostname", label: "hostname" },
+  { name: "alias", label: "alias" },
+  { name: "online", label: "devicePresence", type: "select", options: [
+    { value: "true", label: "online" }, { value: "false", label: "deviceNotOnline" },
+  ] },
+  { name: "group_id", type: "device_group", label: "groupId", advanced: true },
+  { name: "username", label: "username", advanced: true },
+  { name: "ip", label: "ip", advanced: true },
+  { name: "os", label: "os", advanced: true },
+  { name: "version", label: "version", advanced: true },
+  { name: "order_by", label: "deviceSort", type: "select", allLabel: "deviceDefaultSort", advanced: true, options: [
+    { value: "id", label: "deviceId" }, { value: "hostname", label: "hostname" },
+    { value: "last_online_time", label: "lastHeartbeatAt" }, { value: "updated_at", label: "updatedAt" },
+  ] },
+  { name: "order", label: "deviceOrder", type: "select", allLabel: "deviceAscending", advanced: true, options: [
+    { value: "desc", label: "deviceDescending" },
+  ] },
+];
 
 const statusCol = {
   key: "status",
@@ -442,6 +471,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     name: "groups",
     titleKey: "groups",
     api: "/api/admin/group",
+    rowActions: (row) => <GroupConnectionRules kind={0} id={Number(row.id)} name={String(row.name)} />,
     columns: [
       { key: "id", label: "id" },
       { key: "name", label: "name" },
@@ -470,6 +500,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     name: "device_groups",
     titleKey: "deviceGroups",
     api: "/api/admin/device_group",
+    rowActions: (row) => <GroupConnectionRules kind={1} id={Number(row.id)} name={String(row.name)} />,
     columns: [
       { key: "id", label: "id" },
       { key: "name", label: "name" },
@@ -699,19 +730,13 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     api: "/api/admin/peer",
     idField: "row_id",
     canCreate: false,
-    filters: [
-      { name: "id", label: "deviceId" },
-      { name: "hostname", label: "hostname" },
-    ],
+    filters: DEVICE_FILTERS,
     columns: [
       peerIdentityCol("admin"),
-      { key: "hostname", label: "hostname" },
-      { key: "os", label: "os" },
-      { key: "username", label: "username" },
-      { key: "last_online_ip", label: "ip" },
-      { key: "group_id", label: "groupId" },
+      ...deviceSummaryColumns,
+      { key: "last_online_time", label: "lastHeartbeatAt" },
+      { key: "user_id", label: "userId" },
       { ...statusCol, label: "deviceAccessState" },
-      { key: "alias", label: "alias" },
       peerActionsCol,
     ],
     fields: [
@@ -1005,11 +1030,14 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     name: "login_log",
     titleKey: "loginLogs",
     api: "/api/admin/login_log",
+    csvFilename: "login-log.csv",
     canCreate: false,
     canEdit: false,
     filters: [
+      { name: "user_id", label: "userId" },
       { name: "type", label: "type", allLabel: "allLoginMethods", type: "select", options: LOGIN_TYPE_OPTIONS },
       { name: "client", label: "client", allLabel: "allLoginClients", type: "select", options: LOGIN_CLIENT_OPTIONS },
+      ...AUDIT_DATES,
     ],
     columns: [
       { key: "id", label: "id" },
@@ -1048,6 +1076,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     name: "console-audit",
     titleKey: "consoleAudit",
     api: "/api/admin/console-audit",
+    csvFilename: "console-audit.csv",
     canCreate: false,
     canEdit: false,
     canDelete: false,
@@ -1060,6 +1089,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       ] },
       { name: "actor_id", label: "auditActor" },
       { name: "subject_id", label: "auditSubject" },
+      ...AUDIT_DATES,
     ],
     columns: [
       { key: "created_at", label: "createdAt" },
@@ -1068,6 +1098,18 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         label: "action",
         render: (row, t) => {
           const action = String(row.action ?? "");
+          if (action.startsWith("roles.")) {
+            const [, group, operation] = /^roles\.(control_)?(create|update|delete|status|assign|unassign)$/.exec(action) ?? [];
+            const operations: Record<string, string> = {
+              create: "create", update: "edit", delete: "delete", status: "status", assign: "roleAssign", unassign: "roleRemove",
+            };
+            if (operation && operations[operation]) return (
+              <span>
+                {t(group ? "controlRoles" : "adminRoles")} · {t(operations[operation])}
+                <code className="ml-2 text-xs text-kumo-subtle">{action}</code>
+              </span>
+            );
+          }
           const labels: Record<string, string> = {
             "oauth.bind": "auditOidcBind",
             "oauth.unbind": "auditOidcUnbind",
@@ -1097,8 +1139,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       { name: "q", label: "auditKeyword" },
       { name: "peer_id", label: "deviceId" },
       { name: "from_peer", label: "fromPeer" },
-      { name: "from", label: "auditDateFrom", type: "date" },
-      { name: "to", label: "auditDateTo", type: "date" },
+      ...AUDIT_DATES,
     ],
     columns: [
       { key: "peer_id", label: "deviceId", render: (row) => <ConnectionAuditDevice row={row} /> },
@@ -1131,6 +1172,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
           { value: "received", label: "fileAuditReceived" },
         ],
       },
+      ...AUDIT_DATES,
     ],
     columns: [
       { key: "created_at", label: "createdAt", render: (row) => <FileAuditSummary row={row} /> },
@@ -1142,6 +1184,48 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     ],
     fields: [],
     rowActions: (row) => <FileAuditDetails row={row} />,
+  },
+  {
+    name: "audit_alarm",
+    titleKey: "auditAlarm",
+    api: "/api/admin/audit_alarm",
+    idField: "row_id",
+    csvFilename: "alarm-audit.csv",
+    canCreate: false,
+    canEdit: false,
+    canDelete: false,
+    filters: [
+      { name: "device", label: "deviceId" },
+      { name: "typ", label: "type", type: "select", options: ALARM_TYPES.map((label, value) => ({ label, value })) },
+      { name: "conn_id", label: "connId" },
+      { name: "info", label: "alarmInfo" },
+      ...AUDIT_DATES,
+    ],
+    columns: [
+      { key: "created_at", label: "createdAt" },
+      { key: "id", label: "deviceId" },
+      {
+        key: "typ", label: "type",
+        render: (row, t) => {
+          const label = ALARM_TYPES[Number(row.typ)];
+          return label ? t(label) : String(row.typ ?? "—");
+        },
+      },
+      { key: "conn_id", label: "connId" },
+      {
+        key: "info", label: "alarmInfo",
+        render: (row, t) => {
+          const message = String(row.info || "—");
+          return message.length <= 60
+            ? <p className="max-w-80 whitespace-pre-wrap break-all">{message}</p>
+            : <details className="w-80">
+              <summary className="cursor-pointer text-kumo-link">{t("auditViewDetails")}</summary>
+              <p className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all">{message}</p>
+            </details>;
+        },
+      },
+    ],
+    fields: [],
   },
   {
     name: "record_file",
@@ -1191,19 +1275,11 @@ export const MY_RESOURCES: ResourceConfig[] = [
     canCreate: false,
     canEdit: false,
     canDelete: false,
-    filters: [
-      { name: "id", label: "deviceId" },
-      { name: "hostname", label: "hostname" },
-      { name: "username", label: "username" },
-    ],
+    filters: DEVICE_FILTERS,
     columns: [
       peerIdentityCol("my"),
-      { key: "hostname", label: "hostname" },
-      { key: "os", label: "os" },
-      { key: "username", label: "username" },
-      { key: "last_online_ip", label: "ip" },
-      { key: "alias", label: "alias" },
-      { key: "version", label: "version" },
+      ...deviceSummaryColumns,
+      { key: "last_online_time", label: "lastHeartbeatAt" },
       { key: "updated_at", label: "updatedAt" },
       myPeerActionsCol,
     ],

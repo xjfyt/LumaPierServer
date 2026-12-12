@@ -12,6 +12,8 @@ import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { UserPasswordResetForm } from "../components/UserPasswordResetForm";
 import { AvatarPreview } from "../components/AvatarPreview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DeviceStatusWall } from "../components/DeviceStatusWall";
+import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
 import {
@@ -36,8 +38,9 @@ import {
   StrategyOptionsInput,
 } from "./strategyOptions";
 import type { FieldDef, ResourceConfig } from "./types";
-import { CaretLeft, CaretRight, Plus } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
+import { invalidAuditRange } from "./auditRange";
 
 interface ListResult {
   list: Record<string, unknown>[];
@@ -155,7 +158,7 @@ export function ResourcePage({
   const qc = useQueryClient();
   const idField = cfg.idField ?? "id";
   const adminConfig = usePublicAdminConfig();
-  const auditTimeZone = cfg.name === "audit_conn" ? adminConfig.data?.audit_timezone ?? "UTC" : undefined;
+  const auditTimeZone = cfg.csvFilename ? adminConfig.data?.audit_timezone ?? "UTC" : undefined;
   const displayTimeZone = auditTimeZone ?? (adminConfig.data?.timezone?.trim() || undefined);
 
   const [searchParams] = useSearchParams();
@@ -163,6 +166,7 @@ export function ResourcePage({
     ? searchParams.get("id")
     : null;
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [filters, setFilters] = useState((): Record<string, string> =>
     linkedDeviceId
       ? { id: linkedDeviceId }
@@ -173,6 +177,7 @@ export function ResourcePage({
   const exactDeviceId = Boolean(linkedDeviceId && filters.id === linkedDeviceId);
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
+  const invalidDates = Boolean(cfg.csvFilename) && invalidAuditRange(draft);
   // Keep typing local while text settles. Discrete choices and clearing apply immediately.
   useEffect(() => {
     if (draft === filters) return;
@@ -188,7 +193,7 @@ export function ResourcePage({
     else delete next[name];
     setDraft(next);
     const type = cfg.filters?.find((field) => field.name === name)?.type;
-    if (!value || type === "select" || type === "date") {
+    if (!value || type === "select" || type === "date" || type === "device_group") {
       setFilters(next);
       setPage(1);
     }
@@ -199,22 +204,30 @@ export function ResourcePage({
     setFilters(empty);
     setPage(1);
   };
+  const setAuditRange = (range: { from: string; to: string }) => {
+    const next = { ...draft, ...range };
+    setDraft(next);
+    setFilters(next);
+    setPage(1);
+  };
 
   const sessionId = getAuthSessionId();
   const queryKey = useMemo(
-    () => [cfg.name, page, filters, exactDeviceId, sessionId, accessScope],
-    [cfg.name, page, filters, exactDeviceId, sessionId, accessScope],
+    () => [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
+    [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
   );
   const tracksPresence = cfg.name === "peers" || cfg.name === "my_peer";
-  const { data, error, isLoading, refetch } = useQuery({
+  const [showWall, setShowWall] = useState(tracksPresence && searchParams.get("view") === "wall");
+  const { data, error, isLoading, refetch, dataUpdatedAt } = useQuery({
     queryKey,
+    enabled: !invalidDates,
     refetchInterval: tracksPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
     // Unchanged heartbeats still need to age out on each successful poll.
     notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "dataUpdatedAt"] : undefined,
     queryFn: ({ signal }) =>
       apiGet<ListResult>(`${cfg.api}/list`, {
         page,
-        page_size: PAGE_SIZE,
+        page_size: pageSize,
         exact_id: exactDeviceId || undefined,
         ...activeFilters,
       }, signal),
@@ -279,7 +292,7 @@ export function ResourcePage({
 
   const rows = data?.list ?? [];
   const total = data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   useEffect(() => {
     if (data && page > totalPages) setPage(totalPages);
   }, [data, page, totalPages]);
@@ -296,16 +309,34 @@ export function ResourcePage({
           {cfg.descriptionKey && <p className="mt-1 max-w-3xl text-sm leading-6 text-kumo-subtle">{t(cfg.descriptionKey)}</p>}
         </div>
         {cfg.canCreate !== false && (
-          <Button variant="primary" icon={<Plus aria-hidden />} onClick={openCreate}>{t("create")}</Button>
+          <div className="flex flex-wrap gap-2">
+            {cfg.name === "users" && accessScope === "admin" && <InviteUser />}
+            <Button variant="primary" icon={<Plus aria-hidden />} onClick={openCreate}>{t("create")}</Button>
+          </div>
+        )}
+        {tracksPresence && (
+          <div role="group" aria-label={t("deviceView")} className="flex flex-wrap gap-2">
+            <Button variant={!showWall ? "primary" : "secondary"} aria-pressed={!showWall} onClick={() => setShowWall(false)}>
+              <Rows size={16} aria-hidden />{t("deviceTable")}
+            </Button>
+            <Button variant={showWall ? "primary" : "secondary"} aria-pressed={showWall} onClick={() => setShowWall(true)}>
+              <SquaresFour size={16} aria-hidden />{t("deviceWall")}
+            </Button>
+            <Button variant="secondary" disabled={isLoading} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
+              <ArrowClockwise size={16} aria-hidden />
+            </Button>
+          </div>
         )}
       </header>
 
       {Boolean(cfg.filters?.length) && (
         <ResourceFilters definitions={cfg.filters ?? []} filters={draft} setFilter={setFilter}
-          clearFilters={clearFilters} timeZone={auditTimeZone} />
+          clearFilters={clearFilters} timeZone={auditTimeZone} setAuditRange={setAuditRange}
+          showDeviceGroups={cfg.name === "peers" && accessScope === "admin"} />
       )}
       {cfg.csvFilename && (
-        <AuditExport api={cfg.api} filename={cfg.csvFilename} params={draft} />
+        <AuditExport api={cfg.api} filename={cfg.csvFilename} params={activeFilters}
+          total={total} disabled={draft !== filters || invalidDates || isLoading || Boolean(error)} />
       )}
 
       {beforeTable}
@@ -330,6 +361,12 @@ export function ResourcePage({
       )}
 
       <div className="admin-surface overflow-hidden rounded-xl border border-kumo-line">
+        {showWall ? (
+          !error && rows.length > 0 && (
+            <DeviceStatusWall rows={rows} updatedAt={dataUpdatedAt} timeZone={displayTimeZone}
+              renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
+          )
+        ) : (
         <TableScrollRegion label={t(cfg.titleKey)} className="resource-table">
           <Table className="min-w-max [&_th]:whitespace-nowrap [&_td]:align-middle">
             <Table.Header>
@@ -393,7 +430,9 @@ export function ResourcePage({
             </Table.Body>
           </Table>
         </TableScrollRegion>
+        )}
         {isLoading && <TableState tone="loading">{t("loading")}</TableState>}
+        {invalidDates && <TableState tone="error">{t("auditInvalidRange")}</TableState>}
         {error && (
           <TableState tone="error">
             {(error as Error).message || t("operationFailed")}
@@ -408,6 +447,15 @@ export function ResourcePage({
         {data && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-line px-4 py-2.5 text-sm tabular-nums">
             <span role="status" className="text-kumo-subtle">{t("recordTotal", { count: total })}</span>
+            {tracksPresence && (
+              <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"
+                aria-label={t("devicePageSize")} value={pageSize}
+                onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
+                {[10, 25, 50, 100].map((value) => (
+                  <option key={value} value={value}>{t("devicePerPage", { count: value })}</option>
+                ))}
+              </select>
+            )}
             {totalPages > 1 && (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="secondary" aria-label={t("consolePreviousPage")} title={t("consolePreviousPage")}
@@ -555,7 +603,7 @@ function asText(v: unknown, key = "", timeZone?: string): string {
   if (key === "expired_at") {
     return formatUnixSeconds(v, timeZone);
   }
-  if (key === "expires_at" || key === "revoked_at") {
+  if (key === "expires_at" || key === "revoked_at" || key === "last_online_time") {
     const n = Number(v);
     if (Number.isFinite(n) && n <= 0) return "";
     return formatUnixSeconds(v, timeZone);
@@ -622,7 +670,7 @@ function FieldInput({
         >
           {(field.options ?? []).map((o) => (
             <option key={String(o.value)} value={String(o.value)}>
-              {t(o.label)}
+              {o.literal ? o.label : t(o.label)}
             </option>
           ))}
         </select>

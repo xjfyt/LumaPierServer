@@ -16,6 +16,7 @@ const LOGS = [
   ["login", "loginLogs"],
   ["connection", "auditConn"],
   ["file", "auditFile"],
+  ["alarm", "auditAlarm"],
 ] as const;
 type LogKind = typeof LOGS[number][0];
 type LogDays = Record<LogKind, number | null>;
@@ -32,6 +33,7 @@ function draftFrom(settings: Retention): Draft {
       login: daysFor("login"),
       connection: daysFor("connection"),
       file: daysFor("file"),
+      alarm: String(settings.log_days?.alarm || ""),
     },
     scheduled: settings.scheduled ?? false,
   };
@@ -88,7 +90,7 @@ function RetentionForm() {
     onSuccess: () => {
       setConfirm(false);
       preview.reset();
-      for (const name of ["console-audit", "login_log", "audit_conn", "audit_file"]) {
+      for (const name of ["console-audit", "login_log", "audit_conn", "audit_file", "audit_alarm"]) {
         void client.invalidateQueries({ queryKey: [name] });
       }
     },
@@ -112,7 +114,9 @@ function RetentionForm() {
               event.preventDefault();
               if (!draft || !validDays || (draft.scheduled && !hasRule) || save.isPending) return;
               const daysFor = (key: LogKind) => draft.days[key] ? Number(draft.days[key]) : null;
-              const unified = LOGS.every(([key]) => daysFor(key) === daysFor("console"));
+              // Legacy uniform retention covers the original logs only.
+              const unified = !draft.days.alarm && LOGS.every(([key]) =>
+                key === "alarm" || daysFor(key) === daysFor("console"));
               save.mutate({
                 days: unified ? daysFor("console") : null,
                 log_days: unified ? undefined : {
@@ -120,6 +124,7 @@ function RetentionForm() {
                   login: daysFor("login"),
                   connection: daysFor("connection"),
                   file: daysFor("file"),
+                  alarm: daysFor("alarm"),
                 },
                 scheduled: draft.scheduled,
               });
@@ -223,7 +228,7 @@ function BatchSummary({ batch, dateFormat, removed }: { batch: Batch; dateFormat
       <p className="font-medium">{t(removed ? "auditRemovedRecords" : "auditEligibleRecords")}</p>
       <dl className="grid grid-cols-2 gap-3 border-t border-kumo-line pt-2">
         {LOGS.map(([key, label]) => {
-          const cutoff = batch.cutoffs ? batch.cutoffs[key] : batch.cutoff;
+          const cutoff = batch.cutoffs ? batch.cutoffs[key] : key === "alarm" ? null : batch.cutoff;
           return (
             <div key={key} className="min-w-0">
               <dt className="text-kumo-subtle">{t(label)}</dt>

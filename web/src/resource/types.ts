@@ -20,6 +20,7 @@ export type FieldType =
 
 export interface SelectOption {
   label: string; // i18n key or literal
+  literal?: boolean;
   value: string | number;
 }
 
@@ -72,7 +73,8 @@ export interface FilterDef {
   allLabel?: string;
   name: string; // query-param name
   label: string; // i18n key (placeholder)
-  type?: "text" | "select" | "date";
+  type?: "text" | "select" | "date" | "device_group";
+  advanced?: boolean;
   options?: SelectOption[];
 }
 

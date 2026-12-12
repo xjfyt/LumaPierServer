@@ -47,7 +47,7 @@
 
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --console-canvas: light-dark(#f5f6f8, #141517);
+  --console-canvas: light-dark(#f5f7fa, #141517);
   --console-panel: light-dark(var(--color-kumo-base), #1d1e21);
   --console-edge: color-mix(in srgb, var(--color-kumo-line) 78%, transparent);
   --shadow-panel: 0 1px 2px rgb(16 24 40 / 5%), 0 3px 8px -5px rgb(16 24 40 / 12%);
@@ -56,12 +56,14 @@
 }
 
 [data-mode="light"] {
-  --text-color-kumo-subtle: #626262;
+  --text-color-kumo-brand: #095fc6;
+  --text-color-kumo-subtle: #55647a;
   --text-color-kumo-placeholder: #666;
   --text-color-kumo-warning: #934d00;
 }
 
 [data-mode="dark"] {
+  --text-color-kumo-brand: #8ac3ff;
   --text-color-kumo-placeholder: #929292;
   --shadow-panel: 0 1px 2px rgb(0 0 0 / 20%), 0 3px 8px -5px rgb(0 0 0 / 32%);
   --shadow-popover: 0 2px 5px rgb(0 0 0 / 32%), 0 10px 28px -8px rgb(0 0 0 / 55%);
@@ -83,6 +85,7 @@ body,
 body {
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
     sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -111,14 +114,45 @@ body {
   text-wrap: balance;
 }
 
+.console-topbar {
+  color: #f8fbff;
+  background: #061b31;
+}
+
+.console-topbar :is(button, select, label svg) {
+  color: inherit;
+}
+
+.console-topbar :is(button, select, a):hover {
+  color: white;
+  background: #193750;
+}
+
+.console-topbar :is(button, select, a):focus-visible {
+  outline-color: #83cbff;
+}
+
+.console-topbar select option {
+  color: CanvasText;
+  background: Canvas;
+}
+
+.admin-nav-link[aria-current="page"] {
+  color: light-dark(#075fc9, #8dc5ff);
+  background: light-dark(#e6f2ff, #142f4b);
+}
+
 .admin-nav-link[aria-current="page"]::before {
   content: "";
   position: absolute;
-  inset-inline-start: 0;
-  height: 1.1rem;
+  inset-inline-end: 0;
+  inset-block: 0;
   width: 3px;
-  border-radius: 2px;
-  background: var(--color-kumo-brand);
+  background: currentColor;
+}
+
+.admin-mobile-nav :is(button, a):focus-visible {
+  outline-offset: -3px;
 }
 
 .admin-surface,
@@ -199,6 +233,18 @@ body {
 }
 
 @media (max-width: 639px) {
+  .console-topbar label select,
+  .console-topbar label select:hover {
+    width: 44px;
+    padding: 0;
+    appearance: none;
+    color: transparent;
+  }
+
+  .console-topbar label svg {
+    left: 14px;
+  }
+
   .auth-form :is(input, button, a),
   :where(.admin-page, .admin-dialog-panel) :is(button[data-kumo-component="Button"], button[data-kumo-part="tab"], select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="color"], [type="hidden"])) {
     min-height: 44px;
@@ -248,6 +294,33 @@ body {
 
 .auth-panel {
   box-shadow: var(--shadow-dialog);
+}
+
+.lumapier-login {
+  color: white;
+  background: linear-gradient(145deg, #061b31 15%, #0c365e 75%, #0d4778);
+}
+
+.lumapier-login::before {
+  background-image:
+    linear-gradient(90deg, #87caff20 1px, transparent 1px),
+    linear-gradient(#87caff20 1px, transparent 1px);
+  mask-image: linear-gradient(150deg, black, transparent);
+}
+
+@media (min-width: 1024px) {
+  .lumapier-login::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    width: 130%;
+    aspect-ratio: 1;
+    right: -55%;
+    bottom: -65%;
+    border-radius: 50%;
+    background: repeating-radial-gradient(circle, transparent 0 26px, #8edcff28 27px, transparent 28px);
+    mask-image: linear-gradient(175deg, transparent, black 45%);
+  }
 }
 
 [data-side]:has(> [role="listbox"]) {
