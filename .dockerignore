@@ -12,6 +12,7 @@ docs/*
 /release-packages
 /deploy
 /web/node_modules
+/tools/console-smoke
 /resources/admin
 /resources/web/js/node_modules
 **/.env

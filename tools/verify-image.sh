@@ -38,8 +38,8 @@ trap cleanup EXIT
 docker compose up --pull never -d --wait --wait-timeout 120
 [[ $(docker inspect --format '{{.Config.User}}' "$(docker compose ps -q lumapier)") == "$(id -u):$(id -g)" ]]
 [[ $(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(docker compose ps -q postgres)") == 0 ]]
-mail=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-mail \
-    axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec)
+mailpit=axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+mail=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-mail "$mailpit")
 python3 -B "$repo/tools/smoke_console.py" --empty-qa-port 32114 --rustdesk-res "$scripts" --qa-mail-sink
 python3 - <<'PY'
 import json, os, re, urllib.request
@@ -77,3 +77,18 @@ docker compose up --pull never -d --wait --wait-timeout 120
 curl -fsS http://127.0.0.1:32114/api/admin/setup/status |
     python3 -c 'import json,sys; assert json.load(sys.stdin)["data"]["initialized"]'
 echo "PASS  restored accounts, devices, connection/file/alarm audits, public key and admin state"
+
+if [[ $arch == amd64 ]]; then
+    cleanup
+    trap - EXIT
+    mail=
+    mkdir "$work/browser"
+    tar -C "$work/browser" -xzf "$repo/release-packages/$name.tar.gz" "$name/deploy"
+    cd "$work/browser/$name/deploy"
+    bash prepare.sh 127.0.0.1 127.0.0.1 331
+    trap cleanup EXIT
+    docker compose up --pull never -d --wait --wait-timeout 120
+    mail=$(docker run -d --rm --network lumapier-331_default --network-alias lumapier-qa-mail \
+        --publish 127.0.0.1:38025:8025 "$mailpit")
+    LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node "$repo/tools/console-smoke/run.mjs"
+fi

@@ -1,9 +1,9 @@
 # 接口范围与隔离验证
 
 > **状态** — CURRENT · 0.1 试用版<br>
-> **对应代码** — `crates/server/src/http/router.rs`、`http/pro_roles.rs`、`http/client_bundle.rs`、`tools/smoke_*.py`<br>
+> **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、三组调用方
 
@@ -16,28 +16,51 @@
 | `POST /api/login`、`POST /api/currentUser`、`POST /api/logout` | 遵循原生账号、验证挑战和撤销流程。认证后原版 API 使用 Bearer |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
-| `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则，鉴权后处理组和用户引用 |
+| `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
+| `GET /api/admin/my/peer/accessible/list` | 当前账号按归属、个人与组授权得到的只读设备清单。与原有可编辑的自有设备入口分开 |
+| `GET /api/admin/user/control-role/{id}/effective` | 完整管理员读取个人限制、分配角色及启用状态、生效限制。保留原路径的 PUT 个人设置 |
+| `GET /api/devices` | 脚本设备清单，在授权范围内完成数据库筛选、总数和分页。按组名查找时默认精确匹配，首尾百分号表示包含，单个减号表示空值 |
 | `POST /api/admin/connection-grants/preview` | 传 username、device_id，返回 allowed 和 reason。与运行时共用授权判断 |
 | `POST /api/server/authorize-connection` | 信令对目标 id 复核。返回 allowed，控制限制非空时附 control_permissions |
-| `GET /api/admin/overview` | 活动连接快照、用户和平台总量、近七日 activity，日期按北京时间 |
+| `GET /api/admin/overview` | 活动连接快照、用户和平台总量、近七日 activity。日期与 `/api/admin/config/admin` 的 `audit_timezone` 一致。部署默认为上海，无效或缺失时区按 UTC |
 | `GET /api/admin/client-bundle/status` 与 `GET /api/admin/client-bundle/windows-x64` | 管理员读取可用状态和公开配置，下载响应带 `X-Checksum-SHA256`，禁止缓存 |
 | `/api/audits/{conn,file,alarm,console}` | 原版脚本的四类审计。控制台还提供登录日志和 CSV |
 
 管理接口使用当前控制台登录创建的会话。按接口分别检查 HTTP 状态、业务 code 和实际读回。受限角色无法通过隐藏菜单外的直接请求扩大范围。接口示例应从[联调脚本](../../tools/smoke_console.py)阅读，勿将生产会话放到命令行或公开截图。
 
-## 二、重现原版脚本联调
+## 二、授权与编辑语义
+
+1. 用户组可分别设置 `allowed_incomings` 与 `allowed_outgoings`。设备组只接受入站规则，个人只接受出站规则。省略方向表示保留，显式空数组表示清空对应方向。保存后从两端读回并预览，再由有权限的客户端复查。保存地址簿条目不会添加连接授权。
+2. `my/peer/accessible/list` 返回 `id`、`alias`、`hostname`、`os`、`version`、`group_id`、`group_name` 和 `last_online_time`。不返回远端登录名、UUID 或最近 IP。用 `exact_id=true` 配合 `id` 做单设备核对。在线、允许发起连接、已获对方确认分别验证。
+3. 控制限制预览的 `personal` 与 `effective` 各有 `deny_keyboard`、`deny_clipboard`、`deny_file`。未分配时 `role` 为 null，已分配时含 `guid`、`name`、`enabled`、`info`。启用角色与个人限制按位合并，停用后只算个人限制。该查询与授予连接权限分开。
+4. 原生用户创建接口省略 `group_id` 时使用默认组 1，若其已删除则回到未分组。明确提交 0 表示未分组。编辑用户和登录验证开关只更新提交的字段，空的变更请求拒绝。用户组与设备组各自校验名称，去除首尾空白后为 1 至 255 个字符，同类中不可重名。
+5. 管理员删除组时，关联用户或设备退回未分组，清理相应规则与策略。操作前确认影响范围。按日检索使用 `from` 和 `to`，格式 `YYYY-MM-DD`，包含结束日。趋势中的桌面连接要求双方标识齐全，日志可能包含其他类型，数量不能直接等同。
+
+## 三、重现原版脚本联调
 
 使用一个全新的独立部署目录，端口前缀 251，主库 PostgreSQL。测试机隔离且回环可访问，已克隆受信的 [RustDesk 基线脚本](https://github.com/xjfyt/lumapier/tree/c0640735cf9efd83924f974d0eda8e614519b7ba/res)。测试会创建管理员、合成账号、设备及策略，并在测试组内修改和删除记录。
 
 ```bash
 python3 -m venv /tmp/lumapier-qa-env
-/tmp/lumapier-qa-env/bin/python -m pip install requests
+/tmp/lumapier-qa-env/bin/python -m pip install requests==2.34.2 tzdata
 /tmp/lumapier-qa-env/bin/python tools/smoke_console.py --empty-qa-port 25114 --rustdesk-res ../lumapier/res
 ```
 
 脚本检查回环、高端口和空库状态。仅在已隔离的测试网络，存在名为 `lumapier-qa-mail`、端口 1025、禁止向外投递的收件器时，首次运行附加 `--qa-mail-sink`。默认跳过邀请，完整验证时使用另一个全新实例。原始脚本以进程内入口执行，账号和临时会话不出现在操作系统命令行或结果中。
 
-## 三、证据含义
+## 四、浏览器联调
+
+在空白 CI 运行器或独立测试机准备第二套未初始化的 PostgreSQL 部署，前缀为 331，回环端口为 33114。此测试会创建管理员、设置验证器、修改权限、发出测试邀请并下载 CSV。不能复用上一步已初始化的实例。需要 Node 24 和本地 Chromium 系浏览器。测试收件器仅在该 Compose 网络内使用 `lumapier-qa-mail:1025`，若需要核对收件人，将收件器的 HTTP 端口仅映射到 `127.0.0.1:38025`。
+
+```bash
+npm ci --prefix tools/console-smoke --ignore-scripts --no-audit --no-fund
+export CHROME_BIN="$(command -v google-chrome)"
+LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
+```
+
+缺少本地收件器时把 `LUMAPIER_QA_MAILPIT=1` 换成 `LUMAPIER_QA_SKIP_MAIL=1`。此时结果须注明跳过了邀请。仅在容器共享同一隔离测试网络命名空间时使用 `LUMAPIER_QA_PORT=21114`。脚本拒绝已初始化实例，不输出身份信息、原始页面或截图。[镜像验证流程](../../tools/verify-image.sh)提供从空白运行器开始的完整步骤。
+
+## 五、证据含义
 
 [操作清单与执行器](../../tools/smoke_operations.py)记录实际方法及归一化路径，逐项核对 M01 至 M65，重复请求按一种计算。另有[组合角色测试](../../tools/smoke_roles.py)检查范围、回滚、独立撤销、告警筛选和 CSV。只传 `--empty-qa-port` 运行最小自建检查，不计官方脚本覆盖。
 

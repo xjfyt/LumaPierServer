@@ -17,6 +17,7 @@ on:
       - web/**
       - tools/smoke_*.py
       - tools/verify-image.sh
+      - tools/console-smoke/**
       - docs/02-getting-started/02-offline.md
       - docs/03-config/01-network.md
       - docs/05-maintenance/01-recovery.md
@@ -64,9 +65,20 @@ jobs:
           persist-credentials: false
           sparse-checkout: res
           path: client-scripts
+      - name: Set up Node for console testing
+        if: matrix.arch == 'amd64'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Verify offline installation, Pro scripts and backup recovery
         run: |
           set -euo pipefail
+          if [[ "$ARCH" == amd64 ]]; then
+            npm ci --prefix tools/console-smoke --ignore-scripts --no-audit --no-fund
+            CHROME_BIN=$(command -v google-chrome)
+            export CHROME_BIN
+          fi
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/python" -m pip install --disable-pip-version-check requests==2.34.2
           export PATH="$RUNNER_TEMP/qa/bin:$PATH"
