@@ -30,6 +30,7 @@ import { useAppBranding, usePublicAdminConfig } from "../lib/adminTitle";
 import { apiGet } from "../lib/api";
 import { getAuthSessionId } from "../lib/auth";
 import { formatDateTime } from "../lib/dateFormat";
+import { overviewStart } from "../lib/overviewStart";
 
 interface Overview {
   activity?: DailyActivity[];
@@ -267,7 +268,7 @@ export function OverviewPage() {
           label={t("uptime")}
           value={formatDuration(data.uptime_seconds)}
           detail={t("startedAt", {
-            value: formatDateTime(data.start_time, displayTimeZone),
+            value: overviewStart(data, displayTimeZone),
           })}
           secondary
         />
