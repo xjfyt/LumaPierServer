@@ -10,7 +10,7 @@
 
 ## 一、确认适用场景
 
-**只需要连接自己的服务器时**，请先在光渡管理台概览下载 `local.json` 或预配置 Windows ZIP。该 ZIP 保留原版程序，在 `profiles/local.json` 中提供公开连接配置。操作说明见服务端仓库 `docs/06-build/01-build.md`，无需打开自有签名功能。
+**只需要连接自己的服务器时**，请先在 LumaPier 管理台概览下载 `local.json` 或预配置 Windows ZIP。该 ZIP 保留原版程序，在 `profiles/local.json` 中提供公开连接配置。操作说明见服务端仓库 `docs/06-build/01-build.md`，无需打开自有签名功能。
 
 **自行构建客户端时**，本功能可以生成签名配置和品牌资源。客户端必须在构建时信任相应的验签公钥。官方发布的程序保留内置公钥，无法验证自行签发的配置。管理台不在线编译客户端。
 
@@ -53,8 +53,8 @@
 
 | 部署方式 | 对应文件 |
 | --- | --- |
-| 光渡默认 Compose 的宿主机 | 从部署目录查找 `./state/conf/features/self-signed-client.json` |
-| 光渡默认 Compose 的容器 | `/app/conf/features/self-signed-client.json` |
+| LumaPier 默认 Compose 的宿主机 | 从部署目录查找 `./state/conf/features/self-signed-client.json` |
+| LumaPier 默认 Compose 的容器 | `/app/conf/features/self-signed-client.json` |
 | 独立管理服务使用 `-c ./conf/config.yaml` | 从进程工作目录查找 `./conf/features/self-signed-client.json` |
 
 **组合部署**请按 `docs/05-maintenance/01-recovery.md` 安排维护窗口，在部署目录运行 `bash backup.sh`。该操作会短暂停止服务，并将 `state/conf` 一并归档。归档默认未加密，需按私钥保管。恢复时指定不存在的新目录，核对恢复后的开关、公钥和指纹。
@@ -112,7 +112,7 @@
 
 内置选项写入同一张 `BUILTIN_SETTINGS` 表，不存在独立的默认表与覆盖表。若两组都给同一个内置选项赋值，后读取的 `override-settings` 值覆盖前者。
 
-`display-name` 和 `avatar` 用于连接请求中的身份展示。首页标志请按第五章设置。`preset-address-book-*`、`preset-device-name`、`preset-device-username`、`preset-note` 属于被控端配置。`preset-user-name`、`preset-device-group-name`、`preset-strategy-name` 属于内置配置。在光渡服务端，普通系统信息上报不会写入归属、分组、策略或地址簿。请由管理员分配或使用获准的部署流程，并在管理台核对实际结果。
+`display-name` 和 `avatar` 用于连接请求中的身份展示。首页标志请按第五章设置。`preset-address-book-*`、`preset-device-name`、`preset-device-username`、`preset-note` 属于被控端配置。`preset-user-name`、`preset-device-group-name`、`preset-strategy-name` 属于内置配置。在 LumaPier 服务端，普通系统信息上报不会写入归属、分组、策略或地址簿。请由管理员分配或使用获准的部署流程，并在管理台核对实际结果。
 
 `enable-webrtc`、打洞选项和 `relay-fallback-delay` 在签名配置中可以进入 `LocalConfig` 对应的默认或覆盖表。管理服务的心跳策略只写 `Config`，不能借此把这些本地选项当作动态策略下发。已有本地保存值也可能覆盖 `default-settings` 的默认值。
 
