@@ -3,7 +3,7 @@ import { Link } from "@cloudflare/kumo/components/link";
 import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { CopySimple } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink, useOutletContext } from "react-router-dom";
 import { copyToClipboard } from "../lib/clipboard";
 
 type DeviceTarget = "address_book" | "device";
@@ -29,12 +29,13 @@ export function DeviceAuditId({
   fallbackTarget?: DeviceTarget;
 }) {
   const { t } = useTranslation();
+  const canViewDevices = useOutletContext<boolean>() === true;
   const toasts = useKumoToastManager();
   const id = typeof value === "string" ? value : "";
   if (!id.trim()) return "—";
 
   const reference = readDevice(device);
-  const target = reference?.target ?? fallbackTarget;
+  const target = canViewDevices ? reference?.target ?? fallbackTarget : undefined;
   const primary = reference?.name || reference?.note || id;
   const copyLabel = `${t("copy")} ${t("deviceId")} ${id}`;
   const idClass = "block max-w-40 truncate font-mono text-sm tabular-nums";

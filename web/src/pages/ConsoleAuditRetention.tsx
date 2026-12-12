@@ -26,7 +26,7 @@ type RetentionStatus = Retention & { last_run?: { at: string; result: Batch | nu
 type Draft = { days: Record<LogKind, string>; scheduled: boolean };
 
 function draftFrom(settings: Retention): Draft {
-  const daysFor = (key: LogKind) => String((settings.log_days ? settings.log_days[key] : settings.days) ?? "");
+  const daysFor = (key: LogKind) => String((settings.log_days ? settings.log_days[key] : settings.days) || "");
   return {
     days: {
       console: daysFor("console"),

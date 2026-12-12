@@ -40,6 +40,7 @@ export function canAccessConsolePath(
   }
   const pathname = location.split(/[?#]/, 1)[0];
   if (pathname === "/delegated-admin") return role === "delegated";
+  if (pathname === "/my/accessible") return !isAdmin && !role;
   if (isAdmin) return true;
   if (role === "delegated") return pathname === "/";
   if (role === "audit") {

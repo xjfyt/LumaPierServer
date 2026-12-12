@@ -87,9 +87,9 @@ export function ResourceFilters({
 }) {
   const { t } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
   const advanced = definitions.filter((field) => field.advanced);
   const selectedCount = advanced.filter((field) => filters[field.name]).length;
+  const [expanded, setExpanded] = useState(selectedCount > 0);
   const reset = Object.values(filters).some(Boolean) && (
     <Button size="sm" variant="ghost" onClick={() => {
       clearFilters();
@@ -114,15 +114,16 @@ export function ResourceFilters({
             : [];
           return (
             <div key={filter.name} className={isWide ? "min-w-0 basis-full sm:basis-60" : "min-w-0 basis-[calc(50%-0.375rem)] sm:basis-44"}>
-              {filter.type === "device_group" && showDeviceGroups ? (
-                <GroupSelect device value={filters[filter.name] ?? ""} onChange={(value) => setFilter(filter.name, value)} />
+              {filter.type === "user_group" || (filter.type === "device_group" && showDeviceGroups) ? (
+                <GroupSelect filter device={filter.type === "device_group"} value={filters[filter.name] ?? ""}
+                  onChange={(value) => setFilter(filter.name, value)} />
               ) : filter.type === "select" ? (
                 <Select<string>
                   label={t(filter.label)}
                   value={filters[filter.name] || "all"}
                   items={options}
                   onValueChange={(value) => setFilter(filter.name, value === "all" ? "" : value ?? "")}
-                  className="min-h-11 w-full sm:min-h-0"
+                  className="min-h-11 min-w-0 w-full sm:min-h-0"
                 >
                   {options.map(({ label, value }) => (
                     <Select.Option key={value} value={value}>{label}</Select.Option>

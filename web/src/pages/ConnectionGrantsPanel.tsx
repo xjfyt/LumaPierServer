@@ -2,16 +2,15 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@cloudflare/kumo/components/button";
-import { Input } from "@cloudflare/kumo/components/input";
+import { ConnectionPreview } from "../features/roles/ConnectionPreview";
 import { Select } from "@cloudflare/kumo/components/select";
 import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineMessage } from "../components/InlineMessage";
-import { apiGet, apiPost, apiPut, http } from "../lib/api";
+import { apiGet, apiPut, http } from "../lib/api";
 
 type Group = { id: number; name: string };
 type Grant = { device_group_id: number };
-type Decision = { allowed: boolean; reason: string };
 type Action = { group: Group; revoke: boolean };
 
 const base = "/api/admin/connection-grants";
@@ -45,8 +44,6 @@ export function ConnectionGrantsPanel() {
   const [source, setSource] = useState<number | null>(null);
   const [target, setTarget] = useState<number | null>(null);
   const [action, setAction] = useState<Action>();
-  const [username, setUsername] = useState("");
-  const [deviceId, setDeviceId] = useState("");
 
   const sources = useQuery({
     queryKey: [base, "user-groups"],
@@ -61,9 +58,6 @@ export function ConnectionGrantsPanel() {
     queryFn: () => apiGet<Grant[]>(`${base}/${source}`),
     enabled: source !== null,
   });
-  const preview = useMutation({
-    mutationFn: (form: { username: string; device_id: string }) => apiPost<Decision>(`${base}/preview`, form),
-  });
   const save = useMutation({
     mutationFn: async ({ group, revoke }: Action) => {
       const url = `${base}/${source}/${group.id}`;
@@ -73,7 +67,8 @@ export function ConnectionGrantsPanel() {
     onSuccess: () => {
       setAction(undefined);
       setTarget(null);
-      preview.reset();
+      void qc.invalidateQueries({ queryKey: ["connection-preview"] });
+      void qc.invalidateQueries({ queryKey: ["group-connection-rules"] });
       void qc.invalidateQueries({ queryKey: [base, source] });
       toasts.add({ title: t("operationSuccess"), variant: "success" });
     },
@@ -116,25 +111,10 @@ export function ConnectionGrantsPanel() {
           })}
         </ul>
       )}
-      <form className="grid gap-3 border-t border-kumo-line pt-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (username.trim() && deviceId.trim() && !preview.isPending) {
-            preview.mutate({ username: username.trim(), device_id: deviceId.trim() });
-          }
-        }}>
+      <div className="grid gap-2 border-t border-kumo-line pt-4">
         <h3 className="font-medium">{t("connectionGrantPreview")}</h3>
-        <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-          <Input label={t("username")} value={username} maxLength={128}
-            onChange={(event) => { setUsername(event.target.value); preview.reset(); }} />
-          <Input label={t("deviceId")} value={deviceId} maxLength={128}
-            onChange={(event) => { setDeviceId(event.target.value); preview.reset(); }} />
-          <Button type="submit" variant="secondary" className="max-sm:min-h-11" loading={preview.isPending}
-            disabled={!username.trim() || !deviceId.trim()}>{t("connectionGrantCheck")}</Button>
-        </div>
-        {preview.data && <InlineMessage tone={preview.data.allowed ? "success" : "error"}>{t(`connectionDecision_${preview.data.reason}`)}</InlineMessage>}
-        {preview.isError && <InlineMessage tone="error">{t("connectionGrantPreviewFailed")}</InlineMessage>}
-      </form>
+        <ConnectionPreview />
+      </div>
       {action && (
         <ConfirmDialog open destructive={action.revoke} title={t(action.revoke ? "bookRevoke" : "connectionGrantAdd")}
           description={t(action.revoke ? "connectionGrantRevokeConfirm" : "connectionGrantAddConfirm", {

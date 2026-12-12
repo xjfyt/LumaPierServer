@@ -1,6 +1,8 @@
 export const passwordResetMessages = {
   en: {
     inviteUser: "Invite user",
+    inviteDefaultGroup: "Default group",
+    inviteFind: "Find account",
     inviteHowTo: "Set a default SMTP sender first. Within 15 minutes, the recipient can select Forgot password and Use an emailed reset token on the sign-in page to set their password.",
     inviteSmtp: "Configure SMTP",
     inviteSend: "Send invitation",
@@ -27,6 +29,8 @@ export const passwordResetMessages = {
   },
   "zh-CN": {
     inviteUser: "邀请用户",
+    inviteDefaultGroup: "默认用户组",
+    inviteFind: "查找账号",
     inviteHowTo: "请先配置默认 SMTP。收件人在 15 分钟内打开登录页，依次选择「忘记密码」和「使用邮件重置口令」，即可自行设置密码。",
     inviteSmtp: "配置 SMTP",
     inviteSend: "发送邀请",
@@ -53,6 +57,8 @@ export const passwordResetMessages = {
   },
   ru: {
     inviteUser: "Пригласить пользователя",
+    inviteDefaultGroup: "Группа по умолчанию",
+    inviteFind: "Найти учётную запись",
     inviteHowTo: "Сначала настройте SMTP по умолчанию. В течение 15 минут получатель может выбрать «Забыли пароль?» и «Использовать код из письма» на странице входа и установить пароль.",
     inviteSmtp: "Настроить SMTP",
     inviteSend: "Отправить приглашение",

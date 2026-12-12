@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { consoleTitle } from "../lib/adminTitle";
 import { DeviceStatusWall } from "./DeviceStatusWall";
 import { ActivityTrend } from "./ActivityTrend";
+import { ControlSummary } from "../features/roles/ControlSummary";
 import { WelcomeConfiguration, type ClientConfiguration } from "./WelcomeConfiguration";
 
 vi.mock("../lib/api", () => ({ apiGet: vi.fn() }));
@@ -17,6 +18,35 @@ vi.mock("react-i18next", () => ({
 }));
 
 afterEach(() => vi.useRealTimers());
+
+it("shows current controls from the API separately from role-aware personal edits", () => {
+  const personal = { deny_keyboard: false, deny_clipboard: true, deny_file: false };
+  const info = { deny_keyboard: false, deny_clipboard: false, deny_file: true };
+  const draft = { deny_keyboard: true, deny_clipboard: false, deny_file: false };
+  const role = { guid: "demo", name: "Support", enabled: true, info };
+  const view = renderToStaticMarkup(<ControlSummary policy={{
+    personal, role, effective: { ...personal, deny_file: true },
+  }} draft={draft} />);
+  expect(view).toContain("Support · enabled");
+  expect(view).toContain("controlDenyClipboard · controlDenyFile");
+  expect(view).toContain("controlDenyKeyboard · controlDenyFile");
+  const disabled = renderToStaticMarkup(<ControlSummary policy={{
+    personal, role: { ...role, enabled: false }, effective: personal,
+  }} draft={draft} />);
+  expect(disabled).toContain("Support · disabled");
+  expect(disabled).not.toContain("controlDenyFile");
+  expect(disabled).toContain("controlDenyKeyboard");
+});
+
+it("keeps trend and audit links on the same calendar day in the server time zone", () => {
+  const view = renderToStaticMarkup(<MemoryRouter>
+    <ActivityTrend auditTimeZone="UTC" days={[
+      { day: "2027-01-01", devices: 2, controllers: 1, logins: 3, sessions: 14 },
+    ]} />
+  </MemoryRouter>);
+  expect(view).toContain('href="/audit_conn?from=2027-01-01&amp;to=2027-01-01"');
+  expect(view).toContain("2027-01-01 · activitySessions 14 · auditConn");
+});
 
 it("omits unavailable activity and shows the server's daily dates, including zero-count days", () => {
   expect(renderToStaticMarkup(<ActivityTrend />)).toBe("");

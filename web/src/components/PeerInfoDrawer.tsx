@@ -5,15 +5,17 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { Table } from "@cloudflare/kumo/components/table";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
 import { useTranslation } from "react-i18next";
-import { useOutletContext } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { apiGet } from "../lib/api";
 import { getAuthSessionId } from "../lib/auth";
 import { formatDateTime, formatUnixSeconds } from "../lib/dateFormat";
 import { devicePresence, type DevicePresence } from "../lib/devicePresence";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { DeviceActivity } from "./DeviceActivity";
+import { deviceGroupName } from "./DeviceSummary";
 import { TableState } from "./TableState";
 import { DeviceWakeAction } from "./DeviceWakeControl";
+import { ConnectionPreview } from "../features/roles/ConnectionPreview";
 
 const ACTIVE_CONNECTION_PAGE_SIZE = 50;
 
@@ -222,15 +224,39 @@ export function PeerInfoDrawer({
                     {t("deviceSnapshotNotLiveMetrics")}
                   </span>
                 </div>
-                <DeviceWakeAction
-                  peerId={peerId}
-                  rowId={rowId}
-                  lastHeartbeat={numberValue(row.last_online_time)}
-                  isAdmin={isAdmin}
-                  open={wakeOpen}
-                  onOpenChange={setWakeOpen}
-                />
+                {isAdmin && rowId > 0 && (
+                  <DeviceWakeAction
+                    peerId={peerId}
+                    rowId={rowId}
+                    lastHeartbeat={numberValue(row.last_online_time)}
+                    isAdmin={isAdmin}
+                    open={wakeOpen}
+                    onOpenChange={setWakeOpen}
+                  />
+                )}
               </div>
+
+              {scope === "admin" && isAdmin && peerId && (
+                <div className="mb-4 space-y-3">
+                  <nav className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-kumo-link" aria-label={t("quickActions")}>
+                    {[
+                      ["active_connection", "peer_id", "activeConnections"],
+                      ["audit_conn", "peer_id", "auditConn"],
+                      ["audit_conn", "from_peer", "fromPeer"],
+                      ["audit_file", "peer_id", "auditFile"],
+                      ["audit_alarm", "device", "auditAlarm"],
+                    ].map(([path, field, label]) => (
+                      <Link key={label} className="hover:underline" to={`/${path}?${field}=${encodeURIComponent(peerId)}`}>
+                        {t(label)}
+                      </Link>
+                    ))}
+                  </nav>
+                  <details className="rounded-lg border border-kumo-line p-3">
+                    <summary className="cursor-pointer text-sm font-medium text-kumo-link">{t("connectionGrantPreview")}</summary>
+                    <div className="mt-2"><ConnectionPreview deviceId={peerId} /></div>
+                  </details>
+                </div>
+              )}
 
               <section className="grid gap-3">
                 <h3 className="text-sm font-semibold">{t("deviceDataTime")}</h3>
@@ -273,7 +299,7 @@ export function PeerInfoDrawer({
                   <DetailItem label={t("memory")} value={row.memory} />
                   <DetailItem label={t("os")} value={row.os} />
                   <DetailItem label={t("version")} value={row.version} />
-                  <DetailItem label={t("groupId")} value={row.group_id} mono />
+                  <DetailItem label={t("targetDeviceGroup")} value={deviceGroupName(row, t)} />
                   <DetailItem label={t("userId")} value={row.user_id} mono />
                 </dl>
                 <p className="rounded-md border border-kumo-line bg-kumo-base px-3 py-2 text-xs leading-5 text-kumo-subtle">

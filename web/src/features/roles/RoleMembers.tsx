@@ -50,7 +50,8 @@ export function RoleMembers({ kind, role, onClose }: {
   const [assign, setAssign] = useState(false);
   const [page, setPage] = useState(1);
   const [name, setName] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Member[]>([]);
+  const [reviewing, setReviewing] = useState(false);
   const path = roleMemberPath(kind, role.guid);
   const baseKey = ["role-members", getAuthSessionId(), path];
   const members = useQuery({
@@ -62,7 +63,7 @@ export function RoleMembers({ kind, role, onClose }: {
 
   const change = useMutation({
     mutationFn: async () => {
-      const data = roleMembersPayload(kind, selected);
+      const data = roleMembersPayload(kind, selected.map((member) => member.guid));
       if (assign) await apiPost(path, data);
       else await http.delete(path, { data });
     },
@@ -72,7 +73,9 @@ export function RoleMembers({ kind, role, onClose }: {
       if (assign) switchMode(false);
       else {
         setSelected([]);
-        if (page > 1 && members.data?.data.length === selected.length) setPage(page - 1);
+        setReviewing(false);
+        const remaining = Math.max(0, (members.data?.total ?? 0) - selected.length);
+        setPage(Math.max(1, Math.min(page, Math.ceil(remaining / pageSize))));
       }
     },
   });
@@ -82,6 +85,7 @@ export function RoleMembers({ kind, role, onClose }: {
     setName("");
     setPage(1);
     setSelected([]);
+    setReviewing(false);
     change.reset();
   };
 
@@ -100,40 +104,74 @@ export function RoleMembers({ kind, role, onClose }: {
                 onClick={() => { if (!assign) switchMode(true); }}>{t("roleAssign")}</Button>
             </div>
             <p className="text-xs leading-5 text-kumo-subtle">{t(assign ? "roleMembershipHint" : "roleRemoveHint")}</p>
-            <RoleSearch key={String(assign)} label={t("username")} onSearch={(term) => {
-              setName(term);
-              setPage(1);
-              setSelected([]);
-            }} />
-            {members.isPending && <TableState tone="loading">{t("loading")}</TableState>}
-            {members.error && <TableState tone="error">{roleError(members.error, t)}</TableState>}
-            {members.data && (
-              <>
-                {members.data.data.length === 0 && <TableState tone="empty">{t(name ? "noMatchingRecords" : "noData")}</TableState>}
-                <ul className="divide-y divide-kumo-line">
-                  {members.data.data.map((member) => (
-                    <li key={member.guid} className="flex min-w-0 flex-wrap items-center gap-2 py-2 text-sm [overflow-wrap:anywhere]">
-                      <Checkbox checked={selected.includes(member.guid)} label={member.name}
-                        disabled={change.isPending || (assign && kind === "admin" && member.is_admin)}
-                        onCheckedChange={(checked) => setSelected(checked
-                          ? [...selected, member.guid]
-                          : selected.filter((value) => value !== member.guid))} />
-                      <span className="text-xs text-kumo-subtle">
-                        {member.display_name && `${member.display_name} · `}#{member.guid} {member.is_admin && t("isAdmin")}
-                      </span>
+            {selected.length > 0 && (
+              <div className="min-w-0 space-y-2 rounded-md bg-kumo-recessed p-3 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-semibold">{reviewing ? t("ruleReview") : t("roleSelected", { count: selected.length })}</h3>
+                  {!reviewing && (
+                    <Button size="sm" variant="ghost" disabled={change.isPending} onClick={() => { change.reset(); setSelected([]); }}>
+                      {t("roleClearSelection")}
+                    </Button>
+                  )}
+                </div>
+                {reviewing && (
+                  <p className="leading-5 [overflow-wrap:anywhere]">
+                    {t(assign ? "roleAssignReview" : "roleRemoveReview", { count: selected.length, name: role.name })}
+                  </p>
+                )}
+                <ul className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
+                  {selected.map((member) => (
+                    <li className="max-w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-xs [overflow-wrap:anywhere]" key={member.guid}>
+                      {member.name} · #{member.guid}
+                      {!reviewing && (
+                        <button type="button" className="ml-2 px-1 text-kumo-subtle hover:text-kumo-danger" disabled={change.isPending}
+                          aria-label={t("roleDeselect", { name: member.name })}
+                          onClick={() => { change.reset(); setSelected(selected.filter((item) => item.guid !== member.guid)); }}>×</button>
+                      )}
                     </li>
                   ))}
                 </ul>
-                <RolePager page={page} total={members.data.total} setPage={(next) => { setPage(next); setSelected([]); }} />
-              </>
+              </div>
             )}
+            <div hidden={reviewing} className="space-y-3">
+              <RoleSearch key={String(assign)} label={t("username")} onSearch={(term) => { setName(term); setPage(1); }} />
+              {members.isPending && <TableState tone="loading">{t("loading")}</TableState>}
+              {members.error && <TableState tone="error">{roleError(members.error, t)}</TableState>}
+              {members.data && (
+                <>
+                  {members.data.data.length === 0 && <TableState tone="empty">{t(name ? "noMatchingRecords" : "noData")}</TableState>}
+                  <ul className="divide-y divide-kumo-line">
+                    {members.data.data.map((member) => (
+                      <li key={member.guid} className="flex min-w-0 flex-wrap items-center gap-2 py-2 text-sm [overflow-wrap:anywhere]">
+                        <Checkbox checked={selected.some((item) => item.guid === member.guid)} label={member.name}
+                          disabled={change.isPending || (assign && kind === "admin" && member.is_admin)}
+                          onCheckedChange={(checked) => {
+                            change.reset();
+                            setSelected(checked ? [...selected, member] : selected.filter((item) => item.guid !== member.guid));
+                          }} />
+                        <span className="text-xs text-kumo-subtle">
+                          {member.display_name && `${member.display_name} · `}#{member.guid} {member.is_admin && t("isAdmin")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <RolePager page={page} total={members.data.total} setPage={setPage} />
+                </>
+              )}
+            </div>
           </div>
         </DialogBody>
         <DialogFooter error={roleError(change.error, t)}>
           <span className="mr-auto self-center text-xs text-kumo-subtle">{t("roleSelected", { count: selected.length })}</span>
-          <Button variant="secondary" disabled={change.isPending} onClick={onClose}>{t("close")}</Button>
-          <Button variant={assign ? "primary" : "destructive"} disabled={!selected.length || members.isError}
-            loading={change.isPending} onClick={() => change.mutate()}>{action}</Button>
+          <Button variant="secondary" disabled={change.isPending} onClick={() => {
+            if (reviewing) { change.reset(); setReviewing(false); }
+            else onClose();
+          }}>{t(reviewing ? "ruleEditAgain" : "close")}</Button>
+          <Button variant={assign ? "primary" : "destructive"} disabled={!selected.length || members.isError || change.isPending}
+            loading={change.isPending} onClick={() => {
+              if (selected.length > 1 && !reviewing) setReviewing(true);
+              else change.mutate();
+            }}>{selected.length > 1 && !reviewing ? t("ruleReview") : action}</Button>
         </DialogFooter>
       </Dialog>
     </Dialog.Root>

@@ -232,6 +232,58 @@ body {
   }
 }
 
+@media (max-width: 1023px) {
+  .directory-table table,
+  .directory-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .directory-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .directory-table tbody tr {
+    display: grid;
+    gap: 0.625rem;
+    padding: 1rem;
+    height: auto;
+  }
+
+  .directory-table td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(4.5rem, 24%) minmax(0, 1fr);
+    gap: 0.5rem;
+    height: auto;
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border: 0;
+  }
+
+  .directory-table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-color-kumo-subtle);
+    font-size: 0.75rem;
+    line-height: 1.5rem;
+  }
+
+  .directory-table td[data-label]:last-child {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .directory-table td[data-label]:last-child::before {
+    display: none;
+  }
+}
+
 @media (max-width: 639px) {
   .console-topbar label select,
   .console-topbar label select:hover {

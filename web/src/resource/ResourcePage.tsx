@@ -41,6 +41,7 @@ import type { FieldDef, ResourceConfig } from "./types";
 import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
 import { invalidAuditRange } from "./auditRange";
+import { linkedFilters } from "./linkedFilters";
 
 interface ListResult {
   list: Record<string, unknown>[];
@@ -167,13 +168,7 @@ export function ResourcePage({
     : null;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
-  const [filters, setFilters] = useState((): Record<string, string> =>
-    linkedDeviceId
-      ? { id: linkedDeviceId }
-      : cfg.name === "strategy_assignments"
-        ? Object.fromEntries([...searchParams].filter(([key]) => key === "target_type" || key === "target_id"))
-        : {},
-  );
+  const [filters, setFilters] = useState(() => linkedFilters(cfg.name, searchParams));
   const exactDeviceId = Boolean(linkedDeviceId && filters.id === linkedDeviceId);
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
@@ -193,7 +188,7 @@ export function ResourcePage({
     else delete next[name];
     setDraft(next);
     const type = cfg.filters?.find((field) => field.name === name)?.type;
-    if (!value || type === "select" || type === "date" || type === "device_group") {
+    if (!value || type === "select" || type === "date" || type === "device_group" || type === "user_group") {
       setFilters(next);
       setPage(1);
     }
@@ -216,8 +211,9 @@ export function ResourcePage({
     () => [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
     [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
   );
-  const tracksPresence = cfg.name === "peers" || cfg.name === "my_peer";
-  const [showWall, setShowWall] = useState(tracksPresence && searchParams.get("view") === "wall");
+  const tracksPresence = ["peers", "my_peer", "accessible_peer"].includes(cfg.name);
+  const [showWall, setShowWall] = useState(tracksPresence &&
+    (searchParams.get("view") === "wall" || (cfg.name === "accessible_peer" && !searchParams.has("view"))));
   const { data, error, isLoading, refetch, dataUpdatedAt } = useQuery({
     queryKey,
     enabled: !invalidDates,
@@ -298,8 +294,8 @@ export function ResourcePage({
   }, [data, page, totalPages]);
   const showActions =
     cfg.rowActions || cfg.canEdit !== false || cfg.canDelete !== false;
-  // The user actions are wider than several data columns combined.
-  const actionColumnPin = cfg.name === "users" ? undefined : "right";
+  const compactRows = ["users", "groups", "device_groups"].includes(cfg.name);
+  const actionColumnPin = compactRows ? undefined : "right";
 
   return (
     <div>
@@ -310,7 +306,14 @@ export function ResourcePage({
         </div>
         {cfg.canCreate !== false && (
           <div className="flex flex-wrap gap-2">
-            {cfg.name === "users" && accessScope === "admin" && <InviteUser />}
+            {cfg.name === "users" && accessScope === "admin" && (
+              <InviteUser onFind={(username) => {
+                const lookup = { username };
+                setDraft(lookup);
+                setFilters(lookup);
+                setPage(1);
+              }} />
+            )}
             <Button variant="primary" icon={<Plus aria-hidden />} onClick={openCreate}>{t("create")}</Button>
           </div>
         )}
@@ -367,8 +370,10 @@ export function ResourcePage({
               renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
           )
         ) : (
-        <TableScrollRegion label={t(cfg.titleKey)} className="resource-table">
-          <Table className="min-w-max [&_th]:whitespace-nowrap [&_td]:align-middle">
+        <TableScrollRegion label={t(cfg.titleKey)} className={compactRows ? "resource-table directory-table" : "resource-table"}>
+          <Table className={compactRows
+            ? "w-full [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-middle"
+            : "min-w-max [&_th]:whitespace-nowrap [&_td]:align-middle"}>
             <Table.Header>
               <Table.Row>
                 {cfg.columns.map((c) => (
@@ -385,15 +390,15 @@ export function ResourcePage({
               {rows.map((row, i) => (
                 <Table.Row key={String(row[idField] ?? i)}>
                   {cfg.columns.map((c) => (
-                    <Table.Cell key={c.key} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
+                    <Table.Cell key={c.key} data-label={compactRows ? t(c.label) : undefined} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
                       {c.render
                         ? c.render(row, t)
                         : asText(row[c.key], c.key, displayTimeZone)}
                     </Table.Cell>
                   ))}
                   {showActions && (
-                    <Table.Cell sticky={actionColumnPin}>
-                      <div className="flex flex-wrap items-center gap-1">
+                    <Table.Cell sticky={actionColumnPin} data-label={compactRows ? t("actions") : undefined}>
+                      <div className={cfg.name === "users" ? "flex max-w-72 flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
                         {cfg.rowActions?.(row, t, {
                           openDelete: (target) => {
                             remove.reset();
@@ -447,17 +452,15 @@ export function ResourcePage({
         {data && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-line px-4 py-2.5 text-sm tabular-nums">
             <span role="status" className="text-kumo-subtle">{t("recordTotal", { count: total })}</span>
-            {tracksPresence && (
-              <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"
-                aria-label={t("devicePageSize")} value={pageSize}
-                onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
-                {[10, 25, 50, 100].map((value) => (
-                  <option key={value} value={value}>{t("devicePerPage", { count: value })}</option>
-                ))}
-              </select>
-            )}
+            <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"
+              aria-label={t(tracksPresence ? "devicePageSize" : "recordsPageSize")} value={pageSize}
+              onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
+              {[10, 25, 50, 100].map((value) => (
+                <option key={value} value={value}>{t(tracksPresence ? "devicePerPage" : "recordsPerPage", { count: value })}</option>
+              ))}
+            </select>
             {totalPages > 1 && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="secondary" aria-label={t("consolePreviousPage")} title={t("consolePreviousPage")}
                   disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
                   <CaretLeft size={16} aria-hidden />
@@ -467,6 +470,17 @@ export function ResourcePage({
                   disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
                   <CaretRight size={16} aria-hidden />
                 </Button>
+                {totalPages > 5 && (
+                  <form key={page} className="flex items-center gap-2" onSubmit={(event) => {
+                    event.preventDefault();
+                    const value = Number(new FormData(event.currentTarget).get("page"));
+                    if (Number.isInteger(value) && value >= 1 && value <= totalPages) setPage(value);
+                  }}>
+                    <input type="number" name="page" inputMode="numeric" min={1} max={totalPages} required
+                      aria-label={t("pageNumber")} className="min-h-8 w-20 rounded-md border border-kumo-line bg-kumo-base px-2" />
+                    <Button size="sm" type="submit" variant="secondary">{t("pageJump")}</Button>
+                  </form>
+                )}
               </div>
             )}
           </div>

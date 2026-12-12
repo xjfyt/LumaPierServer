@@ -11,7 +11,7 @@ import { apiPost } from "../lib/api";
 import { DialogBody, DialogFooter, DialogHeader, dialogPanelClass } from "./DialogLayout";
 import { GroupSelect } from "./GroupSelect";
 
-export function InviteUser() {
+export function InviteUser({ onFind }: { onFind?: (name: string) => void }) {
   const { t } = useTranslation();
   const toast = useKumoToastManager();
   const cache = useQueryClient();
@@ -34,8 +34,12 @@ export function InviteUser() {
       setOpen(false);
     },
     // Account creation can succeed even if SMTP delivery fails.
-    onSettled: () => { void cache.invalidateQueries({ queryKey: ["users"] }); },
+    onSettled: () => {
+      void cache.invalidateQueries({ queryKey: ["users"] });
+      void cache.invalidateQueries({ queryKey: ["overview"] });
+    },
   });
+  const submittedName = String(invite.variables?.get("name") ?? "").trim();
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!invite.isPending) setOpen(next); }}>
@@ -56,7 +60,19 @@ export function InviteUser() {
               <Input name="email" type="email" label={t("email")} required autoComplete="off" className="w-full" />
               <GroupSelect value={groupName} onChange={setGroupName} />
               <Input name="note" label={t("note")} className="w-full" />
-              {invite.error && <p className="text-xs leading-5 text-kumo-subtle">{t("inviteRetry")}</p>}
+              {invite.error && (
+                <div className="space-y-1 text-xs leading-5 text-kumo-subtle">
+                  <p>{t("inviteRetry")}</p>
+                  {onFind && submittedName ? (
+                    <button type="button" className="text-left text-sm text-kumo-link hover:underline [overflow-wrap:anywhere]"
+                      onClick={() => { setOpen(false); onFind(submittedName); }}>
+                      {t("inviteFind")} · {submittedName}
+                    </button>
+                  ) : (
+                    <Link className="text-sm text-kumo-link hover:underline" to="/users">{t("users")}</Link>
+                  )}
+                </div>
+              )}
             </form>
           </DialogBody>
           <DialogFooter error={invite.error?.message}>

@@ -74,6 +74,7 @@ const NAV_ICONS: Record<string, IconType> = {
   messageCenter: Bell,
   notificationRouting: FlowArrow,
   myPeers: Desktop,
+  accessibleDevices: Monitor,
   myAddressBook: AddressBook,
   myCollections: BookBookmark,
   myTags: Tag,
@@ -206,6 +207,7 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
     items: [
       { to: "/my", key: "myInfo", end: true },
       myItem("myPeers"),
+      myItem("accessibleDevices"),
       myItem("myAddressBook"),
       myItem("myShareRecords"),
       myItem("myLoginLogs"),

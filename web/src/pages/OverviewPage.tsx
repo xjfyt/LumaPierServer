@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useState, type ThHTMLAttributes } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -74,6 +74,7 @@ const columnHeaderProps: ThHTMLAttributes<HTMLTableCellElement> = { scope: "col"
 
 export function OverviewPage() {
   const { t, i18n } = useTranslation();
+  const cache = useQueryClient();
   const { title } = useAppBranding();
   const adminConfig = usePublicAdminConfig();
   const displayTimeZone = adminConfig.data?.timezone?.trim() || undefined;
@@ -123,6 +124,7 @@ export function OverviewPage() {
           <Button variant="secondary" disabled={overview.isFetching || deployment.isFetching} onClick={() => {
             void overview.refetch();
             void deployment.refetch();
+            void cache.invalidateQueries({ queryKey: ["client-bundle", getAuthSessionId()] });
           }}>
             <ArrowClockwise size={16} aria-hidden="true" />
             {t("refresh")}
@@ -165,14 +167,16 @@ export function OverviewPage() {
           to="/peers"
           label={t("devices")}
           value={data.totals.devices}
-          detail={`${data.totals.online_devices} ${t("onlineDevices")}${onlineRate ? ` · ${onlineRate}` : ""}`}
+          detail={<Link className="text-kumo-link hover:underline" to="/peers?online=true">
+            {data.totals.online_devices} {t("onlineDevices")}{onlineRate && ` · ${onlineRate}`}
+          </Link>}
         />
         <MetricCard
           icon={<PlugsConnected size={20} />}
           to="/active_connection"
           label={t("activeConnections")}
           value={data.totals.active_connections}
-          detail={`${data.totals.audit_connections} ${t("auditConn")}`}
+          detail={<Link className="text-kumo-link hover:underline" to="/audit_conn">{data.totals.audit_connections} {t("auditConn")}</Link>}
         />
         <MetricCard
           icon={<AddressBook size={20} />}
@@ -183,7 +187,7 @@ export function OverviewPage() {
         />
       </div>
 
-      <ActivityTrend days={data.activity} />
+      <ActivityTrend days={data.activity} auditTimeZone={adminConfig.data?.audit_timezone} />
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)]">
         <section className="admin-surface min-w-0 rounded-xl border border-kumo-line p-4 sm:p-5">
@@ -284,7 +288,7 @@ function MetricCard({
   to?: string;
   label: string;
   value: number | string;
-  detail: string;
+  detail: React.ReactNode;
   secondary?: boolean;
 }) {
   const { i18n } = useTranslation();
@@ -339,7 +343,9 @@ function RecentLoginTable({ rows, timeZone }: { rows: Overview["recent_logins"];
         <Table.Body>
           {rows.map((row) => (
             <Table.Row key={row.id}>
-              <Table.Cell>{row.user_id}</Table.Cell>
+              <Table.Cell>
+                <Link className="text-kumo-link hover:underline" to={`/login_log?user_id=${row.user_id}`}>{row.user_id}</Link>
+              </Table.Cell>
               <Table.Cell>{row.ip || "—"}</Table.Cell>
               <Table.Cell>{row.client || row.platform || "—"}</Table.Cell>
               <Table.Cell>{formatDateTime(row.created_at, timeZone) || "—"}</Table.Cell>
@@ -372,7 +378,14 @@ function RecentConnectionTable({ rows, timeZone }: { rows: Overview["recent_conn
           {rows.map((row) => (
             <Table.Row key={row.id}>
               <Table.Cell>{row.conn_id || "—"}</Table.Cell>
-              <Table.Cell>{row.peer_id || row.from_peer || "—"}</Table.Cell>
+              <Table.Cell>
+                {row.peer_id || row.from_peer ? (
+                  <Link className="text-kumo-link hover:underline"
+                    to={`/audit_conn?${row.peer_id ? "peer_id" : "from_peer"}=${encodeURIComponent(row.peer_id || row.from_peer)}`}>
+                    {row.peer_id || row.from_peer}
+                  </Link>
+                ) : "—"}
+              </Table.Cell>
               <Table.Cell>{row.action || "—"}</Table.Cell>
               <Table.Cell>{formatDateTime(row.created_at, timeZone) || "—"}</Table.Cell>
             </Table.Row>

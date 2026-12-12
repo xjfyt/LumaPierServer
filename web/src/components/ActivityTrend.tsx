@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { CaretDown, ChartBar } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
 const metrics = [
   ["sessions", "activitySessions"],
@@ -11,7 +12,7 @@ const metrics = [
 type Metric = typeof metrics[number][0];
 export type DailyActivity = { day: string } & Record<Metric, number>;
 
-export function ActivityTrend({ days }: { days?: DailyActivity[] }) {
+export function ActivityTrend({ days, auditTimeZone }: { days?: DailyActivity[]; auditTimeZone?: string }) {
   const { t, i18n } = useTranslation();
   const [metric, setMetric] = useState<Metric>("sessions");
   const chartId = useId();
@@ -20,6 +21,7 @@ export function ActivityTrend({ days }: { days?: DailyActivity[] }) {
   const max = Math.max(1, ...days.map((day) => day[metric]));
   const format = new Intl.NumberFormat(i18n.language);
   const active = metrics.find(([key]) => key === metric) ?? metrics[0];
+  const login = metric === "logins";
   return (
     <details open className="admin-surface group border border-kumo-line p-4 sm:p-5">
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2">
@@ -44,19 +46,34 @@ export function ActivityTrend({ days }: { days?: DailyActivity[] }) {
         <div id={chartId} aria-live="polite" className="min-w-0">
           <p className="text-sm font-medium">{t(active[1])}</p>
           <ol className="mt-3 flex items-end gap-1 text-center text-xs tabular-nums">
-            {days.map((day) => (
-              <li key={day.day} className="min-w-0 flex-1" title={day.day}>
+            {days.map((day) => {
+              const bar = <>
                 <div className="flex h-32 flex-col-reverse items-center gap-1 border-b border-kumo-line">
                   <div aria-hidden className="w-3/5 max-w-14 rounded-t bg-kumo-brand"
                     style={{ height: `${day[metric] / max * 76}%` }} />
                   <span className="max-w-full break-all font-medium">{format.format(day[metric])}</span>
                 </div>
-                <time dateTime={day.day} className="mt-2 block text-kumo-subtle">
+                <time dateTime={day.day} className="mt-2 block">
                   <span className="sr-only">{day.day.slice(0, 5)}</span>{day.day.slice(5).replace("-", "/")}
                 </time>
-              </li>
-            ))}
+              </>;
+              return (
+                <li key={day.day} className="min-w-0 flex-1" title={day.day}>
+                  {auditTimeZone ? (
+                    <Link className="block rounded text-kumo-link hover:bg-kumo-tint"
+                      aria-label={`${day.day} · ${t(active[1])} ${format.format(day[metric])} · ${t(login ? "loginLogs" : "auditConn")}`}
+                      to={{ pathname: login ? "/login_log" : "/audit_conn",
+                        search: new URLSearchParams({ from: day.day, to: day.day }).toString() }}>
+                      {bar}
+                    </Link>
+                  ) : bar}
+                </li>
+              );
+            })}
           </ol>
+          {auditTimeZone && (
+            <p className="mt-3 text-xs leading-5 text-kumo-subtle">{t("activityAuditHint", { timeZone: auditTimeZone })}</p>
+          )}
         </div>
       </div>
     </details>

@@ -10,7 +10,13 @@ export const controlOptions = [
   ["deny_file", "controlDenyFile"],
 ] as const;
 
-type ControlRestrictions = Record<(typeof controlOptions)[number][0], boolean>;
+export type ControlRestrictions = Record<(typeof controlOptions)[number][0], boolean>;
+
+export interface ControlPolicy {
+  personal: ControlRestrictions;
+  role: { name: string; guid: string; enabled: boolean; info: ControlRestrictions } | null;
+  effective: ControlRestrictions;
+}
 
 export interface NamedRole {
   guid: string;

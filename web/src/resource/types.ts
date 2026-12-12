@@ -73,7 +73,7 @@ export interface FilterDef {
   allLabel?: string;
   name: string; // query-param name
   label: string; // i18n key (placeholder)
-  type?: "text" | "select" | "date" | "device_group";
+  type?: "text" | "select" | "date" | "device_group" | "user_group";
   advanced?: boolean;
   options?: SelectOption[];
 }

@@ -13,6 +13,7 @@ import {
 import { DeploymentTokenActions } from "../components/DeploymentTokenActions";
 import { DeviceAuditId } from "../components/DeviceAuditId";
 import { deviceSummaryColumns } from "../components/DeviceSummary";
+import { devicePresence } from "../lib/devicePresence";
 import { LoginPlatformCell } from "../components/LoginPlatformCell";
 import { OAuthProviderActions } from "../components/OAuthProviderActions";
 import { PeerInfoDrawer } from "../components/PeerInfoDrawer";
@@ -129,7 +130,7 @@ const userTotpCol = {
   render: (r: Record<string, unknown>, t: (k: string) => string) => {
     const enabled = Boolean(r.tfa_enabled);
     const enforced = Boolean(r.tfa_enforced);
-    const systemRequired = Boolean(r.system_require_totp) && enabled;
+    const systemRequired = Boolean(r.system_require_totp);
     const label = enabled
       ? enforced || systemRequired
         ? t("enforced")
@@ -197,12 +198,6 @@ const monoCol = (key: string, label: string, width = "max-w-44") => ({
     );
   },
 });
-const adminCol = {
-  key: "is_admin",
-  label: "isAdmin",
-  render: (r: Record<string, unknown>, t: (k: string) => string) =>
-    r.is_admin ? <Badge>{t("isAdmin")}</Badge> : "—",
-};
 const webClientCol = (share = false) => ({
   key: "__webclient",
   label: "webClient",
@@ -410,19 +405,33 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     titleKey: "users",
     api: "/api/admin/user",
     idField: "id",
-    filters: [{ name: "username", label: "search" }, { name: "group_id", label: "groupId" }],
+    filters: [{ name: "username", label: "search" }, { name: "group_id", type: "user_group", label: "ruleUserGroup" }],
     columns: [
-      { key: "id", label: "id" },
-      { key: "username", label: "username" },
-      { key: "email", label: "email" },
-      { key: "nickname", label: "nickname" },
-      adminCol,
+      { key: "username", label: "account", render: (row, t) => (
+        <div className="max-w-52 space-y-1 whitespace-normal [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-2 font-semibold">
+            {String(row.username)}{Boolean(row.is_admin) && <Badge>{t("isAdmin")}</Badge>}
+          </div>
+          <p className="text-xs text-kumo-subtle">#{String(row.id)}{row.nickname ? ` · ${row.nickname}` : ""}</p>
+          {Boolean(row.email) && <p className="text-xs text-kumo-subtle">{String(row.email)}</p>}
+          {Boolean(row.remark) && <p className="line-clamp-2 text-xs text-kumo-subtle" title={String(row.remark)}>{t("note")} · {String(row.remark)}</p>}
+        </div>
+      ) },
+      { key: "group_id", label: "ruleUserGroup", render: (row, t) => (
+        <div className="max-w-36 whitespace-normal [overflow-wrap:anywhere]">
+          {String(row.group_name || (Number(row.group_id) ? `#${row.group_id}` : t("groupUnassigned")))}
+        </div>
+      ) },
       statusCol,
-      { key: "group_id", label: "groupId" },
-      { key: "remark", label: "note" },
-      userTotpCol,
-      userEmailSecurityCol,
-      userTrustedDeviceCol,
+      { key: "__security", label: "security", render: (row, t) => (
+        <div className="max-w-60 space-y-1 whitespace-normal">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span>{t(userTotpCol.label)}</span>{userTotpCol.render(row, t)}
+            <span>{t(userEmailSecurityCol.label)}</span>{userEmailSecurityCol.render(row, t)}
+          </div>
+          {userTrustedDeviceCol.render(row, t)}
+        </div>
+      ) },
       { key: "created_at", label: "createdAt" },
     ],
     fields: [
@@ -456,22 +465,31 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       },
     ],
     rowActions: (row, t) => (
-      <div className="flex flex-wrap items-center gap-2">
+      <>
         <UserSecurityActions row={row} />
+        <GroupConnectionRules kind={2} id={Number(row.id)} name={String(row.username)} />
         {!row.is_admin && <ConsoleRoleAction id={Number(row.id)} username={String(row.username)} />}
         <UserControlRoleAction userId={Number(row.id)} username={String(row.username ?? "")} />
         <RouterLink className="text-sm text-kumo-brand hover:underline"
           to={`/strategy_assignments?target_type=user&target_id=${encodeURIComponent(String(row.id))}`}>
           {t("strategies")}
         </RouterLink>
-      </div>
+        <RouterLink className="px-1.5 text-sm text-kumo-link hover:underline" to={`/login_log?user_id=${Number(row.id)}`}>
+          {t("loginLogs")}
+        </RouterLink>
+      </>
     ),
   },
   {
     name: "groups",
     titleKey: "groups",
     api: "/api/admin/group",
-    rowActions: (row) => <GroupConnectionRules kind={0} id={Number(row.id)} name={String(row.name)} />,
+    rowActions: (row, t) => (
+      <>
+        <RouterLink className="px-2 text-sm text-kumo-link hover:underline" to={`/users?group_id=${Number(row.id)}`}>{t("users")}</RouterLink>
+        <GroupConnectionRules kind={0} id={Number(row.id)} name={String(row.name)} />
+      </>
+    ),
     columns: [
       { key: "id", label: "id" },
       { key: "name", label: "name" },
@@ -500,7 +518,12 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     name: "device_groups",
     titleKey: "deviceGroups",
     api: "/api/admin/device_group",
-    rowActions: (row) => <GroupConnectionRules kind={1} id={Number(row.id)} name={String(row.name)} />,
+    rowActions: (row, t) => (
+      <>
+        <RouterLink className="px-2 text-sm text-kumo-link hover:underline" to={`/peers?group_id=${Number(row.id)}`}>{t("devices")}</RouterLink>
+        <GroupConnectionRules kind={1} id={Number(row.id)} name={String(row.name)} />
+      </>
+    ),
     columns: [
       { key: "id", label: "id" },
       { key: "name", label: "name" },
@@ -1265,6 +1288,26 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
 ];
 
 export const MY_RESOURCES: ResourceConfig[] = [
+  {
+    name: "accessible_peer",
+    path: "/my/accessible",
+    titleKey: "accessibleDevices",
+    descriptionKey: "accessibleDevicesHint",
+    api: "/api/admin/my/peer/accessible",
+    canCreate: false,
+    canEdit: false,
+    canDelete: false,
+    filters: DEVICE_FILTERS.filter(({ name }) => name !== "username" && name !== "ip")
+      .map((field) => field.name === "order_by"
+        ? { ...field, options: field.options?.filter(({ value }) => value !== "updated_at") } : field),
+    columns: [
+      { key: "id", label: "deviceId", render: (row) => <span className="font-mono tabular-nums">{String(row.id)}</span> },
+      { key: "presence", label: "devicePresence", render: (row, t) => t(devicePresence(row.last_online_time)) },
+      ...deviceSummaryColumns.filter(({ key }) => key !== "username"),
+      { key: "last_online_time", label: "lastHeartbeatAt" },
+    ],
+    fields: [],
+  },
   {
     name: "my_peer",
     path: "/my/peer",

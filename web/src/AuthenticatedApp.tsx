@@ -164,9 +164,7 @@ export default function AuthenticatedApp() {
             path={resourcePath(resource)}
             element={
               <ResourcePage
-                key={["peers", "address_book", "strategy_assignments"].includes(resource.name)
-                  ? `${resource.name}${location.search}`
-                  : resource.name}
+                key={`${resource.name}${location.search}`}
                 cfg={resourceForRole(resource, role, currentUser.data.device_groups)}
                 accessScope={isAdmin ? "admin" : role ?? "member"}
                 beforeTable={isAdmin && (

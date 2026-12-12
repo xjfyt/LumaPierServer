@@ -61,6 +61,14 @@ describe("console access", () => {
     }
   });
 
+  it("keeps the accessible device list separate from administrator and delegated device management", () => {
+    expect(canAccessConsolePath("/my/accessible?view=wall", false)).toBe(true);
+    expect(canAccessConsolePath("/my/accessible", true)).toBe(false);
+    for (const role of ["audit", "devices", "delegated"] as const) {
+      expect(canAccessConsolePath("/my/accessible", false, role)).toBe(false);
+    }
+  });
+
   it("uses each assigned scope on its own pages without granting unrelated access", () => {
     const routes = ["ScopedAdministrator", "DeviceGroupOperator", "AuditReader"];
     expect(authenticatedHome(false, restrictedConsoleRole(routes))).toBe("/console-audit");

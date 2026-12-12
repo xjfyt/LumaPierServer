@@ -1,0 +1,28 @@
+const links: Record<string, string[]> = {
+  peers: ["id", "online", "group_id"],
+  address_book: ["id"],
+  users: ["group_id"],
+  active_connection: ["peer_id"],
+  audit_conn: ["peer_id", "from_peer", "from", "to"],
+  audit_file: ["peer_id", "from_peer"],
+  audit_alarm: ["device", "conn_id"],
+  login_log: ["user_id", "from", "to"],
+  strategy_assignments: ["target_type", "target_id"],
+};
+
+// Only accept the fields exposed by links in the console. The list always owns paging and exact matching.
+export function linkedFilters(resource: string, params: URLSearchParams) {
+  const filters: Record<string, string> = {};
+  for (const name of links[resource] ?? []) {
+    const value = params.get(name);
+    if (!value) continue;
+    if (["user_id", "group_id", "conn_id"].includes(name) && !/^\d+$/.test(value)) continue;
+    if (name === "online" && value !== "true" && value !== "false") continue;
+    if (name === "from" || name === "to") {
+      const date = new Date(value);
+      if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) continue;
+    }
+    filters[name] = value;
+  }
+  return filters;
+}
