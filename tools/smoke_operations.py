@@ -365,6 +365,19 @@ def check_deployment(qa, stamp, username, stations, policy):
     print("PASS  deployment defaults, failed assignment rollback and one-use quota recovery", flush=True)
 
 
+def check_selected_exports(qa):
+    for kind in ("audit_conn", "audit_file", "audit_alarm", "login_log", "console-audit"):
+        row = qa.admin(f"{kind}/list?page_size=1")["list"][0]
+        selected = row["row_id" if kind == "audit_alarm" else "id"]
+        path = f"/api/admin/{kind}/export?ids={selected}"
+        text = qa.request(path, admin=True)
+        records = list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
+        check([r["id"] for r in records] == [str(selected)], "Selected audit export differs from the list")
+        stale = qa.request(path + ",2147483647", admin=True)
+        check(isinstance(stale, dict) and stale["code"] == 101, "Partial audit page was exported")
+    print("PASS  selected CSV records and stale selection rejection across all five audit feeds", flush=True)
+
+
 def check_file_totals(qa, device, device_uuid):
     files = [[f"qa-{number}.txt", number] for number in range(1, 26)]
     qa.request("/api/audit/file", {"id": device, "uuid": device_uuid, "peer_id": "fixture", "type": 0,
@@ -518,6 +531,7 @@ def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
     username = "tech-" + stamp
     for number, kind in [(47, "conn"), (48, "file"), (49, "console"), (50, "alarm")]:
         call(number, "audits", "view-" + kind)
+    check_selected_exports(qa)
     for group in [team, other]:
         call(11, "user-groups", "add", "--name", group)
     call(16, "device-groups", "add", "--name", stations)

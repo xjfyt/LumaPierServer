@@ -841,7 +841,9 @@ mod tests {
         assert_eq!(listed.list[0].row.id, 2);
         assert_eq!(listed.list[0].duration_seconds, Some(60));
         assert_eq!(listed.list[0].end_status, "closed");
-        let exported = conn_export(&db, query).await.unwrap();
+        let exported = conn_export(&db, query, ExportSelection::default())
+            .await
+            .unwrap();
         let exported = exported.split_once("\r\n").unwrap().1;
         assert!(exported.starts_with("\"3\","));
         assert!(exported.contains("\r\n\"2\","));
@@ -930,12 +932,16 @@ mod tests {
     async fn csv_rejects_exports_above_the_row_or_byte_limit() {
         let rows = futures_util::stream::iter((0..=EXPORT_MAX_ROWS).map(Ok));
         assert!(matches!(
-            export_csv(rows, &["test"], |csv, _| csv.write_row(["row"])).await,
+            export_csv(rows, ExportSelection::default(), &["test"], |csv, _| csv
+                .write_row(["row"]))
+            .await,
             Err(ExportError::Limit)
         ));
         let rows = futures_util::stream::iter([Ok("a".repeat(EXPORT_MAX_BYTES))]);
         assert!(matches!(
-            export_csv(rows, &["test"], |csv, data| csv.write_row([data.as_str()])).await,
+            export_csv(rows, ExportSelection::default(), &["test"], |csv, data| csv
+                .write_row([data.as_str()]))
+            .await,
             Err(ExportError::Limit)
         ));
     }
@@ -1201,7 +1207,9 @@ mod tests {
             path: Some("report".to_owned()),
             ..FileSearch::default()
         };
-        let exported = file_export(&db, &search).await.unwrap();
+        let exported = file_export(&db, &search, ExportSelection::default())
+            .await
+            .unwrap();
         assert!(exported
             .contains("\"/tmp/report.txt\",\"true\",\"received\",\"3\",\"1024\",\"partial\""));
         assert_eq!(file_list_with_details(&db, search).await.unwrap().total, 1);
@@ -1220,7 +1228,9 @@ mod tests {
         assert_eq!(report["files_truncated"], true);
         assert_eq!(report["size_bytes"], "325");
         assert_eq!(report["size_is_partial"], false);
-        let csv = file_export(&db, &FileSearch::default()).await.unwrap();
+        let csv = file_export(&db, &FileSearch::default(), ExportSelection::default())
+            .await
+            .unwrap();
         assert!(csv.contains("\"sent\",\"25\",\"325\",\"complete\""));
         assert!(csv.lines().next().unwrap().ends_with("\"files_truncated\""));
         assert!(csv.lines().nth(1).unwrap().ends_with("\"true\""));
@@ -1289,7 +1299,9 @@ mod tests {
             assert!(legacy["file_count"].is_null());
             assert!(legacy["size_bytes"].is_null());
         }
-        let export = file_export(&db, &FileSearch::default()).await.unwrap();
+        let export = file_export(&db, &FileSearch::default(), ExportSelection::default())
+            .await
+            .unwrap();
         assert!(export.contains("\"unknown\",\"\",\"\",\"unknown\""));
         assert!(export.contains("\"sent\",\"1\",\"9007199254740993\",\"complete\""));
         let filtered = file_list_with_details(
@@ -1518,6 +1530,41 @@ async fn find_file_reports(
 const EXPORT_MAX_ROWS: u64 = 1_000;
 const EXPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Default)]
+pub(crate) struct ExportSelection(Vec<i64>);
+
+impl ExportSelection {
+    pub(crate) fn parse(ids: Option<&str>) -> Option<Self> {
+        let Some(ids) = ids else {
+            return Some(Self::default());
+        };
+        let mut values = Vec::new();
+        for raw in ids.split(',') {
+            if values.len() == 100 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let id = raw.parse::<i64>().ok()?;
+            if id < 1 || values.contains(&id) {
+                return None;
+            }
+            values.push(id);
+        }
+        Some(Self(values))
+    }
+
+    pub(crate) fn is_selected(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn restrict<E: EntityTrait>(&self, query: Select<E>, id: E::Column) -> Select<E> {
+        if self.is_selected() {
+            query.filter(id.is_in(self.0.iter().copied()))
+        } else {
+            query
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ExportError {
     #[error(transparent)]
@@ -1526,6 +1573,10 @@ pub(crate) enum ExportError {
     Json(#[from] serde_json::Error),
     #[error("audit export exceeds its size limit")]
     Limit,
+    #[error(
+        "Some selected audit records are no longer available. Refresh the list and try again."
+    )]
+    SelectionChanged,
 }
 
 struct CsvDocument(String);
@@ -1568,6 +1619,7 @@ impl CsvDocument {
 
 async fn export_csv<T>(
     rows: impl Stream<Item = Result<T, DbErr>>,
+    selected: ExportSelection,
     header: &[&str],
     write: impl Fn(&mut CsvDocument, T) -> Result<(), ExportError>,
 ) -> Result<String, ExportError> {
@@ -1582,6 +1634,9 @@ async fn export_csv<T>(
         }
         write(&mut csv, row)?;
         count += 1;
+    }
+    if selected.is_selected() && count != selected.0.len() as u64 {
+        return Err(ExportError::SelectionChanged);
     }
     Ok(csv.0)
 }
@@ -1608,11 +1663,14 @@ fn csv_local_time(value: Option<NaiveDateTime>, zone: Tz) -> String {
 pub(crate) async fn alarm_export(
     db: &DatabaseConnection,
     query: Select<audit_alarm::Entity>,
+    selected: ExportSelection,
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
+    let query = selected.restrict(query, audit_alarm::Column::RowId);
     let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
     export_csv(
         rows,
+        selected,
         &[
             "id",
             "device_id",
@@ -1640,11 +1698,14 @@ pub(crate) async fn alarm_export(
 pub(crate) async fn console_export(
     db: &DatabaseConnection,
     query: Select<console_audit::Entity>,
+    selected: ExportSelection,
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
+    let query = selected.restrict(query, console_audit::Column::Id);
     let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
     export_csv(
         rows,
+        selected,
         &[
             "id",
             "action",
@@ -1672,11 +1733,14 @@ pub(crate) async fn console_export(
 pub(crate) async fn login_export(
     db: &DatabaseConnection,
     query: Select<login_log::Entity>,
+    selected: ExportSelection,
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
+    let query = selected.restrict(query, login_log::Column::Id);
     let rows = query.limit(EXPORT_MAX_ROWS + 1).stream(db).await?;
     export_csv(
         rows,
+        selected,
         &[
             "id",
             "user_id",
@@ -1708,8 +1772,10 @@ pub(crate) async fn login_export(
 pub(crate) async fn conn_export(
     db: &DatabaseConnection,
     query: Select<audit_conn::Entity>,
+    selected: ExportSelection,
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
+    let query = selected.restrict(query, audit_conn::Column::Id);
     let rows = conn_reports(query)
         .order_by_desc(audit_conn::Column::Id)
         .limit(EXPORT_MAX_ROWS + 1)
@@ -1718,6 +1784,7 @@ pub(crate) async fn conn_export(
         .await?;
     export_csv(
         rows,
+        selected,
         &[
             "id",
             "peer_id",
@@ -1774,16 +1841,18 @@ pub(crate) async fn conn_export(
 pub(crate) async fn file_export(
     db: &DatabaseConnection,
     search: &FileSearch,
+    selected: ExportSelection,
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
-    let rows = search
-        .query()
+    let rows = selected
+        .restrict(search.query(), audit_file::Column::Id)
         .order_by_desc(audit_file::Column::Id)
         .limit(EXPORT_MAX_ROWS + 1)
         .stream(db)
         .await?;
     export_csv(
         rows,
+        selected,
         &[
             "id",
             "peer_id",

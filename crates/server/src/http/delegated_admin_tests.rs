@@ -168,7 +168,7 @@ async fn audit_exports_grant_the_same_access_as_lists() {
         ("login_log", "user_id"),
         ("console-audit", "action"),
     ] {
-        for path in ["list", "export"] {
+        for path in ["list", "export", "export?ids=1"] {
             let denied = format!("/api/admin/{kind}/{path}");
             let (_, body) = request(&app, "GET", &denied, 3, Value::Null).await;
             assert_eq!(body["code"], 401, "{denied}: {body}");
@@ -202,6 +202,7 @@ async fn audit_exports_grant_the_same_access_as_lists() {
                 .unwrap()
                 .ends_with(".csv"));
             assert_eq!(parts.headers["cache-control"], "no-store");
+            assert!(!parts.headers.contains_key("x-audit-export-scope"));
             let prefix = format!("\u{feff}\"id\",\"{first_column}\"");
             assert!(csv.starts_with(prefix.as_bytes()));
             let headers = std::str::from_utf8(&csv).unwrap().lines().next().unwrap();
@@ -219,6 +220,15 @@ async fn audit_lists_and_exports_share_date_ranges_and_resource_filters() {
             .and_hms_opt(12, 0, 0)
             .unwrap();
         let included = marker != "filtered";
+        audit_conn::ActiveModel {
+            peer_id: Set(if included { "host" } else { "other" }.into()),
+            note: Set(marker.into()),
+            created_at: Set(Some(date)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
         console_audit::ActiveModel {
             actor_id: Set(if included { 1 } else { 2 }),
             action: Set(marker.into()),
@@ -276,6 +286,7 @@ async fn audit_lists_and_exports_share_date_ranges_and_resource_filters() {
     for (kind, filter) in [
         ("login_log", "client=native"),
         ("console-audit", "actor_id=1"),
+        ("audit_conn", "peer_id=host"),
         ("audit_file", "peer_id=host"),
         ("audit_alarm", "device=hos&typ=3&conn_id=44&info=inside"),
     ] {
@@ -309,12 +320,71 @@ async fn audit_lists_and_exports_share_date_ranges_and_resource_filters() {
             "{kind}: {csv}"
         );
         assert!(!csv.contains("private-"));
+        for ids in ["1,2", "2,3", "2,999"] {
+            let stale = format!("/api/admin/{kind}/export?{query}&ids={ids}");
+            let (_, body) = request(&app, "GET", &stale, 1, Value::Null).await;
+            assert_eq!(body["code"], 101, "{stale}: {body}");
+        }
         for op in ["list", "export"] {
             let bad = format!("/api/admin/{kind}/{op}?from=2026-02-01&to=2026-01-01");
             let (_, body) = request(&app, "GET", &bad, 1, Value::Null).await;
             assert_eq!(body["code"], 101, "{kind}: {body}");
         }
     }
+}
+
+#[tokio::test]
+async fn audit_csv_can_select_a_page_when_the_day_exceeds_the_export_limit() {
+    let (db, app) = setup().await;
+    let now = Utc::now().naive_utc();
+    console_audit::Entity::insert_many((3_000_000_000_i64..=3_000_001_000).map(|id| {
+        console_audit::ActiveModel {
+            id: Set(id),
+            action: Set("bulk".into()),
+            result: Set("success".into()),
+            actor_id: Set(1),
+            created_at: Set(now),
+            ..Default::default()
+        }
+    }))
+    .exec(&db)
+    .await
+    .unwrap();
+    let base = "/api/admin/console-audit/export?action=bulk";
+    let too_many = (0..=100)
+        .map(|i| (3_000_000_000_i64 + i).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for params in [
+        "",
+        "&ids=",
+        "&ids=0",
+        "&ids=3000000000,3000000000",
+        &format!("&ids={too_many}"),
+    ] {
+        let (_, body) = request(&app, "GET", &format!("{base}{params}"), 1, Value::Null).await;
+        assert_eq!(body["code"], 101, "{body}");
+    }
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("{base}&ids=3000000000,3000001000"))
+                .header("api-token", "token1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.headers()["x-audit-export-scope"], "selected");
+    let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+    let rows = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].starts_with("\"3000001000\",") && rows[1].starts_with("\"3000000000\","));
 }
 
 async fn request(

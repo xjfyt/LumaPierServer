@@ -3141,12 +3141,14 @@ pub(crate) async fn login_log_export(
     _user: AuditReader,
     AcceptLang(lang): AcceptLang,
     AuditDates(window): AuditDates,
+    selected: audit::ExportSelection,
     Query(q): Query<PageQuery>,
 ) -> Response {
     audit_export_response(
         &state,
         &lang,
-        audit::login_export(&state.db, login_log_query(q, window)).await,
+        selected.is_selected(),
+        audit::login_export(&state.db, login_log_query(q, window), selected).await,
         "attachment; filename=login-audit.csv",
     )
 }
@@ -3444,6 +3446,7 @@ pub async fn audit_conn_export(
     State(state): State<AppState>,
     _user: AuditReader,
     AcceptLang(lang): AcceptLang,
+    selected: audit::ExportSelection,
     Query(search): Query<audit::ConnSearch>,
 ) -> Response {
     let query = match search.query(audit::audit_timezone()) {
@@ -3453,7 +3456,8 @@ pub async fn audit_conn_export(
     audit_export_response(
         &state,
         &lang,
-        audit::conn_export(&state.db, query).await,
+        selected.is_selected(),
+        audit::conn_export(&state.db, query, selected).await,
         "attachment; filename=connection-audit.csv",
     )
 }
@@ -3504,12 +3508,14 @@ pub(crate) async fn audit_alarm_export(
     _user: AuditReader,
     AcceptLang(lang): AcceptLang,
     AuditDates(window): AuditDates,
+    selected: audit::ExportSelection,
     Query(search): Query<services::audit_alarm::Search>,
 ) -> Response {
     audit_export_response(
         &state,
         &lang,
-        audit::alarm_export(&state.db, search.query(window)).await,
+        selected.is_selected(),
+        audit::alarm_export(&state.db, search.query(window), selected).await,
         "attachment; filename=alarm-audit.csv",
     )
 }
@@ -3550,13 +3556,15 @@ pub async fn audit_file_export(
     _user: AuditReader,
     AcceptLang(lang): AcceptLang,
     AuditDates(window): AuditDates,
+    selected: audit::ExportSelection,
     Query(mut search): Query<audit::FileSearch>,
 ) -> Response {
     search.window = window;
     audit_export_response(
         &state,
         &lang,
-        audit::file_export(&state.db, &search).await,
+        selected.is_selected(),
+        audit::file_export(&state.db, &search, selected).await,
         "attachment; filename=file-audit.csv",
     )
 }
@@ -3564,6 +3572,7 @@ pub async fn audit_file_export(
 pub(super) fn audit_export_response(
     state: &AppState,
     lang: &str,
+    selected: bool,
     result: Result<String, audit::ExportError>,
     disposition: &'static str,
 ) -> Response {
@@ -3578,9 +3587,16 @@ pub(super) fn audit_export_response(
                 header::CONTENT_DISPOSITION,
                 HeaderValue::from_static(disposition),
             );
+            if selected {
+                response.headers_mut().insert(
+                    "x-audit-export-scope",
+                    HeaderValue::from_static("selected"),
+                );
+            }
             response
         }
         Err(audit::ExportError::Limit) => resp::fail(101, state.tr(lang, "AuditExportLimit")),
+        Err(err @ audit::ExportError::SelectionChanged) => resp::fail(101, err.to_string()),
         Err(err) => {
             tracing::warn!(error = %err, "audit export failed");
             resp::fail(101, state.tr(lang, "AuditExportFailed"))

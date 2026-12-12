@@ -25,6 +25,22 @@ use super::{
 pub(crate) struct AuditDates(pub audit::TimeWindow);
 
 #[async_trait::async_trait]
+impl FromRequestParts<AppState> for audit::ExportSelection {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Response> {
+        #[derive(Deserialize)]
+        struct Selection {
+            ids: Option<String>,
+        }
+        Query::<Selection>::try_from_uri(&parts.uri)
+            .ok()
+            .and_then(|Query(form)| Self::parse(form.ids.as_deref()))
+            .ok_or_else(|| resp::fail(101, "Select 1 to 100 distinct audit record IDs"))
+    }
+}
+
+#[async_trait::async_trait]
 impl FromRequestParts<AppState> for AuditDates {
     type Rejection = Response;
 
@@ -94,12 +110,14 @@ pub(crate) async fn export(
     _actor: AuditReader,
     AcceptLang(lang): AcceptLang,
     AuditDates(window): AuditDates,
+    selected: audit::ExportSelection,
     Query(search): Query<Search>,
 ) -> Response {
     super::admin::audit_export_response(
         &state,
         &lang,
-        audit::console_export(&state.db, console_audit::query(search, window)).await,
+        selected.is_selected(),
+        audit::console_export(&state.db, console_audit::query(search, window), selected).await,
         "attachment; filename=console-audit.csv",
     )
 }
