@@ -419,18 +419,23 @@ pub async fn effective_for_peer(
         if target_id.is_empty() || target_id == "0" {
             continue;
         }
-        if let Some(strategy) = effective_for_target(db, target_type, target_id).await? {
-            return Ok(Some(strategy));
+        if let Some(strategy) = assigned_for_target(db, target_type, target_id).await? {
+            // Disabling an assigned strategy pauses management. Only removal restores inheritance.
+            return if strategy.is_enabled() {
+                to_effective(strategy, target_type).map(Some)
+            } else {
+                Ok(None)
+            };
         }
     }
     Ok(None)
 }
 
-async fn effective_for_target(
+async fn assigned_for_target(
     db: &DatabaseConnection,
     target_type: &str,
     target_id: &str,
-) -> Result<Option<EffectiveStrategy>, DbErr> {
+) -> Result<Option<strategy::Model>, DbErr> {
     let assignments = strategy_assignment::Entity::find()
         .filter(strategy_assignment::Column::TargetType.eq(target_type))
         .filter(strategy_assignment::Column::TargetId.eq(target_id))
@@ -445,10 +450,7 @@ async fn effective_for_target(
         let Some(row) = info_by_id(db, assignment.strategy_id).await? else {
             continue;
         };
-        if !row.is_enabled() {
-            continue;
-        }
-        return Ok(Some(to_effective(row, target_type)?));
+        return Ok(Some(row));
     }
     Ok(None)
 }
@@ -744,5 +746,18 @@ mod tests {
         assign(&db, strategy.id, strategy_assignment::TARGET_DEFAULT, "", 100).await.unwrap();
         assign(&db, 0, strategy_assignment::TARGET_USER, "7", 100).await.unwrap();
         assert_eq!(effective_for_peer(&db, &peer).await.unwrap().unwrap().source, "default");
+
+        let paused = create(
+            &db, "paused", "", strategy::STATUS_DISABLED, HashMap::new(), HashMap::new(),
+        ).await.unwrap();
+        assign(&db, paused.id, strategy_assignment::TARGET_USER, "7", 100).await.unwrap();
+        assert!(effective_for_peer(&db, &peer).await.unwrap().is_none());
+        assign(&db, strategy.id, strategy_assignment::TARGET_PEER, &peer.id, 100).await.unwrap();
+        assert_eq!(effective_for_peer(&db, &peer).await.unwrap().unwrap().id, strategy.id);
+        assign(&db, paused.id, strategy_assignment::TARGET_PEER, &peer.id, 100).await.unwrap();
+        assign(&db, strategy.id, strategy_assignment::TARGET_USER, "7", 100).await.unwrap();
+        assert!(effective_for_peer(&db, &peer).await.unwrap().is_none());
+        assign(&db, 0, strategy_assignment::TARGET_PEER, &peer.id, 100).await.unwrap();
+        assert_eq!(effective_for_peer(&db, &peer).await.unwrap().unwrap().source, "user");
     }
 }
