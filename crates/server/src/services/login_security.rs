@@ -644,6 +644,7 @@ const PASSWORD_RESET_KINDS: [&str; 2] = [
 enum PasswordResetDelivery {
     VerificationCode,
     MailToken,
+    Invitation,
 }
 
 pub async fn request_password_reset(
@@ -694,6 +695,28 @@ pub async fn send_user_password_reset(
         .map(|_| ())
 }
 
+pub(crate) async fn validate_invitation(db: &DatabaseConnection, email: &str) -> Result<(), &'static str> {
+    if email.len() > 254 || email.parse::<Address>().is_err() {
+        return Err("InviteInvalidAddress");
+    }
+    let settings = email_settings(db).await.map_err(|_| "OperationFailed")?;
+    if !settings.is_configured() {
+        return Err("InviteSmtpRequired");
+    }
+    Ok(())
+}
+
+pub(crate) async fn invite_user(
+    db: &DatabaseConnection,
+    target: &user::Model,
+    ip: &str,
+    locale: &str,
+) -> Result<(), String> {
+    issue_password_reset(db, target, ip, PasswordResetDelivery::Invitation, locale)
+        .await
+        .map(|_| ())
+}
+
 fn password_reset_hash(secret: &str, code: &str, recipient: Option<&str>) -> String {
     match recipient {
         Some(email) => hash_code(&format!("{secret}\0{email}"), code),
@@ -738,6 +761,14 @@ async fn issue_password_reset(
             mail_templates::compose(
                 locale,
                 MailKind::AdminResetToken(&format!("{secret}.{code}")),
+            ),
+        ),
+        PasswordResetDelivery::Invitation => (
+            login_verification::KIND_ADMIN_PASSWORD_RESET,
+            Some(target.email.as_str()),
+            mail_templates::compose(
+                locale,
+                MailKind::Invitation(&target.username, &format!("{secret}.{code}")),
             ),
         ),
     };
@@ -1173,6 +1204,57 @@ pub async fn reset_user_totp(db: &DatabaseConnection, u: &user::Model) -> Result
         .map_err(|error| error.to_string())?.ok_or("UserNotFound")?;
     clear_totp(&transaction, current).await?;
     transaction.commit().await.map_err(|e| e.to_string())
+}
+
+pub(crate) enum VerificationChange {
+    DisableEmail,
+    ResetTotp,
+}
+
+pub(crate) async fn change_verification(
+    db: &DatabaseConnection,
+    actor_id: i32,
+    token: &str,
+    targets: &std::collections::BTreeSet<i32>,
+    change: VerificationChange,
+) -> Result<(), DbErr> {
+    use ::entity::user_token;
+    let denied = || DbErr::Custom("Permission denied".into());
+    let tx = db.begin().await?;
+    let actor = super::user::lock_account(&tx, actor_id)
+        .await?
+        .filter(|account| account.is_admin())
+        .ok_or_else(denied)?;
+    let session = user_token::Entity::find()
+        .filter(user_token::Column::UserId.eq(actor_id))
+        .filter(user_token::Column::Token.eq(token))
+        .one(&tx)
+        .await?
+        .ok_or_else(denied)?;
+    let (level, _) = super::user::lock_full_session(&tx, &actor, session.id)
+        .await
+        .map_err(|_| denied())?;
+    for &id in targets {
+        let current = super::user::lock_account(&tx, id)
+            .await?
+            .ok_or_else(|| DbErr::Custom("User not found".into()))?;
+        if current.is_admin() && level != super::user::AUTH_TOTP {
+            return Err(denied());
+        }
+        match change {
+            VerificationChange::DisableEmail => {
+                let mut row: user::ActiveModel = current.into();
+                row.email_verification_enabled = Set(false);
+                row.updated_at = Set(now());
+                row.update(&tx).await?;
+            }
+            VerificationChange::ResetTotp => {
+                clear_totp(&tx, current).await
+                    .map_err(|_| DbErr::Custom("Unable to reset verification".into()))?;
+            }
+        }
+    }
+    tx.commit().await
 }
 
 async fn clear_totp(transaction: &sea_orm::DatabaseTransaction, account: user::Model) -> Result<(), String> {

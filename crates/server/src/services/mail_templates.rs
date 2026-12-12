@@ -6,6 +6,7 @@ pub(super) enum MailKind<'a> {
     LoginCode(&'a str),
     ResetCode(&'a str),
     AdminResetToken(&'a str),
+    Invitation(&'a str, &'a str),
     SmtpTest,
 }
 
@@ -54,64 +55,79 @@ impl Language {
 
     fn copy(&self, kind: &MailKind<'_>) -> Copy {
         match (self, kind) {
+            (Self::Chinese, MailKind::Invitation(..)) => Copy {
+                title: "光渡账号邀请",
+                lead: "请在管理员提供的光渡登录页选择「找回密码」，使用邮件口令设置密码。你的账号为",
+                note: "口令 15 分钟内有效，只可使用一次。如果你不认识邀请人，请忽略此邮件。",
+            },
+            (Self::English, MailKind::Invitation(..)) => Copy {
+                title: "LumaPier account invitation",
+                lead: "On the login page provided by your administrator, choose Forgot password and use the email token to set a password for",
+                note: "This one-time token expires in 15 minutes. Ignore this message if you did not expect an invitation.",
+            },
+            (Self::Russian, MailKind::Invitation(..)) => Copy {
+                title: "Приглашение в LumaPier",
+                lead: "На странице входа от администратора выберите «Забыли пароль?» и задайте пароль с помощью кода из письма для пользователя",
+                note: "Одноразовый код действителен 15 минут. Если вы не ждали приглашения, проигнорируйте это письмо.",
+            },
             (Self::Chinese, MailKind::LoginCode(_)) => Copy {
                 title: "登录验证码",
-                lead: "在 RustDesk Console 登录页面输入以下验证码。",
+                lead: "在 LumaPier 登录页面输入以下验证码。",
                 note: "验证码在 10 分钟后失效。若不是你发起的登录，请忽略此邮件。",
             },
             (Self::Chinese, MailKind::ResetCode(_)) => Copy {
                 title: "密码重置验证码",
-                lead: "在 RustDesk Console 的密码重置页面输入以下验证码。",
+                lead: "在 LumaPier 的密码重置页面输入以下验证码。",
                 note: "验证码在 15 分钟后失效。若你没有申请重置，请忽略此邮件。",
             },
             (Self::Chinese, MailKind::AdminResetToken(_)) => Copy {
                 title: "管理员发起了密码重置",
-                lead: "在 RustDesk Console 登录页选择「找回密码」→「使用邮件重置口令」，粘贴完整口令并设置新密码。",
+                lead: "在 LumaPier 登录页选择「找回密码」→「使用邮件重置口令」，粘贴完整口令并设置新密码。",
                 note: "重置口令仅可使用一次，15 分钟后失效。若你不需要重置，请忽略此邮件。",
             },
             (Self::Chinese, MailKind::SmtpTest) => Copy {
                 title: "SMTP 测试邮件",
-                lead: "RustDesk Console 已使用当前 SMTP 配置成功发出此邮件。",
+                lead: "LumaPier 已使用当前 SMTP 配置成功发出此邮件。",
                 note: "",
             },
             (Self::Russian, MailKind::LoginCode(_)) => Copy {
                 title: "Код для входа",
-                lead: "Введите этот код на странице входа в RustDesk Console.",
+                lead: "Введите этот код на странице входа в LumaPier.",
                 note: "Код действителен 10 минут. Если вы не пытались войти, проигнорируйте это письмо.",
             },
             (Self::Russian, MailKind::ResetCode(_)) => Copy {
                 title: "Код для сброса пароля",
-                lead: "Введите этот код на странице сброса пароля RustDesk Console.",
+                lead: "Введите этот код на странице сброса пароля LumaPier.",
                 note: "Код действителен 15 минут. Если вы не запрашивали сброс, проигнорируйте это письмо.",
             },
             (Self::Russian, MailKind::AdminResetToken(_)) => Copy {
                 title: "Администратор запросил сброс пароля",
-                lead: "На странице входа RustDesk Console выберите восстановление пароля, затем использование кода из письма. Вставьте полный код и задайте новый пароль.",
+                lead: "На странице входа LumaPier выберите восстановление пароля, затем использование кода из письма. Вставьте полный код и задайте новый пароль.",
                 note: "Одноразовый код действителен 15 минут. Если сброс не нужен, проигнорируйте это письмо.",
             },
             (Self::Russian, MailKind::SmtpTest) => Copy {
                 title: "Проверка SMTP",
-                lead: "RustDesk Console отправила это письмо с текущими настройками SMTP.",
+                lead: "LumaPier отправила это письмо с текущими настройками SMTP.",
                 note: "",
             },
             (Self::English, MailKind::LoginCode(_)) => Copy {
                 title: "Sign-in verification code",
-                lead: "Enter this code on the RustDesk Console sign-in page.",
+                lead: "Enter this code on the LumaPier sign-in page.",
                 note: "The code expires in 10 minutes. If you did not try to sign in, ignore this email.",
             },
             (Self::English, MailKind::ResetCode(_)) => Copy {
                 title: "Password reset code",
-                lead: "Enter this code on the RustDesk Console password reset page.",
+                lead: "Enter this code on the LumaPier password reset page.",
                 note: "The code expires in 15 minutes. If you did not request a reset, ignore this email.",
             },
             (Self::English, MailKind::AdminResetToken(_)) => Copy {
                 title: "An administrator requested a password reset",
-                lead: "On the RustDesk Console sign-in page, choose Forgot password, then Use an emailed reset token. Paste the complete token and choose a new password.",
+                lead: "On the LumaPier sign-in page, choose Forgot password, then Use an emailed reset token. Paste the complete token and choose a new password.",
                 note: "This token can be used once and expires in 15 minutes. If you do not need a reset, ignore this email.",
             },
             (Self::English, MailKind::SmtpTest) => Copy {
                 title: "SMTP test email",
-                lead: "RustDesk Console sent this email using the current SMTP settings.",
+                lead: "LumaPier sent this email using the current SMTP settings.",
                 note: "",
             },
         }
@@ -121,10 +137,15 @@ impl Language {
 pub(super) fn compose(locale: &str, kind: MailKind<'_>) -> MailMessage {
     let language = Language::from_locale(locale);
     let copy = language.copy(&kind);
+    let lead = match &kind {
+        MailKind::Invitation(username, _) => format!("{} {}", copy.lead, username),
+        _ => copy.lead.to_owned(),
+    };
     let code = match kind {
         MailKind::LoginCode(code) | MailKind::ResetCode(code) | MailKind::AdminResetToken(code) => {
             Some(code)
         }
+        MailKind::Invitation(_, token) => Some(token),
         MailKind::SmtpTest => None,
     };
     let code_html = code.map_or_else(String::new, |code| {
@@ -147,24 +168,24 @@ pub(super) fn compose(locale: &str, kind: MailKind<'_>) -> MailMessage {
 <body style="margin:0;background:#f3f6fb;font:16px/1.55 Arial,sans-serif;color:#17233b">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #dce4f3">
-<tr><td style="background:#162e55;color:#ffffff;padding:13px 22px;font-weight:bold">RustDesk Console</td></tr>
+<tr><td style="background:#162e55;color:#ffffff;padding:13px 22px;font-weight:bold">LumaPier</td></tr>
 <tr><td style="padding:22px"><h1 style="font-size:23px;line-height:1.3;margin:0 0 12px">{}</h1>
 <p style="margin:0">{}</p>{}{}</td></tr></table>
 </td></tr></table></body></html>"#,
         language.code(),
         escape(copy.title),
-        escape(copy.lead),
+        escape(&lead),
         code_html,
         note_html,
     );
-    let text = [Some(copy.title), Some(copy.lead), code, Some(copy.note)]
+    let text = [Some(copy.title), Some(lead.as_str()), code, Some(copy.note)]
         .into_iter()
         .flatten()
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
     MailMessage {
-        subject: format!("RustDesk Console · {}", copy.title),
+        subject: format!("LumaPier · {}", copy.title),
         text,
         html,
     }
@@ -182,6 +203,16 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invitation_renders_the_account_and_one_time_token() {
+        let invitation = compose("zh-CN", MailKind::Invitation("operator<1>", "one-time-code"));
+        assert!(invitation.subject.contains("光渡账号邀请"));
+        assert!(invitation.text.contains("operator<1>"));
+        assert!(invitation.html.contains("operator&lt;1&gt;"));
+        assert!(invitation.html.contains("one-time-code"));
+        assert!(invitation.text.contains("15 分钟"));
+    }
 
     #[test]
     fn templates_localize_and_escape_credentials() {
