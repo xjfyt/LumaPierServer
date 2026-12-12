@@ -338,6 +338,58 @@ async fn totp_policy_is_explicit_and_atomic_across_users() {
 }
 
 #[tokio::test]
+async fn partial_strategy_edits_preserve_effective_options_and_reject_invalid_maps() {
+    async fn script(state: &AppState, method: &str, path: &str, body: Value) -> Value {
+        let (status, result) = json_request(state, method, path, body, Some("token-3")).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        result
+    }
+    let state = fixture().await;
+    let schema = Schema::new(DbBackend::Sqlite);
+    state.db.execute(DbBackend::Sqlite.build(&schema.create_table_from_entity(strategy::Entity)))
+        .await.unwrap();
+    let create = |body| script(&state, "POST", "/api/admin/strategy/create", body);
+    let update = |body| script(&state, "POST", "/api/admin/strategy/update", body);
+    let detail = || script(&state, "GET", "/api/admin/strategy/detail/1", Value::Null);
+    let effective = || script(&state, "GET", "/api/admin/peer/effective-strategy/1", Value::Null);
+    let policy = json!({
+        "name":"Work","status":2,"config_options":{"enable-clipboard":false},
+        "extra":"{\"edition\":3}"
+    });
+    assert_eq!(create(policy).await["code"], 0);
+    let target = json!({"strategy_id":1,"target_type":"peer","target_id":"device-1"});
+    assert_eq!(script(&state, "POST", "/api/admin/strategy/assign", target).await["code"], 0);
+    assert_eq!(update(json!({"id":1,"note":"Paused","config_options":null})).await["code"], 0);
+    let paused = detail().await;
+    assert_eq!(paused["data"]["status"], 2);
+    assert_eq!(paused["data"]["config_options"], r#"{"enable-clipboard":"N"}"#);
+    assert_eq!(paused["data"]["extra"], r#"{"edition":"3"}"#);
+    assert!(effective().await["data"].is_null());
+    for invalid in [
+        json!({"id":1}),
+        json!({"id":1,"config_options":"enable-clipboard=Y,broken"}),
+        json!({"id":1,"extra":"{broken","note":"changed"}),
+        json!({"id":1,"extra":{"edition":[]}}),
+        json!({"id":1,"status":999}),
+    ] {
+        assert_eq!(update(invalid).await["code"], 101);
+        assert_eq!(detail().await, paused);
+    }
+    assert_eq!(update(json!({"id":1,"status":1})).await["code"], 0);
+    let revision = effective().await["data"]["revision"].clone();
+    assert!(revision.is_number());
+    assert_eq!(update(json!({"id":1,"note":"","name":"Office"})).await["code"], 0);
+    assert_eq!(effective().await["data"]["revision"], revision);
+    assert_eq!(update(json!({"id":1,"config_options":"enable-clipboard=Y"})).await["code"], 0);
+    assert_ne!(effective().await["data"]["revision"], revision);
+    assert_eq!(update(json!({"id":1,"config_options":{},"extra":""})).await["code"], 0);
+    let cleared = detail().await;
+    assert_eq!(cleared["data"]["note"], "");
+    assert_eq!(cleared["data"]["config_options"], "{}");
+    assert_eq!(cleared["data"]["extra"], "{}");
+}
+
+#[tokio::test]
 async fn failed_multi_target_policy_assignments_preserve_existing_inheritance() {
     let state = fixture().await;
     let backend = DbBackend::Sqlite;

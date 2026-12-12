@@ -179,7 +179,7 @@ pub async fn create(
         guid: Set(uuid::Uuid::new_v4().to_string()),
         name: Set(name.to_string()),
         note: Set(note.trim().to_string()),
-        status: Set(normalize_status(status)),
+        status: Set(validate_status(status)?),
         config_options: Set(config_options),
         extra: Set(extra),
         modified_at: Set(now_ts),
@@ -193,22 +193,39 @@ pub async fn create(
 pub async fn update(
     db: &DatabaseConnection,
     row: strategy::Model,
-    name: &str,
-    note: &str,
-    status: i32,
-    config_options: HashMap<String, String>,
-    extra: HashMap<String, String>,
+    name: Option<&str>,
+    note: Option<&str>,
+    status: Option<i32>,
+    config_options: Option<HashMap<String, String>>,
+    extra: Option<HashMap<String, String>>,
 ) -> Result<(), DbErr> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(DbErr::Custom("strategy name is required".to_string()));
+    if name.is_none()
+        && note.is_none()
+        && status.is_none()
+        && config_options.is_none()
+        && extra.is_none()
+    {
+        return Err(DbErr::Custom("No strategy fields supplied".into()));
     }
     let mut am: strategy::ActiveModel = row.into();
-    am.name = Set(name.to_string());
-    am.note = Set(note.trim().to_string());
-    am.status = Set(normalize_status(status));
-    am.config_options = Set(encode_config_options(config_options)?);
-    am.extra = Set(encode_string_map(extra)?);
+    if let Some(name) = name.map(str::trim) {
+        if name.is_empty() {
+            return Err(DbErr::Custom("strategy name is required".into()));
+        }
+        am.name = Set(name.to_owned());
+    }
+    if let Some(note) = note {
+        am.note = Set(note.trim().to_owned());
+    }
+    if let Some(status) = status {
+        am.status = Set(validate_status(status)?);
+    }
+    if let Some(options) = config_options {
+        am.config_options = Set(encode_config_options(options)?);
+    }
+    if let Some(extra) = extra {
+        am.extra = Set(encode_string_map(extra)?);
+    }
     am.modified_at = Set(chrono::Utc::now().timestamp());
     am.updated_at = Set(now());
     am.update(db).await?;
@@ -607,11 +624,10 @@ pub async fn options_for_delivery(
     Ok(Some((revision, options)))
 }
 
-fn normalize_status(status: i32) -> i32 {
-    if status == strategy::STATUS_DISABLED {
-        strategy::STATUS_DISABLED
-    } else {
-        strategy::STATUS_ENABLE
+fn validate_status(status: i32) -> Result<i32, DbErr> {
+    match status {
+        strategy::STATUS_ENABLE | strategy::STATUS_DISABLED => Ok(status),
+        _ => Err(DbErr::Custom("invalid strategy status".into())),
     }
 }
 
@@ -807,7 +823,7 @@ mod tests {
             .await.is_err());
         assert_eq!(effective_for_peer(&db, &peer).await.unwrap().unwrap().id, strategy.id);
         let changed = HashMap::from([("enable-clipboard".into(), "N".into())]);
-        update(&db, strategy.clone(), "restricted", "", strategy::STATUS_ENABLE, changed, HashMap::new())
+        update(&db, strategy.clone(), Some("restricted"), Some(""), Some(strategy::STATUS_ENABLE), Some(changed), Some(HashMap::new()))
             .await.unwrap();
         let effective = effective_for_peer(&db, &peer).await.unwrap().unwrap();
         assert_ne!(effective.modified_at, old_revision);

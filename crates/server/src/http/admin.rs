@@ -2255,16 +2255,11 @@ pub struct StrategyQuery {
 pub struct StrategyForm {
     #[serde(default)]
     pub id: i32,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default)]
-    pub status: i32,
-    #[serde(default)]
-    pub config_options: Value,
-    #[serde(default)]
-    pub extra: Value,
+    pub name: Option<String>,
+    pub note: Option<String>,
+    pub status: Option<i32>,
+    pub config_options: Option<Value>,
+    pub extra: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -2328,13 +2323,16 @@ pub async fn strategy_create(
     _user: AdminUser,
     Json(f): Json<StrategyForm>,
 ) -> Response {
+    let (Ok(options), Ok(extra)) = (parse_string_map(f.config_options), parse_string_map(f.extra)) else {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    };
     match services::strategy::create(
         &state.db,
-        &f.name,
-        &f.note,
-        f.status,
-        parse_string_map(f.config_options),
-        parse_string_map(f.extra),
+        f.name.as_deref().unwrap_or_default(),
+        f.note.as_deref().unwrap_or_default(),
+        f.status.unwrap_or(entity::strategy::STATUS_ENABLE),
+        options.unwrap_or_default(),
+        extra.unwrap_or_default(),
     )
     .await
     {
@@ -2353,14 +2351,17 @@ pub async fn strategy_update(
         Ok(Some(row)) => row,
         _ => return resp::fail(101, state.tr(&lang, "ItemNotFound")),
     };
+    let (Ok(options), Ok(extra)) = (parse_string_map(f.config_options), parse_string_map(f.extra)) else {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    };
     match services::strategy::update(
         &state.db,
         row,
-        &f.name,
-        &f.note,
+        f.name.as_deref(),
+        f.note.as_deref(),
         f.status,
-        parse_string_map(f.config_options),
-        parse_string_map(f.extra),
+        options,
+        extra,
     )
     .await
     {
@@ -2480,37 +2481,40 @@ pub async fn strategy_assignment_delete(
     }
 }
 
-fn parse_string_map(value: Value) -> HashMap<String, String> {
-    match value {
-        Value::Object(obj) => obj
-            .into_iter()
-            .filter_map(|(k, v)| {
-                value_as_string(v)
-                    .map(|v| (k.trim().to_string(), v))
-                    .filter(|(k, _)| !k.is_empty())
-            })
-            .collect(),
-        Value::String(raw) => {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                return HashMap::new();
-            }
-            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
-                return parse_string_map(Value::Object(obj));
-            }
-            raw.split(',')
-                .filter_map(|pair| {
-                    let (k, v) = pair.split_once('=')?;
-                    let k = k.trim();
-                    if k.is_empty() {
-                        return None;
-                    }
-                    Some((k.to_string(), v.trim().to_string()))
-                })
-                .collect()
+fn parse_string_map(value: Option<Value>) -> Result<Option<HashMap<String, String>>, ()> {
+    let Some(mut value) = value else {
+        return Ok(None);
+    };
+    if let Value::String(raw) = &value {
+        if raw.trim_start().starts_with(['{', '[']) {
+            value = serde_json::from_str(raw).map_err(|_| ())?;
         }
-        _ => HashMap::new(),
     }
+
+    let mut entries = HashMap::new();
+    let mut insert = |key: &str, value: String| {
+        let key = key.trim();
+        if key.is_empty() || entries.insert(key.to_owned(), value).is_some() {
+            return Err(());
+        }
+        Ok(())
+    };
+    match value {
+        Value::Object(values) => {
+            for (key, value) in values {
+                insert(&key, value_as_string(value).ok_or(())?)?;
+            }
+        }
+        Value::String(raw) if raw.trim().is_empty() => {}
+        Value::String(raw) => {
+            for pair in raw.split(',') {
+                let (key, value) = pair.split_once('=').ok_or(())?;
+                insert(key, value.trim().to_owned())?;
+            }
+        }
+        _ => return Err(()),
+    }
+    Ok(Some(entries))
 }
 
 fn parse_scopes(value: Value) -> Vec<String> {

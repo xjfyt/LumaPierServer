@@ -369,6 +369,41 @@ def check_file_totals(qa, device, device_uuid):
     print("PASS  complete file audit totals and bounded previews in list and CSV", flush=True)
 
 
+def check_policy_edits(qa, stamp, device, device_uuid, effective):
+    def heartbeat(revision=0):
+        return qa.request("/api/heartbeat", {"id": device, "uuid": device_uuid, "version": "1.5.5",
+                                             "modified_at": revision})
+
+    name = "patch-" + stamp
+    key = "allow-remove-wallpaper"
+    qa.admin("strategy/create", {"name": name, "status": 2, "config_options": {key: True},
+                                 "extra": json.dumps({"origin": "qa"})})
+    policy = qa.find("strategy", "name", name)["id"]
+    qa.admin("strategy/assign", {"strategy_id": policy, "target_type": "peer", "target_id": device})
+    qa.admin("strategy/update", {"id": policy, "note": "Paused", "config_options": None})
+    paused = qa.admin(f"strategy/detail/{policy}")
+    check(paused["status"] == 2 and json.loads(paused["config_options"]) == {key: "Y"}
+          and json.loads(paused["extra"]) == {"origin": "qa"} and qa.admin(effective) is None,
+          "Note-only edit changed a paused policy")
+    invalid = qa.request("/api/admin/strategy/update", {"id": policy, "status": 1, "extra": "{"}, admin=True)
+    check(invalid["code"] == 101 and qa.admin(f"strategy/detail/{policy}") == paused,
+          "Damaged policy input changed the saved policy")
+    qa.admin("strategy/update", {"id": policy, "status": 1})
+    first = heartbeat()
+    revision = first["modified_at"]
+    check(revision and first["strategy"]["config_options"][key] == "Y", "Saved policy was not delivered")
+    qa.admin("strategy/update", {"id": policy, "note": ""})
+    check(qa.admin(effective)["revision"] == revision and not heartbeat(revision)["strategy"]["config_options"],
+          "Note-only edits redelivered existing policy options")
+    qa.admin("strategy/update", {"id": policy, "config_options": {}, "extra": ""})
+    reset = heartbeat(revision)
+    check(reset["modified_at"] != revision and reset["strategy"]["config_options"] == {key: ""}
+          and not heartbeat(reset["modified_at"])["strategy"]["config_options"], "Policy reset was not acknowledged")
+    qa.admin("strategy/delete", {"id": policy})
+    check(qa.admin(effective) is None, "Deleted policy still applies to the synthetic device")
+    print("PASS  partial policy edits, delivery revision, explicit reset and acknowledgement", flush=True)
+
+
 def check_device(qa, call, stamp, username, stations, policy):
     # Never delete the first QA device. It owns previous audit and personal address book fixtures.
     device = str(100000000 + secrets.randbelow(800000000))
@@ -409,6 +444,7 @@ def check_device(qa, call, stamp, username, stations, policy):
         check(qa.admin(effective)["source"] == source, f"Missing {source} policy assignment")
         call(46, "strategies", "unassign", option, value)
     check(qa.admin(effective) is None, "Policy still assigned")
+    check_policy_edits(qa, stamp, device, device_uuid, effective)
 
     check_book(call, stamp, username, device)
     call(20, "device-groups", "remove-devices", "--name", stations, "--ids", device)
