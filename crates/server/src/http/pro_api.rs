@@ -85,74 +85,81 @@ pub async fn devices(
     else {
         return resp::error("Permission denied");
     };
-    let page = q.page.unwrap_or(1).max(1);
-    let page_size = q.page_size.unwrap_or(30).max(1);
-    let Ok(peers) = peer::Entity::find()
+    let (page, size) = services::paginate(
+        q.page.unwrap_or(1),
+        q.page_size.unwrap_or(30).max(1),
+    );
+    let backend = state.db.get_database_backend();
+    let mut query = peer::Entity::find()
         .filter(scope.device_filter())
+        .join(
+            JoinType::LeftJoin,
+            peer::Entity::belongs_to(user::Entity)
+                .from(peer::Column::UserId)
+                .to(user::Column::Id)
+                .into(),
+        )
+        .join(
+            JoinType::LeftJoin,
+            user::Entity::belongs_to(group::Entity)
+                .from(user::Column::GroupId)
+                .to(group::Column::Id)
+                .into(),
+        )
+        .join(
+            JoinType::LeftJoin,
+            peer::Entity::belongs_to(device_group::Entity)
+                .from(peer::Column::GroupId)
+                .to(device_group::Column::Id)
+                .into(),
+        )
+        .column_as(user::Column::Username, "user_name")
+        .column_as(group::Column::Name, "group_name")
+        .column_as(device_group::Column::Name, "device_group_name");
+    for filter in [
+        device_filter(backend, peer::Column::Id, q.id.as_deref(), false),
+        device_filter(backend, peer::Column::Hostname, q.device_name.as_deref(), false),
+        device_filter(backend, peer::Column::Username, q.device_username.as_deref(), false),
+        device_filter(backend, user::Column::Username, q.user_name.as_deref(), false),
+        device_filter(backend, group::Column::Name, q.group_name.as_deref(), true),
+        device_filter(backend, device_group::Column::Name, q.device_group_name.as_deref(), true),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        query = query.filter(filter);
+    }
+    let Ok(total) = query.clone().count(&state.db).await else {
+        return resp::error("Unable to count devices");
+    };
+    let Ok(rows) = query
         .order_by_desc(peer::Column::RowId)
+        .offset((page - 1) * size)
+        .limit(size)
+        .into_model::<DeviceRow>()
         .all(&state.db)
         .await
     else {
         return resp::error("Unable to load device directory");
     };
-    let users = user::Entity::find()
-        .all(&state.db)
-        .await
-        .unwrap_or_default();
-    let groups = group::Entity::find()
-        .all(&state.db)
-        .await
-        .unwrap_or_default();
-    let dgroups = device_group::Entity::find()
-        .all(&state.db)
-        .await
-        .unwrap_or_default();
-    let user_names: std::collections::HashMap<i32, String> =
-        users.iter().map(|u| (u.id, u.username.clone())).collect();
-    let user_group_ids: std::collections::HashMap<i32, i32> =
-        users.into_iter().map(|u| (u.id, u.group_id)).collect();
-    let group_names: std::collections::HashMap<i32, String> =
-        groups.into_iter().map(|g| (g.id, g.name)).collect();
-    let dgroup_names: std::collections::HashMap<i32, String> =
-        dgroups.into_iter().map(|g| (g.id, g.name)).collect();
-
-    let filtered: Vec<ProDevice> = peers
+    let devices = rows
         .into_iter()
-        .map(|p| {
-            let user_name = user_names.get(&p.user_id).cloned().unwrap_or_default();
-            let group_name = user_group_ids
-                .get(&p.user_id)
-                .and_then(|group_id| group_names.get(group_id))
-                .cloned()
-                .unwrap_or_default();
-            let device_group_name = dgroup_names.get(&p.group_id).cloned().unwrap_or_default();
+        .map(|row| {
+            let p = row.device;
             ProDevice {
                 guid: peer_guid(&p),
                 id: p.id,
                 device_name: p.hostname,
-                user_name,
-                group_name,
-                device_group_name,
+                user_name: row.user_name.unwrap_or_default(),
+                group_name: row.group_name.unwrap_or_default(),
+                device_group_name: row.device_group_name.unwrap_or_default(),
                 device_username: p.username,
                 last_online: iso_from_unix(p.last_online_time),
                 status: p.status,
             }
         })
-        .filter(|d| matches_like(&d.id, q.id.as_deref()))
-        .filter(|d| matches_like(&d.device_name, q.device_name.as_deref()))
-        .filter(|d| matches_like(&d.user_name, q.user_name.as_deref()))
-        .filter(|d| group_matches(&d.group_name, q.group_name.as_deref()))
-        .filter(|d| group_matches(&d.device_group_name, q.device_group_name.as_deref()))
-        .filter(|d| matches_like(&d.device_username, q.device_username.as_deref()))
-        .collect();
-    let total = filtered.len() as i64;
-    let start = usize::try_from((page - 1).saturating_mul(page_size)).unwrap_or(usize::MAX);
-    let rows: Vec<ProDevice> = filtered
-        .into_iter()
-        .skip(start)
-        .take(usize::try_from(page_size).unwrap_or(usize::MAX))
-        .collect();
-    resp::data_response(total, rows)
+        .collect::<Vec<_>>();
+    resp::data_response(total as i64, devices)
 }
 
 pub async fn device_disable(
@@ -1321,26 +1328,46 @@ fn peer_guid(p: &peer::Model) -> String {
     }
 }
 
-fn group_matches(value: &str, pattern: Option<&str>) -> bool {
-    match pattern.map(str::trim) {
-        Some(name) if !name.is_empty() && name != "-" && !name.contains('%') => value == name,
-        _ => matches_like(value, pattern),
-    }
+#[derive(FromQueryResult)]
+struct DeviceRow {
+    #[sea_orm(nested)]
+    device: peer::Model,
+    user_name: Option<String>,
+    group_name: Option<String>,
+    device_group_name: Option<String>,
 }
 
-fn matches_like(value: &str, pattern: Option<&str>) -> bool {
-    let Some(pattern) = pattern.map(str::trim).filter(|v| !v.is_empty()) else {
-        return true;
-    };
+fn device_filter(
+    backend: DatabaseBackend,
+    column: impl ColumnTrait,
+    pattern: Option<&str>,
+    group: bool,
+) -> Option<Condition> {
+    use sea_orm::sea_query::{Alias, Expr, Func};
+    let pattern = pattern.map(str::trim).filter(|p| !p.is_empty())?;
     if pattern == "-" {
-        return value.is_empty();
+        return Some(
+            Condition::any()
+                .add(column.is_null())
+                .add(services::exact_device_id_eq(backend, column, "")),
+        );
     }
+    if group && !pattern.contains('%') {
+        return Some(services::exact_device_id_eq(backend, column, pattern));
+    }
+    // The scripts use % around a case-sensitive literal, not SQL wildcards.
     let needle = pattern.trim_matches('%');
-    if pattern.contains('%') {
-        value.contains(needle)
-    } else {
-        value == needle || value.contains(needle)
+    if needle.is_empty() {
+        return None;
     }
+    let function = match backend {
+        DatabaseBackend::Postgres => "STRPOS",
+        _ => "INSTR",
+    };
+    let position = Func::cust(Alias::new(function))
+        .arg(services::exact_device_id(backend, column.as_column_ref()))
+        .arg(Expr::val(needle));
+    Some(Condition::all().add(Expr::expr(position).gt(0)))
 }
 
 fn iso_from_unix(ts: i64) -> String {

@@ -198,6 +198,55 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
 }
 
 #[tokio::test]
+async fn script_device_pages_preserve_literal_filters_and_unassigned_devices() {
+    let state = fixture().await;
+    script(&state, "POST", USERS, json!({"name":"Team"})).await;
+    script(&state, "POST", DEVICES, json!({"name":"Lab_1"})).await;
+    for (id, host, group) in [
+        ("comp-01", "Desk_2", 1),
+        ("comp-02", "Desk_2", 1),
+        ("comp%a", "DeskX2", 0),
+    ] {
+        peer::ActiveModel {
+            id: Set(id.into()),
+            username: Set("Alice".into()),
+            hostname: Set(host.into()),
+            group_id: Set(group),
+            user_id: Set(group),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    let page = script(
+        &state,
+        "GET",
+        "/api/devices?id=comp-&device_name=%25Desk_2%25&device_username=Alice&user_name=user-1&group_name=Team&device_group_name=Lab_1&current=2&pageSize=1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["total"], 2, "{page}");
+    assert_eq!(page["data"][0]["id"], "comp-01");
+    assert_eq!(page["data"][0]["user_name"], "user-1");
+    assert_eq!(page["data"][0]["group_name"], "Team");
+    assert_eq!(page["data"][0]["device_group_name"], "Lab_1");
+    for (query, total) in [
+        ("device_name=Desk_2", 2),
+        ("device_name=desk_2", 0),
+        ("id=comp%25a", 1),
+        ("group_name=Te", 0),
+        ("device_group_name=%25ab%25", 2),
+        ("user_name=-&group_name=-", 1),
+        ("device_group_name=-", 2),
+        ("device_group_name=%25", 4),
+    ] {
+        let page = script(&state, "GET", &format!("/api/devices?{query}"), Value::Null).await;
+        assert_eq!(page["total"], total, "{query}: {page}");
+    }
+}
+
+#[tokio::test]
 async fn script_shared_address_book_names_and_unsupported_shared_passwords_are_explicit() {
     let state = fixture().await;
     for bad in ["3-3-invalid", "3-3-1-extra"] {
