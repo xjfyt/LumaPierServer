@@ -47,6 +47,16 @@ bash deploy/offline.sh
 - 每台机器都重新导入归档，验证启动、数据库类型、客户端脚本、邮件测试接收器、Web 资源、备份与恢复。只有通过的目标才生成可下载包和校验文件，默认保留 14 天。未自动创建发行版，也不推送镜像仓库。
 - 上游 `build.yml` 用于手动编译独立服务，缺少完整部署所需的信令和数据库镜像。
 
+### 2、单独复核代理样例
+
+在安装了 Nginx、OpenSSL、Python 3 的 Linux 测试机上使用普通账号。保留回环访问，在全新独立实例将端口前缀设为 381，`LP_PUBLIC_API=https://desk.example.org`、`LP_WS_ID=wss://desk.example.org/ws/id`、`LP_WS_RELAY=wss://desk.example.org/ws/relay`，保持其他地址为回环。启动后从仓库根目录运行。
+
+```bash
+python3 tools/verify-proxy.py --qa-prefix 381
+```
+
+脚本在临时目录生成一次性证书，以本地高端口单独运行 Nginx。连接限定为回环并核对证书域名、控制台、Web 客户端配置、信令和中继的 HTTP 101 响应。无需访问外部 DNS，不修改系统代理。实际配置方式见[同机代理手册](../03-config/02-proxy.md)。
+
 ## 三、Windows x64
 
 在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/01-windows.md)执行以下命令。

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $docs = Join-Path $root 'docs'
 $index = 'docs/README.md'
-$files = @('README.md', 'README.zh-CN.md', 'AGENTS.md', $index, 'docs/00-doc-rules.md')
+$files = @('README.md', 'README.zh-CN.md', 'AGENTS.md', $index, 'docs/00-doc-rules.md', 'docs/assets/README.md')
 
 # Older upstream guides are still used by the web build. Only check LumaPier's numbered tree.
 foreach ($directory in Get-ChildItem -LiteralPath $docs -Directory) {

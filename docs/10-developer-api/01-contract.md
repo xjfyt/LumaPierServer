@@ -24,6 +24,9 @@
 | `POST /api/server/authorize-connection` | 信令对目标 id 复核。返回 allowed，控制限制非空时附 control_permissions |
 | `GET /api/admin/overview` | 活动连接快照、用户和平台总量、近七日 activity。日期与 `/api/admin/config/admin` 的 `audit_timezone` 一致。部署默认为上海，无效或缺失时区按 UTC |
 | `GET /api/admin/backups` | 管理员读取 `database` 和 `deployment_backup`，响应禁止缓存。非 PostgreSQL 返回空摘要，旧字段 `sqlite` 继续保留 |
+| `POST /api/admin/diagnostics/run` | 完整管理员发起只读检查，PostgreSQL 部署可附带 `capacity`。默认阈值和字段见下文 |
+| `GET /api/admin/deployment_event/list` | 完整管理员按令牌编号和设备查询登记与分配记录。返回字段仅限 `id`、`token_id`、`peer_id`、`action`、`result`、`created_at` |
+| `GET /api/admin/peer/effective-strategy/{row_id}` | 完整管理员按设备行号读取当前策略，命中时附带投递状态，停用或未命中时仍为 null |
 | `GET /api/admin/client-bundle/status` 与 `GET /api/admin/client-bundle/windows-x64` | 管理员读取可用状态和公开配置，下载响应带 `X-Checksum-SHA256`，禁止缓存 |
 | `/api/audits/{conn,file,alarm,console}` | 原版脚本的四类审计。控制台还提供登录日志和 CSV |
 
@@ -58,6 +61,41 @@
 
 这里表示最近一次成功备份，不能证明归档仍在、可解密或已恢复。接口不接收路径，禁止通过 `POST /api/admin/backups/run` 操作 PostgreSQL。请在主机按[运维手册](../05-maintenance/01-recovery.md)备份。
 
+### 3、组织和设备
+
+完整管理员使用 `POST /api/admin/user/batch-group` 调整用户组，或使用 `POST /api/admin/peer/batch-group` 调整设备组。提交时保留加载列表时的原分组。数组内 `id` 是用户列表的 `id` 或设备列表的 `row_id`。顶层 `group_id` 为目标，0 表示未分组。
+
+```json
+{"group_id":3,"members":[{"id":12,"group_id":2},{"id":17,"group_id":3}]}
+```
+
+一批 1 至 100 项，编号不能重复。用户列表以 `can_batch_group` 标出普通用户，服务器提交时再次核对身份、分组和成员资格。原组过期、目标消失或含保护账号时整批失败。成功的 `data.updated` 只统计实际变化，示例中第二项不变，结果为 1。设备所有者不变。重新读取列表并核对新的授权范围。
+
+部署记录列表接受 `page`、`page_size`（最多 100）、`token_id`（0 为未关联）、`peer_id`（精确设备 ID）、`action`（`deploy` 或 `assign`）、`result`（`OK`、`ERROR`、`UNAUTHORIZED`、`INVALID_INPUT`、`ID_TAKEN`）和审计日期 `from`、`to`。按记录编号降序，历史空设备 ID 保留。不要传令牌原文。
+
+非空的生效策略响应保留 `id`、`name`、`source`、`revision` 并增加 `delivery`。旧服务缺少该字段时按未知处理。
+
+| `delivery.state` | `changed_at` 与含义 |
+| --- | --- |
+| `unknown` | null，旧记录没有观察结果 |
+| `waiting` | null，当前版本还没有匹配的投递记录 |
+| `offered` | 服务端已提供该版本的时间，客户端仍在报告其他版本 |
+| `reported` | 服务端首次观察到本轮版本匹配的时间，无法逐项判定终端应用效果 |
+
+时间按服务端 UTC 序列化。连续相同回报保留原时间。数据库版本 294 在 `strategy_delivery` 添加三个可空字段，保留历史托管键和策略写锁记录。
+
+### 4、精确导出与容量诊断
+
+在 `GET /api/admin/{login_log,console-audit,audit_conn,audit_file,audit_alarm}/export` 保留原筛选参数，可追加 `ids=42,39` 指定本页 1 至 100 个互异正整数。告警使用列表的 `row_id`，其他四类使用 `id`。服务端在同一权限及筛选范围内核对，任一条已失效就返回业务错误 101。按选择导出时客户端必须同时确认 `Content-Type: text/csv` 和 `X-Audit-Export-Scope: selected`。省略 `ids` 时沿用跨页导出，单次最多 1,000 行和 8 MiB。
+
+启用[容量诊断](../05-maintenance/02-operations.md)后，`capacity` 包含当前数据库占用 `database_bytes`、预警线 `threshold_mib` 与 `volumes`。每项包含 `kind`、`available_bytes`、`total_bytes`、`status`。状态为 `ok`、`low` 或 `unknown`。无法测量时对应字节数为 null。接口不返回宿主机路径。关闭功能或数据库类型不适用时整体省略 `capacity`。
+
+### 5、通知投递
+
+完整管理员请求 `GET /api/admin/webhook/deliveries?summary=true&page=1&page_size=20`。可用正整数 `subscription_id` 指定规则，`status` 支持 `pending`、`sending`、`success`、`failed`。状态为空时不筛选，非法值返回业务错误 101。摘要模式每页最多 100 条，响应禁止缓存。
+
+摘要只返回事件与订阅标识、规则名、渠道、状态、HTTP 状态码、尝试次数、时间及错误分类。删除订阅后旧记录保留，规则名可为空。`delivered_at` 为 Unix 秒，0 表示还没有结束时间。只有已尝试并待重试的记录才给出 `next_retry_at`。未传 `summary=true` 的旧接口保留原详细字段，可能包含业务正文，不应写入公开日志。
+
 ## 三、重现原版脚本联调
 
 使用一个全新的独立部署目录，端口前缀 251，主库 PostgreSQL。测试机隔离且回环可访问，已克隆受信的 [RustDesk 基线脚本](https://github.com/xjfyt/lumapier/tree/c0640735cf9efd83924f974d0eda8e614519b7ba/res)。测试会创建管理员、合成账号、设备及策略，并在测试组内修改和删除记录。
@@ -69,6 +107,8 @@ python3 -m venv /tmp/lumapier-qa-env
 ```
 
 脚本检查回环、高端口和空库状态。仅在已隔离的测试网络，存在名为 `lumapier-qa-mail`、端口 1025、禁止向外投递的收件器时，首次运行附加 `--qa-mail-sink`。默认跳过邀请，完整验证时使用另一个全新实例。原始脚本以进程内入口执行，账号和临时会话不出现在操作系统命令行或结果中。
+
+可选的 `--qa-notification-sink` 只适用于相同的独立空库。按[镜像检查脚本](../../tools/verify-image.sh)先在私有测试网络启动[一次性回调接收器](../../tools/smoke_notifications.py)。主机名和网络别名都用 `lumapier-qa-notify`，不要发布端口。检查两次成功回执、一次拒收、按状态和规则翻页、删除后历史与摘要字段。只有测试规则与合成数据参与。
 
 ## 四、浏览器联调
 
@@ -82,7 +122,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 缺少本地收件器时把 `LUMAPIER_QA_MAILPIT=1` 换成 `LUMAPIER_QA_SKIP_MAIL=1`。此时结果须注明跳过了邀请。仅在容器共享同一隔离测试网络命名空间时使用 `LUMAPIER_QA_PORT=21114`。脚本拒绝已初始化实例，不输出身份信息、原始页面或截图。[镜像验证流程](../../tools/verify-image.sh)提供从空白运行器开始的完整步骤。
 
-若要验证备份页，在第二套新部署初始化管理员之前先按手册运行一次 `bash backup.sh`。确认目录中只有这一份归档，将 `stat -c %s backups/*.tar.gz` 取得的字节数作为 `LUMAPIER_QA_BACKUP_BYTES` 传给浏览器测试。脚本核对接口返回的时间、大小和页面只读状态。
+若要验证备份页，在第二套新部署初始化管理员之前先按手册运行一次 `bash backup.sh`。确认目录中只有这一份归档，将 `stat -c %s backups/*.tar.gz` 取得的字节数作为 `LUMAPIER_QA_BACKUP_BYTES` 传给浏览器测试。脚本核对时间、大小、页面只读状态、数据库占用和六个目录的容量。请保留正数预警线。浏览器还检查批量移组预览、受保护账号、五类筛选导出和管理、登录日志的本页条目顺序。
 
 ## 五、证据含义
 

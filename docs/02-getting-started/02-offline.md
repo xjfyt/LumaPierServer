@@ -62,4 +62,4 @@ curl -fsS http://127.0.0.1:21114/health
 | 管理页可打开，其他主机不能登录 | 检查客户端 API 地址和回环转发。多人使用时按需配置 HTTPS、WSS 和访问范围 |
 | 已有业务数据 | 按[备份、恢复和升级手册](../05-maintenance/01-recovery.md)在另一目录验证恢复，再决定切换 |
 
-[返回文档中心](../README.md)
+[日常巡检与容量管理](../05-maintenance/02-operations.md) · [返回文档中心](../README.md)

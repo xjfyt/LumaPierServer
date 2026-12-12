@@ -1,0 +1,54 @@
+# Load in the http context. Replace the example domain, certificate paths and both networks.
+server {
+    listen 443 ssl;
+    server_name desk.example.org;
+    ssl_certificate /etc/nginx/certs/desk.example.org/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/desk.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    if ($host != desk.example.org) { return 404; }
+    access_log off;
+    allow 192.0.2.0/24;
+    deny all;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Connection "";
+
+    location = /health { return 404; }
+    location = /metrics { return 404; }
+    location ^~ /api/server/ { return 404; }
+
+    location ^~ /_admin {
+        allow 192.0.2.0/28;
+        deny all;
+        proxy_pass http://127.0.0.1:21114;
+    }
+    location ^~ /api/admin {
+        allow 192.0.2.0/28;
+        deny all;
+        proxy_pass http://127.0.0.1:21114;
+    }
+
+    location = /ws/id {
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_pass http://127.0.0.1:21118/;
+    }
+    location = /ws/relay {
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_pass http://127.0.0.1:21119/;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:21114;
+    }
+}

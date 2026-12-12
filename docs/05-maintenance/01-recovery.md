@@ -26,6 +26,8 @@ ls -lh backups
 
 管理员打开「系统设置 > 备份」，点击「刷新」。时间按配置的时区显示。控制台只读取完成时间和字节数，无法从浏览器下载数据库或启动宿主机备份。
 
+![隔离实例的 PostgreSQL 备份状态和最近一次完成时间](../assets/backup.png)
+
 | 管理台状态 | 含义与处理 |
 | --- | --- |
 | 上次备份已校验 | 脚本完成时已检查转储清单和归档摘要。再次使用前仍需核验原件并演练恢复 |
@@ -101,4 +103,4 @@ docker compose exec -T postgres psql -X -U lumapier -d lumapier -v ON_ERROR_STOP
 
 优先看脱敏的状态码。避免直接分享 Compose 完整配置、带参数请求、登录日志和数据库备份。
 
-[返回文档中心](../README.md)
+[日常巡检与容量管理](02-operations.md) · [返回文档中心](../README.md)

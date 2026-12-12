@@ -17,10 +17,14 @@ on:
       - web/**
       - tools/smoke_*.py
       - tools/verify-image.sh
+      - tools/verify-proxy.py
       - tools/console-smoke/**
       - docs/02-getting-started/02-offline.md
       - docs/03-config/01-network.md
+      - docs/03-config/02-proxy.md
       - docs/05-maintenance/01-recovery.md
+      - docs/05-maintenance/02-operations.md
+      - docs/assets/backup.png
       - docs/self-signed-client.*.md
   workflow_dispatch:
 

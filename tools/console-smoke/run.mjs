@@ -154,6 +154,22 @@ async function grants(page) {
     await finish(page);
     await row(page, name).waitFor();
   }
+  stage = "user group move and recheck";
+  assert.ok(await row(page, admin.name).getByRole("checkbox", { name: /^选择移组/ }).isDisabled());
+  await row(page, member.name).getByRole("checkbox", { name: /^选择移组/ }).click();
+  await button(page, "批量移组").click();
+  const target = panel.getByRole("combobox");
+  const option = target.locator("option").filter({ hasText: team });
+  await option.waitFor({ state: "attached" });
+  await target.selectOption(await option.getAttribute("value"));
+  await panel.getByText("将移动 1 项，跳过已在目标组中的 0 项。", { exact: true }).waitFor();
+  const [moved] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/admin/user/batch-group"),
+    finish(page, "确认移组（1 项）"),
+  ]);
+  assert.equal((await moved.json()).data.updated, 1);
+  await row(page, member.name).getByText(team, { exact: true }).waitFor();
+  console.log("PASS  group move confirmation, protected administrator and refreshed membership");
   stage = "direct grant and reciprocal revocation";
   await button(row(page, member.name), "连接权限").click();
   await panel.getByText("预览连接权限", { exact: true }).click();

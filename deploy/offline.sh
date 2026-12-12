@@ -31,11 +31,12 @@ trap 'rm -rf -- "$stage"' EXIT
 bundle="$stage/$name"
 mkdir "$bundle"
 git archive "$revision" -- LICENSE deploy/{.gitattributes,.gitignore,prepare.sh,compose.yaml,init-db.sql,backup.sh,restore.py,install-client.sh} \
-    docs/{02-getting-started/02-offline,03-config/01-network,05-maintenance/01-recovery}.md | tar -x -C "$bundle"
+    deploy/nginx.conf.example docs/{02-getting-started/02-offline,03-config/01-network,03-config/02-proxy,05-maintenance/01-recovery,05-maintenance/02-operations}.md \
+    docs/assets/backup.png | tar -x -C "$bundle"
 printf '%s\n' "$tag" >"$bundle/deploy/image.txt"
 printf '%s\n' "$revision" >"$bundle/REVISION"
 printf '# 光渡 LumaPier · Linux %s\n\n[离线部署、验收和升级](docs/02-getting-started/02-offline.md) · [源码](https://github.com/xjfyt/lumapier-server/tree/%s)\n' "$arch" "$revision" >"$bundle/README.md"
-printf '# 光渡离线手册\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
+printf '# 光渡离线手册\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [HTTPS 和 WSS](03-config/02-proxy.md) · [巡检与容量](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
 docker image save "$tag" "$postgres" | gzip -1 >"$bundle/images.tar.gz"
 (cd "$bundle" && sha256sum images.tar.gz > images.tar.gz.sha256)
 tar -C "$stage" -cf - "$name" | gzip -1 >"$stage/$name.tar.gz"

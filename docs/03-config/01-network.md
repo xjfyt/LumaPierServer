@@ -31,6 +31,8 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查欢迎页地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
 
+在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、两条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
+
 ## 三、部署参数
 
 在部署目录编辑 `.env`，用 `docker compose config --quiet` 检查，再执行 `docker compose up -d --wait`。同名环境变量可能覆盖文件值。命令行中避免打印整份配置。
@@ -45,6 +47,7 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 | `LP_IMAGE` | 源码包默认 `lumapier-server:local`，离线包读取 `image.txt` | 切换时保留旧标签，并核对架构和完整提交号 |
 | `COMPOSE_PROJECT_NAME` | 新部署为 `lumapier-前缀`，恢复时独立生成 | 旧实例保持原项目名，避免同时启动两个项目挂载同一份数据 |
 | `LP_UID`、`LP_GID` | 准备或恢复时的宿主用户与组号 | 应用容器借此写入挂载目录。旧配置缺省为 0，PostgreSQL 使用自身账号 |
+| `LP_STORAGE_MIN_MIB` | 默认 1024，单位 MiB，0 关闭 | [诊断页容量预警](../05-maintenance/02-operations.md)按应用挂载目录逐项测量，数据库卷需要另查 |
 
 服务端镜像按实际平台加载。容器内端口恒定，`LP_PREFIX` 只决定宿主端口和默认下发地址。修改地址后重新导出配置，已分发的文件不会自动变更。
 

@@ -17,6 +17,20 @@ work=$(mktemp -d "$RUNNER_TEMP"/lumapier-roundtrip-XXXXXXXX)
 tar -C "$work" -xzf "release-packages/$name.tar.gz"
 cd "$work/$name"
 [[ $(cat REVISION) == "$revision" && ! -e deploy/.env && ! -e deploy/state && ! -e deploy/client ]]
+python3 - <<'PY'
+from pathlib import Path
+import re
+from urllib.parse import unquote, urlsplit
+
+root = Path.cwd().resolve()
+for page in [root / 'README.md', *root.glob('docs/**/*.md')]:
+    for link in re.findall(r'\]\(([^)\s]+)\)', page.read_text(encoding='utf-8')):
+        url = urlsplit(link)
+        if not url.scheme and url.path:
+            target = (page.parent / unquote(url.path)).resolve()
+            assert target.is_relative_to(root) and target.is_file(), (page.name, link)
+print('PASS  offline guide, screenshots and configuration links')
+PY
 sha256sum --check images.tar.gz.sha256
 docker image load --input images.tar.gz
 app=$(cat deploy/image.txt)
@@ -30,7 +44,9 @@ cd deploy
 bash prepare.sh 127.0.0.1 127.0.0.1 321
 docker compose config --quiet
 mail=
+notify=
 cleanup() {
+    if [[ -n $notify ]]; then docker stop --timeout 5 "$notify" >/dev/null || true; fi
     if [[ -n $mail ]]; then docker stop --timeout 5 "$mail" >/dev/null || true; fi
     docker compose down --timeout 20
 }
@@ -40,7 +56,17 @@ docker compose up --pull never -d --wait --wait-timeout 120
 [[ $(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(docker compose ps -q postgres)") == 0 ]]
 mailpit=axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
 mail=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-mail "$mailpit")
-python3 -B "$repo/tools/smoke_console.py" --empty-qa-port 32114 --rustdesk-res "$scripts" --qa-mail-sink
+notify=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-notify \
+    --hostname lumapier-qa-notify --user 65534:65534 --read-only --cap-drop ALL --memory 128m \
+    --mount "type=bind,src=$repo/tools/smoke_notifications.py,dst=/qa.py,readonly" \
+    python:3.12-slim python -Bu /qa.py --serve)
+for _ in {1..30}; do
+    if docker logs "$notify" | grep -qx READY; then break; fi
+    sleep 1
+done
+docker logs "$notify" | grep -qx READY
+python3 -B "$repo/tools/smoke_console.py" --empty-qa-port 32114 --rustdesk-res "$scripts" \
+    --qa-mail-sink --qa-notification-sink
 python3 - <<'PY'
 import gzip, json, os, re, urllib.request
 def get(path):
@@ -109,6 +135,7 @@ cmp state/signal/id_ed25519.pub "$work/restored/state/signal/id_ed25519.pub"
 cleanup
 trap - EXIT
 mail=
+notify=
 cd "$work/restored"
 trap cleanup EXIT
 docker compose up --pull never -d --wait --wait-timeout 120
