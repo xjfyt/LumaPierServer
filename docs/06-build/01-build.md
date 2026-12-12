@@ -61,4 +61,29 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 原版 RustDesk 运行程序具有上游签名，光渡 WPF 启动器为本地编译、未签名。管理员提供的压缩包摘要只能用于一致性检查，不能替代可靠的来源和发布者核验。自有签名的源码定制是[另一条构建流程](../self-signed-client.zh-CN.md)。
 
+## 四、补跑三个需要外部环境的测试
+
+工作区默认跳过三项。运行前确认测试输出中每条用例都有 `1 passed`，仅看命令的退出码可能漏掉过滤条件写错的情况。
+
+1. **OpenLDAP**。在隔离 Linux 环境准备 `slapd`、`slapadd`、`ldapwhoami`、Python 3 和 OpenSSL。Debian 的 MDB 后端是动态模块，使用下列路径。若使用静态编入 MDB 的版本，去掉 `LDAP_TEST_MODULE_DIR`。脚本只监听回环，使用临时目录、证书和测试用户，退出时清理。
+
+```bash
+LDAP_TEST_SCHEMA_DIR=/etc/ldap/schema LDAP_TEST_MODULE_DIR=/usr/lib/ldap \
+  bash crates/server/tests/fixtures/ldap.sh
+```
+
+2. **Windows 基础包**。先完成第三节的来源及 SHA-256 校验，只读挂载含 ZIP 和摘要的目录到 `/artifacts`。用例检查写入预配后原有条目和配置，不能用已经写入连接信息的包作输入。
+
+```bash
+LUMAPIER_TEST_BUNDLE_DIR=/artifacts cargo test --locked -p rustdesk-console \
+  http::client_bundle::tests::mounted_windows_release -- --ignored --exact
+```
+
+3. **兼容性测试**。如需复查历史 MariaDB 排序规则，在断网临时环境中准备一次性空库。仅向测试进程传入 `RUSTDESK_AUDIT_DEVICES_TEST_DATABASE_URL`，运行后销毁测试库。此用例用临时表验证大小写不同的设备 ID 不会串名。日常部署和镜像验收均使用 PostgreSQL。
+
+```bash
+cargo test --locked -p rustdesk-console \
+  services::audit_devices::tests::exact_device_ids_survive_case_insensitive_mariadb_collation -- --ignored --exact
+```
+
 [返回文档中心](../README.md)

@@ -6,6 +6,11 @@ slapd="${LDAP_TEST_BIN_DIR:+$LDAP_TEST_BIN_DIR/}slapd"
 slapadd="${LDAP_TEST_BIN_DIR:+$LDAP_TEST_BIN_DIR/}slapadd"
 ldapwhoami="${LDAP_TEST_BIN_DIR:+$LDAP_TEST_BIN_DIR/}ldapwhoami"
 schema="${LDAP_TEST_SCHEMA_DIR:-/etc/openldap/schema}"
+mdb=
+if [[ -n ${LDAP_TEST_MODULE_DIR:-} ]]; then
+    test -f "$LDAP_TEST_MODULE_DIR/back_mdb.so"
+    mdb="moduleload $LDAP_TEST_MODULE_DIR/back_mdb.so"
+fi
 
 fixture="$(mktemp -d)"
 cleanup() {
@@ -39,6 +44,7 @@ argsfile $fixture/slapd.args
 TLSCACertificateFile $fixture/ca.pem
 TLSCertificateFile $fixture/server.pem
 TLSCertificateKeyFile $fixture/server.key
+$mdb
 database mdb
 suffix "dc=example,dc=test"
 rootdn "cn=fixture,dc=example,dc=test"
@@ -89,7 +95,7 @@ export LDAP_TEST_CA="$fixture/ca.pem"
 server_pid=$!
 for attempt in {1..30}; do
     if "$ldapwhoami" -x -H "$LDAP_TEST_PLAIN" -o nettimeout=1 >/dev/null 2>&1; then
-        cargo test -p rustdesk-console services::ldap::tests::ldap_openldap_loopback -- --ignored --exact 2>&1 | tee "$fixture/test.log"
+        cargo test --locked -p rustdesk-console services::ldap::tests::ldap_openldap_loopback -- --ignored --exact 2>&1 | tee "$fixture/test.log"
         # The harness filters by full module name when --exact is specified.
         grep -F '1 passed; 0 failed' "$fixture/test.log"
         exit
