@@ -97,7 +97,12 @@ struct DeliverySummary {
 }
 
 impl DeliverySummary {
-    fn view(self) -> Value {
+    fn view(mut self) -> Value {
+        // While a retry is in flight, the stored outcome belongs to the previous attempt.
+        if self.status == webhook_delivery::STATUS_SENDING {
+            self.status_code = 0;
+            self.error.clear();
+        }
         // Legacy errors may include provider text. Only expose known categories.
         let error = match self.error.as_str() {
             "" if self.status != webhook_delivery::STATUS_FAILED => "",

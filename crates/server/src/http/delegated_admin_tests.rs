@@ -465,11 +465,12 @@ async fn notification_history_filters_and_summarizes_without_message_bodies() {
         ),
         (2, "pending", 0, ""),
         (2, "pending", 1, "notification request timed out"),
-        (2, "sending", 2, ""),
+        (2, "sending", 2, "previous HTTP error"),
     ] {
         webhook_delivery::ActiveModel {
             subscription_id: Set(subscription),
             status: Set(status.into()),
+            status_code: Set(if status == "sending" { 503 } else { 0 }),
             attempt: Set(attempt),
             error: Set(error.into()),
             execute_at: Set(1700000000),
@@ -508,6 +509,8 @@ async fn notification_history_filters_and_summarizes_without_message_bodies() {
     assert!(!rows.to_string().contains("private-"));
     assert!(rows[0].get("request_body").is_none() && rows[0].get("response_body").is_none());
     assert!(rows[0]["next_retry_at"].is_null());
+    assert_eq!(rows[0]["status_code"], 0);
+    assert_eq!(rows[0]["error"], "");
     assert_eq!(rows[1]["next_retry_at"], 1700000000);
     assert_eq!(rows[1]["error"], "timeout");
     assert!(rows[2]["next_retry_at"].is_null());
@@ -516,6 +519,8 @@ async fn notification_history_filters_and_summarizes_without_message_bodies() {
     assert_eq!(rows[4]["error"], "connection");
     assert_eq!(rows[5]["error"], "");
     let (_, legacy) = request(&app, "GET", path, 1, Value::Null).await;
+    assert_eq!(legacy["data"]["list"][0]["status_code"], 503);
+    assert_eq!(legacy["data"]["list"][0]["error"], "previous HTTP error");
     assert_eq!(legacy["data"]["list"][0]["request_body"], "private-payload");
     assert_eq!(
         legacy["data"]["list"][0]["response_body"],
