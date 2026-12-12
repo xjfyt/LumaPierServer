@@ -3596,7 +3596,7 @@ pub(super) fn audit_export_response(
             response
         }
         Err(audit::ExportError::Limit) => resp::fail(101, state.tr(lang, "AuditExportLimit")),
-        Err(err @ audit::ExportError::SelectionChanged) => resp::fail(101, err.to_string()),
+        Err(audit::ExportError::SelectionChanged) => resp::fail(101, state.tr(lang, "AuditSelectionChanged")),
         Err(err) => {
             tracing::warn!(error = %err, "audit export failed");
             resp::fail(101, state.tr(lang, "AuditExportFailed"))

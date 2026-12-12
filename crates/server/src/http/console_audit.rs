@@ -28,7 +28,7 @@ pub(crate) struct AuditDates(pub audit::TimeWindow);
 impl FromRequestParts<AppState> for audit::ExportSelection {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Response> {
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         #[derive(Deserialize)]
         struct Selection {
             ids: Option<String>,
@@ -36,7 +36,10 @@ impl FromRequestParts<AppState> for audit::ExportSelection {
         Query::<Selection>::try_from_uri(&parts.uri)
             .ok()
             .and_then(|Query(form)| Self::parse(form.ids.as_deref()))
-            .ok_or_else(|| resp::fail(101, "Select 1 to 100 distinct audit record IDs"))
+            .ok_or_else(|| {
+                let lang = parts.headers.get("Accept-Language").and_then(|v| v.to_str().ok());
+                resp::fail(101, state.tr(lang.unwrap_or_default(), "AuditSelectionInvalid"))
+            })
     }
 }
 
