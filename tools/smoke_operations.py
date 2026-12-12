@@ -230,6 +230,21 @@ def reject_mixed_batch(qa, method, path, body):
     check(response.status_code == 400 and response.json().get("error"), "Mixed batch was not rejected")
 
 
+def check_log_batch(qa, resource, query, field, synthetic_id):
+    path = f"{resource}/list{query}"
+    current = qa.admin(path)
+    check(current["total"] == 1 and current["list"][0][field] == synthetic_id,
+          "Refusing to modify a log outside the synthetic fixture")
+    row_id = current["list"][0]["id"]
+    action = f"{resource}/batchDelete"
+    rejected = qa.request("/api/admin/" + action, {"ids": [row_id, 2147483647]}, admin=True)
+    retained = qa.admin(path)
+    check(rejected["code"] == 101 and retained["total"] == 1 and retained["list"][0]["id"] == row_id,
+          f"{resource} mixed selection failed to roll back")
+    qa.admin(action, {"ids": [row_id, row_id]})
+    check(qa.admin(path)["total"] == 0, f"{resource} duplicate selection did not delete exactly once")
+
+
 def check_legacy_book(qa, login, account_id):
     session = qa.signin(login)
     guid = qa.request("/api/ab/personal", bearer=session)["guid"]
@@ -265,6 +280,7 @@ def check_account(qa, call, username, team, other_team):
     login, account_id = qa.account(unassigned, 0)
     check(qa.find("user", "username", unassigned)["group_id"] == 0, "Explicit unassigned group was overwritten")
     check_legacy_book(qa, login, account_id)
+    check_log_batch(qa, "login_log", f"?user_id={account_id}", "user_id", account_id)
     qa.admin("user/delete", {"id": account_id})
     password = secrets.token_urlsafe(20)
     call(5, "users", "new", *name, "--group_name", team, "--password=" + password)
@@ -365,7 +381,7 @@ def check_file_totals(qa, device, device_uuid):
     check(len(export) == 1 and export[0]["size_bytes"] == "325" and export[0]["size_status"] == "complete"
           and export[0]["files_truncated"] == "true" and len(json.loads(export[0]["reported_files"])) == 10,
           "File audit CSV did not match the list")
-    qa.admin("audit_file/delete", {"id": row["id"]})
+    check_log_batch(qa, "audit_file", query, "peer_id", device)
     print("PASS  complete file audit totals and bounded previews in list and CSV", flush=True)
 
 
@@ -414,6 +430,11 @@ def check_device(qa, call, stamp, username, stations, policy):
                         "os": "Windows", "username": "qa", "version": "1.5.5"})
     check(result == "SYSINFO_UPDATED", "Synthetic device unavailable")
     check_file_totals(qa, device, device_uuid)
+    event = {"id": device, "uuid": device_uuid, "conn_id": secrets.randbelow(1000000) + 1}
+    qa.request("/api/audit/conn", dict(event, action="new"))
+    qa.request("/api/audit/conn", dict(event, action="close"))
+    check_log_batch(qa, "audit_conn", f"?peer_id={device}", "peer_id", device)
+    print("PASS  atomic cleanup and duplicate IDs for synthetic login, file and connection logs", flush=True)
     call(19, "device-groups", "add-devices", "--name", stations, "--ids", device)
     row = qa.find("peer", "id", device)
     check(row["group_id"] == qa.find("device_group", "name", stations)["id"], "Wrong device group")

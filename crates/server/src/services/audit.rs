@@ -386,11 +386,32 @@ pub async fn delete_conn(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> 
 }
 
 pub async fn batch_delete_conn(db: &DatabaseConnection, ids: &[i32]) -> Result<(), DbErr> {
-    audit_conn::Entity::delete_many()
-        .filter(audit_conn::Column::Id.is_in(ids.to_vec()))
-        .exec(db)
-        .await?;
-    Ok(())
+    delete_log_rows::<audit_conn::Entity>(db, audit_conn::Column::Id, ids).await
+}
+
+pub(super) async fn delete_log_rows<E: EntityTrait>(
+    db: &DatabaseConnection,
+    column: E::Column,
+    ids: &[i32],
+) -> Result<(), DbErr> {
+    if ids.is_empty() || ids.iter().any(|id| *id <= 0) {
+        return Err(DbErr::Custom("Select existing log entries".into()));
+    }
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let tx = db.begin().await?;
+    // Keep bind counts below SQLite's limit without allowing a partially committed selection.
+    for chunk in ids.chunks(500) {
+        let deleted = E::delete_many()
+            .filter(column.is_in(chunk.iter().copied()))
+            .exec(&tx)
+            .await?;
+        if deleted.rows_affected != chunk.len() as u64 {
+            return Err(DbErr::RecordNotFound("Log entries changed. Refresh and retry".into()));
+        }
+    }
+    tx.commit().await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -738,6 +759,38 @@ mod tests {
             .to_owned();
         db.execute(backend.build(&stmt)).await.unwrap();
         db
+    }
+
+    #[tokio::test]
+    async fn stale_batch_selections_retain_logs_across_pages_and_duplicate_ids_count_once() {
+        let db = setup_audit_db().await;
+        let rows = (1..=501).map(|id| audit_conn::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        });
+        audit_conn::Entity::insert_many(rows).exec_without_returning(&db).await.unwrap();
+        let mut selection: Vec<_> = (1..=502).collect();
+        assert!(batch_delete_conn(&db, &selection).await.is_err());
+        assert_eq!(audit_conn::Entity::find().count(&db).await.unwrap(), 501);
+        selection[501] = 1;
+        batch_delete_conn(&db, &selection).await.unwrap();
+        assert_eq!(audit_conn::Entity::find().count(&db).await.unwrap(), 0);
+
+        let schema = Schema::new(DbBackend::Sqlite);
+        db.execute(DbBackend::Sqlite.build(&schema.create_table_from_entity(login_log::Entity)))
+            .await.unwrap();
+        login_log::ActiveModel { id: Set(1), ..Default::default() }.insert(&db).await.unwrap();
+        audit_file::ActiveModel { id: Set(1), ..Default::default() }.insert(&db).await.unwrap();
+        for invalid in [vec![], vec![1, 0], vec![1, 2]] {
+            assert!(batch_delete_file(&db, &invalid).await.is_err());
+            assert!(crate::services::login_log::batch_delete(&db, &invalid).await.is_err());
+        }
+        assert_eq!(audit_file::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(login_log::Entity::find().count(&db).await.unwrap(), 1);
+        batch_delete_file(&db, &[1]).await.unwrap();
+        crate::services::login_log::batch_delete(&db, &[1]).await.unwrap();
+        assert_eq!(audit_file::Entity::find().count(&db).await.unwrap(), 0);
+        assert_eq!(login_log::Entity::find().count(&db).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -1893,9 +1946,5 @@ pub async fn delete_file(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> 
 }
 
 pub async fn batch_delete_file(db: &DatabaseConnection, ids: &[i32]) -> Result<(), DbErr> {
-    audit_file::Entity::delete_many()
-        .filter(audit_file::Column::Id.is_in(ids.to_vec()))
-        .exec(db)
-        .await?;
-    Ok(())
+    delete_log_rows::<audit_file::Entity>(db, audit_file::Column::Id, ids).await
 }

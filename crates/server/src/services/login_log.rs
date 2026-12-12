@@ -87,11 +87,7 @@ pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
 }
 
 pub async fn batch_delete(db: &DatabaseConnection, ids: &[i32]) -> Result<(), DbErr> {
-    login_log::Entity::delete_many()
-        .filter(login_log::Column::Id.is_in(ids.to_vec()))
-        .exec(db)
-        .await?;
-    Ok(())
+    super::audit::delete_log_rows::<login_log::Entity>(db, login_log::Column::Id, ids).await
 }
 
 /// Soft delete (set is_deleted) — used by the `my/*` endpoints.
