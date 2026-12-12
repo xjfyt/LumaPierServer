@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use entity::{audit_conn, audit_file, login_log, peer, user};
 
-use crate::services::active_connection;
+use crate::services::{active_connection, overview::uptime_seconds};
 use crate::state::AppState;
 
 const ONLINE_WINDOW_SECONDS: i64 = 90;
@@ -109,15 +109,6 @@ async fn collect_metrics(state: &AppState) -> Result<MetricsSnapshot, sea_orm::D
         audit_files_total: audit_file::Entity::find().count(&state.db).await?,
         login_logs_total: login_log::Entity::find().count(&state.db).await?,
     })
-}
-
-fn uptime_seconds(start_time: &str) -> i64 {
-    let Ok(started_at) = chrono::DateTime::parse_from_rfc3339(start_time) else {
-        return 0;
-    };
-    (Utc::now() - started_at.with_timezone(&Utc))
-        .num_seconds()
-        .max(0)
 }
 
 fn format_metrics(snapshot: &MetricsSnapshot) -> String {

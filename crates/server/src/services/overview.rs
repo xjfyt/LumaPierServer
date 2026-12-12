@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, PaginatorTrait,
@@ -211,17 +211,31 @@ async fn fleet_summary(
 }
 
 pub fn uptime_seconds(start_time: &str) -> i64 {
-    let Ok(started_at) = chrono::DateTime::parse_from_rfc3339(start_time) else {
-        return 0;
-    };
-    (Utc::now() - started_at.with_timezone(&Utc))
-        .num_seconds()
-        .max(0)
+    let started_at = DateTime::parse_from_rfc3339(start_time)
+        .ok()
+        .map(|time| time.timestamp())
+        .or_else(|| {
+            // Bootstrap exposes local wall time to existing clients.
+            NaiveDateTime::parse_from_str(start_time, "%Y-%m-%d %H:%M:%S")
+                .ok()?
+                .and_local_timezone(Local)
+                .latest()
+                .map(|time| time.timestamp())
+        });
+    started_at.map_or(0, |start| (Utc::now().timestamp() - start).max(0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uptime_accepts_bootstrap_local_time_and_rfc3339() {
+        let start = chrono::Local::now() - chrono::Duration::minutes(2);
+        let local = start.format("%Y-%m-%d %H:%M:%S").to_string();
+        assert!((120..130).contains(&uptime_seconds(&local)));
+        assert!((120..130).contains(&uptime_seconds(&start.to_rfc3339())));
+    }
 
     #[test]
     fn platform_name_normalizes_common_os_strings() {
