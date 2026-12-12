@@ -1,9 +1,17 @@
 import Connection from "./connection";
-import { guestLaunch, guestMode } from "./guest";
+import { guestLaunch, guestMode, webLaunch, webViewer } from "./guest";
 import type { DisplayInfo } from "./message";
 
 const en = {
   title: "Guest remote desktop",
+  remote: "Remote desktop",
+  back: "Return to Web client",
+  missing: "Choose a device to start a new session.",
+  failed: "Unable to connect. Check the ID and your access to the device.",
+  offline: "The remote device is offline.",
+  stopped: "The administrator ended this session.",
+  viewOnly: "View only",
+  exit: "Exit full screen",
   disconnect: "Disconnect",
   fullscreen: "Full screen",
   display: "Display",
@@ -20,6 +28,14 @@ const en = {
 };
 const zh = {
   title: "访客远程桌面",
+  remote: "远程桌面",
+  back: "返回网页远控",
+  missing: "请选择设备，重新发起连接。",
+  failed: "连接未成功，请检查设备 ID 和访问权限。",
+  offline: "远程设备不在线。",
+  stopped: "管理员已结束本次会话。",
+  viewOnly: "仅查看",
+  exit: "退出全屏",
   disconnect: "断开连接",
   fullscreen: "全屏",
   display: "显示器",
@@ -36,6 +52,14 @@ const zh = {
 };
 const ru = {
   title: "Гостевой удалённый рабочий стол",
+  remote: "Удалённый рабочий стол",
+  back: "Вернуться в веб-клиент",
+  missing: "Выберите устройство для нового подключения.",
+  failed: "Нет подключения. Проверьте ID и права доступа к устройству.",
+  offline: "Устройство не в сети.",
+  stopped: "Администратор завершил сеанс.",
+  viewOnly: "Только просмотр",
+  exit: "Выйти из полноэкранного режима",
   disconnect: "Отключиться",
   fullscreen: "На весь экран",
   display: "Экран",
@@ -81,9 +105,22 @@ const controlKeys: Record<string, string> = {
 };
 
 function copy() {
-  const lang = (navigator.language || "").toLowerCase();
+  const lang = String(webLaunch?.lang || (webViewer && localStorage.getItem("lumapier.language")) || navigator.language || "").toLowerCase();
   if (lang.startsWith("zh")) return zh;
   return lang.startsWith("ru") ? ru : en;
+}
+
+function recordDevice(name = "", platform = "") {
+  if (!webLaunch) return;
+  try {
+    const key = "lumapier.recent." + webLaunch.owner;
+    const list = JSON.parse(localStorage.getItem(key) || "[]");
+    const device = { id: webLaunch.id, name, platform, time: Date.now() };
+    const prior = Array.isArray(list) ? list.filter((item) => item && item.id !== device.id) : [];
+    localStorage.setItem(key, JSON.stringify([device, ...prior.slice(0, 8)]));
+  } catch {
+    // History is optional, including when browser storage is full.
+  }
 }
 
 function startViewer(root: HTMLElement) {
@@ -100,25 +137,37 @@ function startViewer(root: HTMLElement) {
   const canvas = root.querySelector<HTMLCanvasElement>("#guest-canvas")!;
   const textInput = root.querySelector<HTMLTextAreaElement>("#guest-text-input");
 
-  document.title = text.title;
+  const note = root.querySelector<HTMLElement>("#guest-note")!;
+  const target = guestMode ? guestLaunch?.peer_id : webLaunch?.id;
+  if (webViewer) {
+    const appearance = localStorage.getItem("lumapier.appearance");
+    if (appearance === "dark" || appearance === "light") document.documentElement.style.colorScheme = appearance;
+  }
+  document.title = (webViewer ? text.remote : text.title) + " · LumaPier";
   document.documentElement.lang = text === zh ? "zh-CN" : text === ru ? "ru" : "en";
   root.querySelectorAll<HTMLElement>("[data-guest-label]").forEach((element) => {
     const key = element.dataset.guestLabel as CopyKey;
     if (element instanceof HTMLCanvasElement) {
       element.setAttribute("aria-label", text[key]);
     } else {
-      element.textContent = text[key];
+      element.textContent = webViewer && key === "title" ? text.remote : text[key];
     }
   });
   const show = (key: CopyKey, tone = "neutral") => {
     status.textContent = text[key];
     status.dataset.tone = tone;
   };
-  if (!guestLaunch) {
-    disconnect.disabled = true;
+  const finish = (key: CopyKey) => {
+    disconnect.hidden = true;
     fullscreen.hidden = true;
     canvas.hidden = true;
-    show("unavailable", "error");
+    note.hidden = false;
+    note.querySelector("strong")!.textContent = text[key];
+    note.querySelector("a")!.hidden = !webViewer;
+    show("closed", key === "closed" || key === "stopped" ? "neutral" : "error");
+  };
+  if (!target) {
+    finish(webViewer ? "missing" : "unavailable");
     return;
   }
 
@@ -129,13 +178,18 @@ function startViewer(root: HTMLElement) {
   let screen = 0;
   let active = false;
   let ended = false;
+  let keyboard = true;
+  let clipboard = true;
 
-  peer.textContent = guestLaunch.peer_id;
+  peer.textContent = target;
   fullscreen.hidden = !document.fullscreenEnabled;
   disconnect.disabled = false;
   show("connecting");
+  note.hidden = false;
+  note.querySelector("strong")!.textContent = text.connecting;
+  note.dataset.pending = "true";
 
-  function end(key: "closed" | "unavailable") {
+  function end(key: CopyKey) {
     if (ended) return;
     ended = true;
     active = false;
@@ -146,11 +200,19 @@ function startViewer(root: HTMLElement) {
     canvas.hidden = true;
     displayField.hidden = true;
     if (textInput) textInput.hidden = true;
-    disconnect.disabled = true;
-    show(key, key === "unavailable" ? "error" : "neutral");
+    delete note.dataset.pending;
+    finish(key === "unavailable" && webViewer ? "failed" : key);
+    if (document.fullscreenElement === root) void document.exitFullscreen().catch(() => {});
+  }
+
+  function updateInput() {
+    if (!active) return;
+    if (textInput) textInput.hidden = !keyboard || !matchMedia("(pointer: coarse)").matches;
+    show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
   }
 
   browser.onGlobalEvent = (raw) => {
+    if (ended) return;
     const event = JSON.parse(raw) as Record<string, string>;
     if (event.name === "peer_info") {
       displays = JSON.parse(event.displays || "[]") as DisplayInfo[];
@@ -159,25 +221,34 @@ function startViewer(root: HTMLElement) {
         new Option(item.name ? `${index + 1} · ${item.name}` : String(index + 1), String(index))));
       display.value = String(screen);
       displayField.hidden = displays.length < 2;
+      if (!active) recordDevice(connection._peerInfo?.hostname, connection._peerInfo?.platform);
       active = true;
       passwordForm.hidden = true;
-      if (textInput && matchMedia("(pointer: coarse)").matches) textInput.hidden = false;
+      password.value = "";
+      note.hidden = true;
+      updateInput();
       canvas.focus({ preventScroll: true });
-      show("active", "success");
+    } else if (event.name === "permission") {
+      if ("keyboard" in event) keyboard = event.keyboard === "true";
+      if ("clipboard" in event) clipboard = event.clipboard === "true";
+      updateInput();
     } else if (event.name === "connection_ready") {
       show("approval");
     }
   };
 
-  connection.setMsgbox((kind) => {
+  connection.setMsgbox((kind, _, reason) => {
     if (ended) return;
     if (kind === "input-password" || kind === "re-input-password") {
       show(kind === "re-input-password" ? "wrongPassword" : "approval",
         kind === "re-input-password" ? "error" : "neutral");
+      note.hidden = true;
       passwordForm.hidden = false;
       password.focus();
     } else if (kind === "error") {
-      end(active ? "closed" : "unavailable");
+      if (reason === "Closed manually by web console") end("stopped");
+      else if (webViewer && reason === "Remote desktop is offline") end("offline");
+      else end(active ? "closed" : "unavailable");
     } else if (kind === "connecting") {
       show("connecting");
     }
@@ -187,10 +258,15 @@ function startViewer(root: HTMLElement) {
   passwordForm.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!password.value) return;
+    passwordForm.hidden = true;
+    note.hidden = false;
     connection.login(password.value);
     password.value = "";
   });
   disconnect.addEventListener("click", () => end("closed"));
+  document.addEventListener("fullscreenchange", () => {
+    fullscreen.textContent = document.fullscreenElement ? text.exit : text.fullscreen;
+  });
   fullscreen.addEventListener("click", () => {
     const transition = document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
     void transition.catch(() => { fullscreen.hidden = true; });
@@ -201,7 +277,7 @@ function startViewer(root: HTMLElement) {
   });
 
   const pointer = (event: PointerEvent, type: number) => {
-    if (!active) return;
+    if (!active || !keyboard) return;
     const geometry = displays[screen];
     if (!geometry) return;
     const rect = canvas.getBoundingClientRect();
@@ -218,7 +294,7 @@ function startViewer(root: HTMLElement) {
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("pointermove", (event) => pointer(event, 0));
   canvas.addEventListener("pointerdown", (event) => {
-    if (!active) return;
+    if (!active || !keyboard) return;
     event.preventDefault();
     canvas.focus();
     canvas.setPointerCapture(event.pointerId);
@@ -227,7 +303,7 @@ function startViewer(root: HTMLElement) {
   canvas.addEventListener("pointerup", (event) => pointer(event, 2));
   canvas.addEventListener("pointercancel", (event) => pointer(event, 2));
   canvas.addEventListener("wheel", (event) => {
-    if (!active) return;
+    if (!active || !keyboard) return;
     event.preventDefault();
     const step = (value: number) => value ? (value > 0 ? -1 : 1) : 0;
     connection.inputMouse(3, step(event.deltaX), step(event.deltaY));
@@ -235,7 +311,7 @@ function startViewer(root: HTMLElement) {
 
   for (const type of ["keydown", "keyup"] as const) {
     canvas.addEventListener(type, (event) => {
-      if (!active || event.isComposing) return;
+      if (!active || !keyboard || event.isComposing) return;
       const name = controlKeys[event.key] ||
         (event.key.length === 1 || /^F([1-9]|1[0-2])$/.test(event.key) ? event.key : "");
       if (!name) return;
@@ -251,14 +327,14 @@ function startViewer(root: HTMLElement) {
     pressed.clear();
   });
   canvas.addEventListener("paste", (event) => {
-    if (!active) return;
+    if (!active || !keyboard || !clipboard) return;
     event.preventDefault();
     const value = event.clipboardData?.getData("text");
     if (value) connection.inputString(value);
   });
   const sendMobileText = (event: Event) => {
     const field = event.target as HTMLTextAreaElement;
-    if (!active || (event as InputEvent).isComposing) return;
+    if (!active || !keyboard || (event as InputEvent).isComposing) return;
     if (field.value) connection.inputString(field.value);
     field.value = "";
   };
@@ -268,12 +344,12 @@ function startViewer(root: HTMLElement) {
 
   const start = async () => {
     await browser.init?.();
-    await connection.start(guestLaunch.peer_id);
+    if (!ended) await connection.start(target);
   };
   void start().catch(() => end("unavailable"));
 }
 
-if (guestMode) {
+if (guestMode || webViewer) {
   const root = document.getElementById("guest-viewer");
   if (root) startViewer(root);
 }

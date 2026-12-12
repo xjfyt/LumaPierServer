@@ -58,18 +58,14 @@
         }
 
         .loader {
-            border: 16px solid #f3f3f3;
             border-radius: 50%;
-            border: 15px solid;
-            border-top: 16px solid #024eff;
-            border-right: 16px solid white;
-            border-bottom: 16px solid #024eff;
-            border-left: 16px solid white;
-            width: 120px;
-            height: 120px;
-            -webkit-animation: spin 2s linear infinite;
-            animation: spin 2s linear infinite;
+            border: 4px solid #e2edfc;
+            border-top-color: #135dd6;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
         }
+        @media (prefers-reduced-motion: reduce) { .loader { animation: none; } }
 
         @-webkit-keyframes spin {
             0% {
@@ -102,7 +98,7 @@
      application. For more information, see:
      https://developers.google.com/web/fundamentals/primers/service-workers -->
 <script>
-    var serviceWorkerVersion = 'lumapier-0.1.0-1';
+    var serviceWorkerVersion = 'lumapier-0.1.0-2';
     var scriptLoaded = false;
     window.addEventListener("flutter-first-frame", () => document.querySelector(".loading")?.remove(), { once: true });
 

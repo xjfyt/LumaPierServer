@@ -1,6 +1,6 @@
-# 光渡 Web Client v1 离线启动资源
+# LumaPier Web Client v1 离线启动资源
 
-服务端随包提供 CanvasKit、Roboto 和简体中文字体，浏览器打开 `/webclient/` 时从同一站点加载。中文字体按需加载。离线启动指访问本站时无需访问公网 CDN。实际使用仍需能访问配置的服务端。
+网页远控入口为 `/webclient/`，由 `web/src/connect/` 构建。普通会话与访客会话复用这里的画布和通信组件，分别使用本站客户端账号和访客授权。经典版 `/webclient/index.html` 从本站加载随包提供的 CanvasKit、Roboto 和简体中文字体，中文字体按需加载。离线启动指访问本站时无需访问公网 CDN。实际使用仍需能访问配置的服务端。
 
 ## 一、来源与许可
 
@@ -24,5 +24,5 @@
 
 1. 刷新上游 Flutter 编译产物时，保留 `main.dart.js` 对本地 CanvasKit 和字体的引用。当前编译包仅启用本地简中字体回退，其他文字中未被本地字体覆盖的字符可能显示为方框。
 2. 保留入口中移除 Firebase 初始化、页面统计及公共服务器延迟探测的改动。服务地址优先使用显式配置，未配置时默认使用本站主机。
-3. 修改 `js/src/` 后，在 `resources/web/js` 运行 `npm ci --ignore-scripts` 和 `npm run build`，核对 `dist/` 变化。静态文件更新时同步 `flutter_service_worker.js` 的资源修订值和 `index.html` 中的缓存版本。
+3. 将 `js/` 复制到仓库外的空目录，用 Node.js 24 依次执行 `npm ci --ignore-scripts`、`node --test connection.test.cjs` 和 `npm run build`。对比并同步 `dist/` 里的运行脚本，在 `flutter_service_worker.js` 中按 Git 的 LF 文件内容更新已有条目的 MD5，在 `index.html` 中递增缓存版本。请勿把依赖目录嵌入服务端。
 4. 在空白浏览器环境中仅允许本站 HTTP 流量，打开 `/webclient/`，核对首帧能看到远程 ID 输入框。检查控制台无加载异常，且打开空白入口时没有外部请求或 WebSocket 连接。

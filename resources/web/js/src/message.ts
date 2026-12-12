@@ -652,6 +652,7 @@ export interface LoginRequest {
   file_transfer?: FileTransfer | undefined;
   port_forward?: PortForward | undefined;
   video_ack_required: boolean;
+  session_id: number;
 }
 
 export interface ChatMessage {
@@ -1838,6 +1839,7 @@ function createBaseLoginRequest(): LoginRequest {
     file_transfer: undefined,
     port_forward: undefined,
     video_ack_required: false,
+    session_id: 0,
   };
 }
 
@@ -1866,6 +1868,9 @@ export const LoginRequest = {
     }
     if (message.video_ack_required === true) {
       writer.uint32(72).bool(message.video_ack_required);
+    }
+    if (message.session_id !== 0) {
+      writer.uint32(80).uint64(message.session_id);
     }
     return writer;
   },
@@ -1901,6 +1906,9 @@ export const LoginRequest = {
         case 9:
           message.video_ack_required = reader.bool();
           break;
+        case 10:
+          message.session_id = longToNumber(reader.uint64() as Long);
+          break;
         default:
           reader.skipType(tag & 7);
           break;
@@ -1919,6 +1927,7 @@ export const LoginRequest = {
       file_transfer: isSet(object.file_transfer) ? FileTransfer.fromJSON(object.file_transfer) : undefined,
       port_forward: isSet(object.port_forward) ? PortForward.fromJSON(object.port_forward) : undefined,
       video_ack_required: isSet(object.video_ack_required) ? Boolean(object.video_ack_required) : false,
+      session_id: isSet(object.session_id) ? Number(object.session_id) : 0,
     };
   },
 
@@ -1935,6 +1944,7 @@ export const LoginRequest = {
     message.port_forward !== undefined &&
       (obj.port_forward = message.port_forward ? PortForward.toJSON(message.port_forward) : undefined);
     message.video_ack_required !== undefined && (obj.video_ack_required = message.video_ack_required);
+    message.session_id !== undefined && (obj.session_id = Math.round(message.session_id));
     return obj;
   },
 
@@ -1958,6 +1968,7 @@ export const LoginRequest = {
       ? PortForward.fromPartial(object.port_forward)
       : undefined;
     message.video_ack_required = object.video_ack_required ?? false;
+    message.session_id = object.session_id ?? 0;
     return message;
   },
 };

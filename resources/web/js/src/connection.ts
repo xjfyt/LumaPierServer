@@ -5,7 +5,7 @@ import { loadVp9 } from "./codec";
 import * as sha256 from "fast-sha256";
 import * as globals from "./globals";
 import { decompress, mapKey, sleep } from "./common";
-import { connectGuest, guestMode } from "./guest";
+import { connectGuest, guestMode, webLaunch, webViewer } from "./guest";
 
 const PORT = 21116;
 const HOST = location.hostname;
@@ -21,9 +21,8 @@ type DrawCallback = (data: Uint8Array) => void;
 //const cursorCanvas = document.createElement("canvas");
 
 export default class Connection {
-  _msgs: any[];
   _ws: Websock | undefined;
-  _interval: any;
+  private _sessionId = 0;
   _id: string;
   _hash: message.Hash | undefined;
   _msgbox: MsgboxCallback;
@@ -35,12 +34,12 @@ export default class Connection {
   _guestServerKey: string | undefined;
   _options: any;
   _videoTestSpeed: number[];
+  private readonly _shiftedLetters = new Set<string>();
   //_cursors: { [name: number]: any };
 
   constructor() {
     this._msgbox = globals.msgbox;
     this._draw = globals.draw;
-    this._msgs = [];
     this._id = "";
     this._videoTestSpeed = [0, 0];
     //this._cursors = {};
@@ -65,13 +64,12 @@ export default class Connection {
       this._options = {};
       this._password = undefined;
       this._guestServerKey = guest.server_key;
-      this.startMessagePump();
       this.loadVideoDecoder();
       const peerKey = Uint8Array.from(atob(guest.peer_key), (character) => character.charCodeAt(0));
       return this.connectRelay(rendezvous.RelayResponse.fromPartial({ pk: peerKey }), guest.relay_ticket);
     }
     if (!this._options) {
-      this._options = globals.getPeers()[id] || {};
+      this._options = webViewer ? {} : globals.getPeers()[id] || {};
     }
     if (!this._password) {
       const p = this.getOption("password");
@@ -83,30 +81,36 @@ export default class Connection {
         }
       }
     }
-    this.startMessagePump();
+    if (webViewer && (!webLaunch || id !== webLaunch.id || !setting("key"))) {
+      throw new Error("Web client configuration unavailable");
+    }
     this.loadVideoDecoder();
     const uri = getDefaultUri();
     const ws = new Websock(uri, true);
     this._ws = ws;
     this._id = id;
-    console.log(
-      new Date() + ": Conntecting to rendezvoous server: " + uri + ", for " + id
-    );
     await ws.open();
     console.log(new Date() + ": Connected to rendezvoous server");
     const conn_type = rendezvous.ConnType.DEFAULT_CONN;
     const nat_type = rendezvous.NatType.SYMMETRIC;
+    let token;
+    if (webViewer) {
+      const session = JSON.parse(localStorage.getItem("lumapier.web.session") || "null");
+      if (!session?.token || session.owner !== webLaunch?.owner) throw new Error("Session changed");
+      token = session.token;
+    } else {
+      token = localStorage.getItem("access_token") || undefined;
+    }
     const punch_hole_request = rendezvous.PunchHoleRequest.fromPartial({
       id,
-      licence_key: localStorage.getItem("key") || undefined,
+      licence_key: setting("key") || undefined,
       conn_type,
       nat_type,
-      token: localStorage.getItem("access_token") || undefined,
+      token,
     });
     ws.sendRendezvous({ punch_hole_request });
     const msg = (await ws.next()) as rendezvous.RendezvousMessage;
     ws.close();
-    console.log(new Date() + ": Got relay response", msg);
     const phr = msg.punch_hole_response;
     const rr = msg.relay_response;
     if (phr) {
@@ -114,7 +118,7 @@ export default class Connection {
         this.msgbox("error", "Error", phr?.other_failure);
         return;
       }
-      if (phr.failure != rendezvous.PunchHoleResponse_Failure.UNRECOGNIZED) {
+      if (webViewer || phr.failure != rendezvous.PunchHoleResponse_Failure.UNRECOGNIZED) {
         switch (phr?.failure) {
           case rendezvous.PunchHoleResponse_Failure.ID_NOT_EXIST:
             this.msgbox("error", "Error", "ID does not exist");
@@ -128,6 +132,8 @@ export default class Connection {
           case rendezvous.PunchHoleResponse_Failure.LICENSE_OVERUSE:
             this.msgbox("error", "Error", "Key overuse");
             break;
+          default:
+            this.msgbox("error", "Error", "Connection unavailable");
         }
       }
     } else if (rr) {
@@ -136,16 +142,9 @@ export default class Connection {
         return;
       }
       await this.connectRelay(rr);
+    } else if (webViewer) {
+      this.msgbox("error", "Error", "Connection unavailable");
     }
-  }
-
-  startMessagePump() {
-    this._interval = setInterval(() => {
-      while (this._msgs.length) {
-        this._ws?.sendMessage(this._msgs[0]);
-        this._msgs.splice(0, 1);
-      }
-    }, 1);
   }
 
   async connectRelay(rr: rendezvous.RelayResponse, guestTicket?: string) {
@@ -158,23 +157,22 @@ export default class Connection {
       uri = getDefaultUri(true);
     }
     const uuid = rr.uuid;
-    console.log(new Date() + ": Connecting to relay server: " + uri);
     const protocols = guestTicket ? ["rustdesk-guest-v1", "ticket." + guestTicket] : undefined;
     const ws = new Websock(uri, false, protocols);
+    this._ws = ws;
     await ws.open();
     console.log(new Date() + ": Connected to relay server");
-    this._ws = ws;
     if (!guestTicket) {
       const request_relay = rendezvous.RequestRelay.fromPartial({
-        licence_key: localStorage.getItem("key") || undefined,
+        licence_key: setting("key") || undefined,
         uuid,
       });
       ws.sendRendezvous({ request_relay });
     }
     const secure = (await this.secure(pk)) || false;
-    if (guestTicket && !secure) {
+    if ((guestTicket || webViewer) && !secure) {
       this.close();
-      throw new Error("The guest connection could not be encrypted");
+      throw new Error("The connection could not be encrypted");
     }
     globals.pushEvent("connection_ready", { secure, direct: false });
     await this.msgLoop();
@@ -184,7 +182,7 @@ export default class Connection {
     if (pk) {
       const RS_PK = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
       try {
-        pk = await globals.verify(pk, this._guestServerKey || localStorage.getItem("key") || RS_PK);
+        pk = await globals.verify(pk, this._guestServerKey || setting("key") || RS_PK);
         if (pk) {
           const idpk = message.IdPk.decode(pk);
           if (idpk.id == this._id) {
@@ -205,7 +203,7 @@ export default class Connection {
     }
     if (!pk) {
       // send an empty message out in case server is setting up secure and waiting for first message
-      if (!guestMode) {
+      if (!guestMode && !webViewer) {
         const public_key = message.PublicKey.fromPartial({});
         this._ws?.sendMessage({ public_key });
       }
@@ -215,7 +213,7 @@ export default class Connection {
     let signedId: any = msg?.signed_id;
     if (!signedId) {
       console.error("Handshake failed: invalid message type");
-      if (!guestMode) {
+      if (!guestMode && !webViewer) {
         const public_key = message.PublicKey.fromPartial({});
         this._ws?.sendMessage({ public_key });
       }
@@ -226,8 +224,8 @@ export default class Connection {
     } catch (e) {
       console.error(e);
       // fall back to non-secure connection in case pk mismatch
-      console.error("pk mismatch, fall back to non-secure");
-      if (!guestMode) {
+      if (!guestMode && !webViewer) {
+        console.error("pk mismatch, fall back to non-secure");
         const public_key = message.PublicKey.fromPartial({});
         this._ws?.sendMessage({ public_key });
       }
@@ -238,7 +236,7 @@ export default class Connection {
     const theirPk = idpk.pk;
     if (id != this._id!) {
       console.error("Handshake failed: sign failure");
-      if (!guestMode) {
+      if (!guestMode && !webViewer) {
         const public_key = message.PublicKey.fromPartial({});
         this._ws?.sendMessage({ public_key });
       }
@@ -248,7 +246,7 @@ export default class Connection {
       console.error(
         "Handshake failed: invalid public box key length from peer"
       );
-      if (!guestMode) {
+      if (!guestMode && !webViewer) {
         const public_key = message.PublicKey.fromPartial({});
         this._ws?.sendMessage({ public_key });
       }
@@ -283,7 +281,6 @@ export default class Connection {
         this.login();
       } else if (msg?.test_delay) {
         const test_delay = msg?.test_delay;
-        console.log(test_delay);
         if (!test_delay.from_client) {
           this._ws?.sendMessage({ test_delay });
         }
@@ -365,12 +362,9 @@ export default class Connection {
 
   draw(frame: any) {
     this._draw?.(frame);
-    if (!guestMode) globals.draw(frame);
   }
 
   close() {
-    this._msgs = [];
-    clearInterval(this._interval);
     this._ws?.close();
     this._videoDecoder?.close();
   }
@@ -413,6 +407,11 @@ export default class Connection {
   }
 
   _sendLoginMessage(password: Uint8Array | undefined = undefined) {
+    if (!this._sessionId) {
+      // Keep the same nonzero, exactly representable ID for this session's retries.
+      const [hi, lo] = crypto.getRandomValues(new Uint32Array(2));
+      this._sessionId = (hi & 0xfffff) * 0x100000000 + lo + 1;
+    }
     const login_request = message.LoginRequest.fromPartial({
       username: this._id!,
       my_id: "web", // to-do
@@ -420,6 +419,7 @@ export default class Connection {
       password,
       option: this.getOptionMessage(),
       video_ack_required: true,
+      session_id: this._sessionId,
     });
     this._ws?.sendMessage({ login_request });
   }
@@ -514,7 +514,6 @@ export default class Connection {
         const p = this._password.toString();
         if (p != this.getOption("password")) {
           this.setOption("password", p);
-          console.log("remember password of " + this._id);
         }
       }
     } else {
@@ -532,7 +531,7 @@ export default class Connection {
     return "";
   }
 
-  handleMisc(misc: message.Misc) {
+  handleMisc(misc: message.Misc): boolean {
     if (misc.audio_format) {
       globals.initAudio(
         misc.audio_format.channels,
@@ -555,7 +554,8 @@ export default class Connection {
           name = "audio";
           break;
         default:
-          return;
+          // Unsupported controls must not stop later frames or a close notification.
+          return true;
       }
       globals.pushEvent("permission", { [name]: p.enabled });
     } else if (misc.switch_display) {
@@ -587,7 +587,7 @@ export default class Connection {
     } else {
       this._options[name] = value;
     }
-    if (guestMode) return;
+    if (guestMode || webViewer) return;
 
     this._options["tm"] = new Date().getTime();
     const peers = globals.getPeers();
@@ -604,8 +604,20 @@ export default class Connection {
     shift: Boolean,
     command: Boolean
   ) {
-    const key_event = mapKey(name, globals.isDesktop());
+    const desktop = globals.isDesktop();
+    const key_event = mapKey(name, desktop);
     if (!key_event) return;
+    // Legacy peers expect the final character. Match key-up even if Shift was released first.
+    if (desktop && /^VK_[A-Z]$/.test(name)) {
+      const uppercase = down || press
+        ? shift && !alt && !ctrl && !command
+        : this._shiftedLetters.has(name);
+      if (uppercase) key_event.chr = name.charCodeAt(3);
+      if (!press) {
+        if (down && uppercase) this._shiftedLetters.add(name);
+        else this._shiftedLetters.delete(name);
+      }
+    }
     if (alt && (name == "VK_MENU" || name == "RAlt")) {
       alt = false;
     }
@@ -768,10 +780,16 @@ export default class Connection {
   }
 }
 
+function setting(key: string): string {
+  // The account belongs to this deployment. Classic user overrides are private to the classic client.
+  if (webViewer) return (window as any).lumapierConfig?.[key] || "";
+  return localStorage.getItem(key) || "";
+}
+
 function getDefaultUri(isRelay: Boolean = false): string {
   const wsUri = getConfiguredWsUri(isRelay);
   if (wsUri) return wsUri;
-  const host = localStorage.getItem("custom-rendezvous-server");
+  const host = setting("custom-rendezvous-server");
   return getrUriFromRs(host || HOST, isRelay);
 }
 
@@ -784,6 +802,7 @@ function getConfiguredWsUri(isRelay: Boolean = false): string {
 }
 
 function getConfiguredString(name: string): string {
+  if (webViewer) return setting(name.replace(/_/g, "-")).trim();
   const configured = (window as any)[name];
   if (typeof configured === "string" && configured.trim()) {
     return configured.trim();

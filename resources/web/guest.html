@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="referrer" content="no-referrer">
   <base href="/webguest/">
-  <title>RustDesk guest session</title>
+  <title>LumaPier</title>
+  <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="guest.css">
 </head>
 <body>
   <main id="guest-viewer">
     <header class="guest-toolbar">
       <div class="guest-session">
-        <h1><span class="guest-brand">RustDesk</span> <span data-guest-label="title">Guest session</span></h1>
+        <h1><img src="favicon.svg" alt="" width="30" height="30"> <span class="guest-brand">LumaPier</span> <span data-guest-label="title"></span></h1>
         <span id="guest-peer" class="guest-peer"></span>
         <span id="guest-status" class="guest-status" role="status" data-tone="pending">Connecting…</span>
       </div>
@@ -26,9 +27,15 @@
       </div>
     </header>
     <div class="guest-stage">
+      <section id="guest-note" class="guest-note" hidden>
+        <span aria-hidden="true"></span>
+        <strong></strong>
+        <a href="/webclient/" data-guest-label="back" hidden>Return to Web client</a>
+      </section>
       <canvas id="guest-canvas" width="1280" height="720" tabindex="0" aria-label="Remote screen" data-guest-label="canvas">Remote screen</canvas>
       <form id="guest-password-form" class="guest-challenge" aria-labelledby="guest-password-label" method="post" autocomplete="off" hidden>
         <label id="guest-password-label" for="guest-password" data-guest-label="password">Device password</label>
+        <p data-guest-label="approval"></p>
         <input id="guest-password" name="password" type="password" autocomplete="off" required>
         <button class="guest-submit" type="submit" data-guest-label="submit">Connect</button>
       </form>

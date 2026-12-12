@@ -5,11 +5,8 @@ import {checkIfRetry, version} from "./gen_js_from_hbb";
 import {initZstd, translate} from "./common";
 import PCMPlayer from "pcm-player";
 import {getServerConf} from "./ljw";
-import {guestMode} from "./guest";
+import {guestMode, webViewer} from "./guest";
 
-window.myconsole = (...args) => {
-    console.log(args);
-}
 window.curConn = undefined;
 window.isMobile = () => {
     return /(android|bb\d+|meego).+mobile|avantgo|bada\/|blackberry|blazer|compal|elaine|fennec|hiptop|iemobile|ip(hone|od)|ipad|iris|kindle|Android|Silk|lge |maemo|midp|mmp|netfront|opera m(ob|in)i|palm( os)?|phone|p(ixi|re)\/|plucker|pocket|psp|series(4|6)0|symbian|treo|up\.(browser|link)|vodafone|wap|windows (ce|phone)|xda|xiino/i.test(navigator.userAgent)
@@ -48,11 +45,11 @@ let gl;
 let pixels;
 let flipPixels;
 let oldSize;
-if (!guestMode && YUVCanvas.WebGLFrameSink.isAvailable()) {
+if (!guestMode && !webViewer && YUVCanvas.WebGLFrameSink.isAvailable()) {
     var canvas = document.createElement('canvas');
     yuvCanvas = YUVCanvas.attach(canvas, {webGL: true});
     gl = canvas.getContext("webgl");
-} else if (!guestMode) {
+} else if (!guestMode && !webViewer) {
     yuvWorker = new Worker("./yuv.js");
 }
 let testSpeed = [0, 0];
@@ -183,7 +180,6 @@ export function decrypt(signed, nonce, key) {
 }
 
 window.setByName = (name, value) => {
-    myconsole('setByName', name, value);
     switch (name) {
         case 'remote_id':
             localStorage.setItem('remote-id', value);
@@ -280,7 +276,6 @@ window.setByName = (name, value) => {
 
 window.getByName = (name, arg) => {
     let v = _getByName(name, arg);
-    myconsole('getByName', name, arg, v);
     if (typeof v == 'string' || v instanceof String) return v;
     if (v == undefined || v == null) return '';
     return JSON.stringify(v);

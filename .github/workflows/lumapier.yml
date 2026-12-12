@@ -44,6 +44,28 @@ jobs:
         with:
           version: 10.34.0
 
+      - name: Verify embedded Web Client v1 scripts against a clean build
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: resources/web/js
+        run: |
+          set -euo pipefail
+          build=$(mktemp -d "$RUNNER_TEMP/web-client.XXXXXXXX")
+          cp -R package.json package-lock.json connection.test.cjs index.html tsconfig.json vite.config.js src "$build/"
+          (
+            cd "$build"
+            npm ci --ignore-scripts --no-fund --no-audit
+            node --test connection.test.cjs
+            npm run build
+          )
+          git ls-files --error-unmatch 'dist/*.js' | sort > "$build/tracked"
+          (cd "$build" && find dist -type f -name '*.js' | sort) > "$build/rebuilt"
+          diff -u "$build/tracked" "$build/rebuilt"
+          # Compare Git blobs to avoid checkout-specific line endings.
+          while IFS= read -r file; do
+            git show ":./$file" | cmp - "$build/$file"
+          done < "$build/tracked"
+
       - name: Test and build the console UI
         shell: bash
         working-directory: web

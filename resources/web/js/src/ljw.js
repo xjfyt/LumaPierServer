@@ -1,4 +1,4 @@
-import { guestMode } from "./guest";
+import { guestMode, webViewer } from "./guest";
 
 window._gwen = {}
 window._gwen.kv = {}
@@ -23,7 +23,7 @@ function getQueryVariable() {
     }
 }
 
-getQueryVariable()
+if (!guestMode && !webViewer) getQueryVariable()
 
 const id = window._gwen.kv.id || ''
 if (id) {
@@ -53,8 +53,7 @@ if (share_token && !guestMode) {
 
 let fetching = false
 export function getServerConf(token){
-    console.log('getServerConf', token)
-    if(fetching || guestMode){
+    if(fetching || guestMode || webViewer){
         return
     }
     fetching = true

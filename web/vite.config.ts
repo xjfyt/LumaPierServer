@@ -7,8 +7,8 @@ import tailwindcss from "@tailwindcss/vite";
 
 // Served under /_admin/ inside the single binary; build output is embedded
 // into the Rust binary via rust-embed (resources/admin).
-export default defineConfig({
-  base: "/_admin/",
+export default defineConfig(({ mode }) => ({
+  base: mode === "connect" ? "/webclient/ui/" : "/_admin/",
   plugins: [
     react(),
     tailwindcss(),
@@ -28,7 +28,8 @@ export default defineConfig({
     },
   ],
   build: {
-    outDir: "../resources/admin",
+    rollupOptions: { input: mode === "connect" ? "connect.html" : "index.html" },
+    outDir: mode === "connect" ? "../resources/admin/connect" : "../resources/admin",
     emptyOutDir: true,
   },
   server: {
@@ -36,4 +37,4 @@ export default defineConfig({
       "/api": "http://127.0.0.1:21114",
     },
   },
-});
+}));

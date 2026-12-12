@@ -326,6 +326,10 @@ fn webclient_bootstrap_js(cfg: &WebClientConfig, magic: i32, patch_external_v2_w
     format!(
         "(() => {{\n\
   const config = {config_json};\n\
+  if (location.pathname === '/webclient/viewer.html') {{\n\
+    window.lumapierConfig = config;\n\
+    return;\n\
+  }}\n\
   const localOverrideKey = 'rustdesk-console.webclient.local-override';\n\
   const hasLocalOverride = localStorage.getItem(localOverrideKey) === '1';\n\
   const wcPrefix = 'wc-';\n\
@@ -615,14 +619,37 @@ pub(super) fn embedded_guest_asset(path: &str) -> Response {
 
 pub async fn webclient_v1_index(State(state): State<AppState>) -> Response {
     let _ = state;
+    if let Some(entry) = AdminAssets::get("connect/connect.html") {
+        return admin_document(entry.data.into_owned(), "connect.html");
+    }
     embedded_web_asset("", WebClientVersion::V1)
 }
 
 pub async fn webclient_v1_path(
     State(state): State<AppState>,
     Path(path): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let _ = state;
+    if path == "viewer.html" {
+        let Some(html) = Resources::read_string("web/guest.html") else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let viewer = html.replace(
+            r#"<base href="/webguest/">"#,
+            r#"<base href="/webclient/"><script src="/webclient-config/index.js"></script>"#,
+        );
+        return super::response::no_store(respond_html(viewer));
+    }
+    // Reverse proxies may restrict /_admin/ to a management network.
+    if let Some(asset) = path.strip_prefix("ui/") {
+        if (asset.starts_with("assets/") || asset == "lumapier.svg")
+            && safe_web_asset_path(asset).is_some()
+        {
+            return admin_path(Path(format!("connect/{asset}")), headers).await;
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
     embedded_web_asset(&path, WebClientVersion::V1)
 }
 
@@ -701,7 +728,9 @@ pub async fn admin_index() -> Response {
 
 pub async fn admin_path(Path(path): Path<String>, headers: HeaderMap) -> Response {
     // Vite emits gzip siblings only for content-hashed administration JS and CSS.
-    if path.starts_with("assets/") && (path.ends_with(".js") || path.ends_with(".css")) {
+    if (path.starts_with("assets/") || path.starts_with("connect/assets/"))
+        && (path.ends_with(".js") || path.ends_with(".css"))
+    {
         if let Some(compressed) = AdminAssets::get(&format!("{path}.gz")) {
             let mut response = if accepts_gzip(&headers) {
                 let mut response = respond(compressed.data.into_owned(), &path);

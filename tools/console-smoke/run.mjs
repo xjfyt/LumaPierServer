@@ -5,6 +5,7 @@ import { json } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import { TOTP } from "otpauth";
 import { chromium } from "playwright-core";
+import { verifyWebClient } from "./web-client.mjs";
 
 const port = process.env.LUMAPIER_QA_PORT ?? "33114";
 const origin = `http://127.0.0.1:${port}`;
@@ -214,6 +215,9 @@ async function grants(page) {
   await panel.getByText("拒绝连接。设备已禁用或不存在。").waitFor();
   await check(panel, devices).click();
   await finish(page);
+  const verifyRevocation = await verifyWebClient(page, {
+    origin, member, devices, go, button, dialog, finish, stage: (name) => { stage = name; },
+  });
   await go(page, "device_groups");
   await button(row(page, devices), "连接权限").click();
   await panel.getByRole("combobox").selectOption("2");
@@ -221,6 +225,7 @@ async function grants(page) {
   await check(panel, member.name).click();
   await button(panel, "核对变更").click();
   await finish(page, "确认变更");
+  await verifyRevocation();
   await go(page, "users");
   await button(row(page, member.name), "连接权限").click();
   assert.ok(!await check(panel, devices).isChecked());
