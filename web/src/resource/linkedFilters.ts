@@ -7,8 +7,13 @@ const links: Record<string, string[]> = {
   audit_file: ["peer_id", "from_peer"],
   audit_alarm: ["device", "conn_id"],
   login_log: ["user_id", "from", "to"],
+  deployment_events: ["token_id"],
   strategy_assignments: ["target_type", "target_id"],
 };
+
+export function validDeploymentTokenId(value: string) {
+  return /^\d{1,10}$/.test(value) && Number(value) <= 2147483647;
+}
 
 // Only accept the fields exposed by links in the console. The list always owns paging and exact matching.
 export function linkedFilters(resource: string, params: URLSearchParams) {
@@ -16,6 +21,7 @@ export function linkedFilters(resource: string, params: URLSearchParams) {
   for (const name of links[resource] ?? []) {
     const value = params.get(name);
     if (!value) continue;
+    if (name === "token_id" && !validDeploymentTokenId(value)) continue;
     if (["user_id", "group_id", "conn_id"].includes(name) && !/^\d+$/.test(value)) continue;
     if (name === "online" && value !== "true" && value !== "false") continue;
     if (name === "from" || name === "to") {

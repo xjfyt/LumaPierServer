@@ -36,6 +36,17 @@ const AUDIT_DATES: FilterDef[] = [
   { name: "from", label: "auditDateFrom", type: "date" },
   { name: "to", label: "auditDateTo", type: "date" },
 ];
+const DEPLOYMENT_ACTIONS = [
+  { value: "deploy", label: "deploymentRegister" },
+  { value: "assign", label: "deploymentAssign" },
+];
+const DEPLOYMENT_RESULTS = [
+  { value: "OK", label: "auditSuccess" },
+  { value: "ERROR", label: "auditFailed" },
+  { value: "UNAUTHORIZED", label: "deploymentDenied" },
+  { value: "INVALID_INPUT", label: "deploymentBadInput" },
+  { value: "ID_TAKEN", label: "deploymentIdTaken" },
+];
 const DEVICE_FILTERS: FilterDef[] = [
   { name: "id", label: "deviceId" },
   { name: "hostname", label: "hostname" },
@@ -614,7 +625,49 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       },
       { name: "max_uses", label: "maxUses", type: "number", defaultValue: 0 },
     ],
-    rowActions: (r) => <DeploymentTokenActions id={Number(r.id ?? 0)} />,
+    rowActions: (r, t) => (
+      <>
+        {typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 && (
+          <RouterLink className="px-2 text-sm text-kumo-link hover:underline" to={`/deployment_tokens/events?token_id=${r.id}`}>
+            {t("deploymentEvents")}
+          </RouterLink>
+        )}
+        <DeploymentTokenActions id={Number(r.id ?? 0)} />
+      </>
+    ),
+  },
+  {
+    name: "deployment_events",
+    path: "/deployment_tokens/events",
+    titleKey: "deploymentEvents",
+    descriptionKey: "deploymentEventsHint",
+    api: "/api/admin/deployment_event",
+    canCreate: false,
+    canEdit: false,
+    canDelete: false,
+    filters: [
+      { name: "token_id", label: "deploymentTokenId" },
+      { name: "peer_id", label: "deviceId" },
+      { name: "action", label: "action", type: "select", options: DEPLOYMENT_ACTIONS },
+      { name: "result", label: "result", type: "select", options: DEPLOYMENT_RESULTS },
+      ...AUDIT_DATES,
+    ],
+    columns: [
+      { key: "created_at", label: "createdAt" },
+      { key: "action", label: "action", render: (row, t) => {
+        const action = DEPLOYMENT_ACTIONS.find((option) => option.value === row.action);
+        return action ? t(action.label) : "—";
+      } },
+      { key: "result", label: "result", render: (row, t) => {
+        const result = DEPLOYMENT_RESULTS.find((option) => option.value === row.result);
+        return result ? <Badge variant={row.result === "OK" ? "success" : "error"}>{t(result.label)}</Badge> : "—";
+      } },
+      { key: "peer_id", label: "deviceId", render: (row) => <DeviceAuditId id={row.peer_id} fallbackTarget="device" /> },
+      { key: "token_id", label: "deploymentTokenId", render: (row, t) =>
+        row.token_id === 0 ? t("deploymentNoToken") : typeof row.token_id === "number" ? `#${row.token_id}` : "—" },
+      { key: "id", label: "id" },
+    ],
+    fields: [],
   },
   {
     name: "strategies",

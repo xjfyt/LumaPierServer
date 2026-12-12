@@ -47,3 +47,13 @@ it("keeps the separate ownership and management views and their existing actions
   expect(managed?.api).toBe("/api/admin/peer");
   expect(managed?.columns.some(({ key }) => key === "__peer_actions")).toBe(true);
 });
+
+it("keeps deployment history read-only and limits it to the public event fields", () => {
+  const history = ADMIN_RESOURCES.find((resource) => resource.name === "deployment_events")!;
+  expect(resourcePath(history)).toBe("/deployment_tokens/events");
+  expect([history.canCreate, history.canEdit, history.canDelete]).toEqual([false, false, false]);
+  expect(history.columns.map(({ key }) => key)).toEqual(["created_at", "action", "result", "peer_id", "token_id", "id"]);
+  expect(history.filters?.map(({ name }) => name)).toEqual(["token_id", "peer_id", "action", "result", "from", "to"]);
+  expect(history.filters?.find(({ name }) => name === "result")?.options?.map(({ value }) => value))
+    .toEqual(["OK", "ERROR", "UNAUTHORIZED", "INVALID_INPUT", "ID_TAKEN"]);
+});

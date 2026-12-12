@@ -166,6 +166,7 @@ export function ResourceFilters({
                 <Input
                   label={t(filter.label)}
                   type={filter.type === "date" ? "date" : filter.type === "device_group" ? "number" : "text"}
+                  inputMode={filter.name === "token_id" ? "numeric" : undefined}
                   min={filter.type === "device_group" ? 0 : undefined}
                   className="min-h-11 min-w-0 w-full sm:min-h-0"
                   placeholder={filter.name === "q" ? t("auditKeywordPlaceholder") : undefined}

@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button } from "@cloudflare/kumo/components/button";
+import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { Table } from "@cloudflare/kumo/components/table";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
@@ -40,7 +40,7 @@ import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "
 import { AuditExport, ResourceFilters } from "./AuditControls";
 import { useGroupMove } from "./GroupMoveControls";
 import { invalidAuditRange } from "./auditRange";
-import { linkedFilters } from "./linkedFilters";
+import { linkedFilters, validDeploymentTokenId } from "./linkedFilters";
 
 interface ListResult {
   list: Record<string, unknown>[];
@@ -155,7 +155,8 @@ export function ResourcePage({
   const qc = useQueryClient();
   const idField = cfg.idField ?? "id";
   const adminConfig = usePublicAdminConfig();
-  const auditTimeZone = cfg.csvFilename ? adminConfig.data?.audit_timezone ?? "UTC" : undefined;
+  const deploymentEvents = cfg.name === "deployment_events";
+  const auditTimeZone = cfg.csvFilename || deploymentEvents ? adminConfig.data?.audit_timezone ?? "UTC" : undefined;
   const displayTimeZone = auditTimeZone ?? (adminConfig.data?.timezone?.trim() || undefined);
 
   const [searchParams] = useSearchParams();
@@ -168,7 +169,9 @@ export function ResourcePage({
   const exactDeviceId = Boolean(linkedDeviceId && filters.id === linkedDeviceId);
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
-  const invalidDates = Boolean(cfg.csvFilename) && invalidAuditRange(draft);
+  const invalidDates = Boolean(auditTimeZone) && invalidAuditRange(draft);
+  const invalidTokenId = deploymentEvents && [draft.token_id, filters.token_id]
+    .some((value) => value && !validDeploymentTokenId(value));
   // Keep typing local while text settles. Discrete choices and clearing apply immediately.
   useEffect(() => {
     if (draft === filters) return;
@@ -212,7 +215,7 @@ export function ResourcePage({
     (searchParams.get("view") === "wall" || (cfg.name === "accessible_peer" && !searchParams.has("view"))));
   const { data, error, isLoading, refetch, dataUpdatedAt } = useQuery({
     queryKey,
-    enabled: !invalidDates,
+    enabled: !invalidDates && !invalidTokenId,
     refetchInterval: tracksPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
     // Unchanged heartbeats still need to age out on each successful poll.
     notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "dataUpdatedAt"] : undefined,
@@ -303,7 +306,7 @@ export function ResourcePage({
   }, [data, page, totalPages]);
   const showActions =
     cfg.rowActions || cfg.canEdit !== false || cfg.canDelete !== false;
-  const compactRows = ["users", "groups", "device_groups"].includes(cfg.name);
+  const compactRows = deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
   const actionColumnPin = compactRows ? undefined : "right";
 
   return (
@@ -315,6 +318,9 @@ export function ResourcePage({
         </div>
         {cfg.canCreate !== false && (
           <div className="flex flex-wrap gap-2">
+            {cfg.name === "deployment_tokens" && (
+              <LinkButton variant="secondary" href="#/deployment_tokens/events">{t("deploymentEvents")}</LinkButton>
+            )}
             {cfg.name === "users" && accessScope === "admin" && (
               <InviteUser onFind={(username) => {
                 const lookup = { username };
@@ -324,6 +330,15 @@ export function ResourcePage({
               }} />
             )}
             <Button variant="primary" icon={<Plus aria-hidden />} onClick={openCreate}>{t("create")}</Button>
+          </div>
+        )}
+        {deploymentEvents && (
+          <div className="flex flex-wrap gap-2">
+            <LinkButton variant="secondary" href="#/deployment_tokens">{t("deploymentTokens")}</LinkButton>
+            <Button variant="secondary" disabled={isLoading || draft !== filters || invalidDates || invalidTokenId}
+              onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
+              <ArrowClockwise size={16} aria-hidden />
+            </Button>
           </div>
         )}
         {tracksPresence && (
@@ -451,6 +466,7 @@ export function ResourcePage({
         )}
         {isLoading && <TableState tone="loading">{t("loading")}</TableState>}
         {invalidDates && <TableState tone="error">{t("auditInvalidRange")}</TableState>}
+        {invalidTokenId && <TableState tone="error">{t("deploymentInvalidId")}</TableState>}
         {error && (
           <TableState tone="error">
             {(error as Error).message || t("operationFailed")}

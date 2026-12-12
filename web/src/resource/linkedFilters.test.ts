@@ -23,3 +23,13 @@ it("preserves the existing device and strategy links", () => {
   expect(linkedFilters("peers", params)).toEqual({ id: "100" });
   expect(linkedFilters("strategy_assignments", params)).toEqual({ target_type: "user", target_id: "42" });
 });
+
+it("links deployment history by numeric token ID alone, including the unassociated filter", () => {
+  for (const id of ["0", "254"]) {
+    expect(linkedFilters("deployment_events", new URLSearchParams(`token_id=${id}&token=test&result=OK`)))
+      .toEqual({ token_id: id });
+  }
+  for (const id of ["-1", "1.5", "2147483648", "not-an-id"]) {
+    expect(linkedFilters("deployment_events", new URLSearchParams({ token_id: id }))).toEqual({});
+  }
+});
