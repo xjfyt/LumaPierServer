@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
@@ -10,6 +11,7 @@ import secrets
 import struct
 import time
 import uuid
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -88,9 +90,16 @@ class Console:
             self.token = self.admin("login", {
                 "type": "tfa_check", "secret": challenge["secret"], "tfaCode": code_for_test_account(secret)
             })["token"]
-        self.admin("overview")
+        zone = ZoneInfo(self.admin("config/admin")["audit_timezone"])
+        before = datetime.now(zone).date()
+        activity = self.admin("overview")["activity"]
+        after = datetime.now(zone).date()
+        dates = [row["day"] for row in activity]
+        check(any(dates == [(day - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+                  for day in (before, after)), "Overview days do not match the audit timezone")
+        check(any(row["logins"] > 0 for row in activity), "Administrator login missing from overview")
         self.initialized_here = True
-        print("PASS  setup, administrator login and overview", flush=True)
+        print("PASS  setup, administrator login and seven days in the audit timezone", flush=True)
 
     def find(self, category, field, value):
         rows = self.admin(category + "/list?page=1&page_size=100")["list"]

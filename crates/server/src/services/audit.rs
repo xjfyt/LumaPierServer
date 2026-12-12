@@ -99,7 +99,7 @@ fn parse_date(value: Option<&str>) -> Result<Option<NaiveDate>, &'static str> {
     Err("AuditDateFormat")
 }
 
-fn start_of_day(date: NaiveDate, zone: Tz) -> Result<NaiveDateTime, &'static str> {
+pub(super) fn start_of_day(date: NaiveDate, zone: Tz) -> Result<NaiveDateTime, &'static str> {
     let midnight = date.and_time(chrono::NaiveTime::MIN);
     match zone.from_local_datetime(&midnight) {
         LocalResult::Single(time) => Some(time),
