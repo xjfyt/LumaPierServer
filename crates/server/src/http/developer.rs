@@ -744,6 +744,11 @@ mod tests {
             schema.create_table_from_entity(entity::address_book_collection_rule::Entity),
             schema.create_table_from_entity(device_group::Entity),
             schema.create_table_from_entity(strategy::Entity),
+            schema.create_table_from_entity(entity::strategy_assignment::Entity),
+            schema.create_table_from_entity(entity::strategy_delivery::Entity),
+            schema.create_table_from_entity(entity::trusted_browser::Entity),
+            schema.create_table_from_entity(entity::trusted_login_device::Entity),
+            schema.create_table_from_entity(entity::login_verification::Entity),
         ] {
             db.execute(db.get_database_backend().build(&statement))
                 .await

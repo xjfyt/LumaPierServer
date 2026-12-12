@@ -30,9 +30,10 @@ pub async fn info_by_row_id(
     peer::Entity::find_by_id(row_id).one(db).await
 }
 
-pub async fn erase_user_id(db: &DatabaseConnection, user_id: i32) -> Result<(), DbErr> {
+pub async fn erase_user_id(db: &DatabaseTransaction, user_id: i32) -> Result<(), DbErr> {
     peer::Entity::update_many()
         .col_expr(peer::Column::UserId, sea_orm::sea_query::Expr::value(0))
+        .col_expr(peer::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now()))
         .filter(peer::Column::UserId.eq(user_id))
         .exec(db)
         .await?;
@@ -180,32 +181,66 @@ pub async fn update(db: &DatabaseConnection, am: peer::ActiveModel) -> Result<()
     Ok(())
 }
 
-pub async fn delete(db: &DatabaseConnection, p: &peer::Model) -> Result<(), DbErr> {
-    let uuid = p.uuid.clone();
-    peer::Entity::delete_by_id(p.row_id).exec(db).await?;
-    if !uuid.is_empty() {
-        crate::services::user::flush_token_by_uuid(db, &uuid).await?;
+pub(crate) async fn update_assignment(
+    db: &DatabaseConnection,
+    mut am: peer::ActiveModel,
+) -> Result<(), DbErr> {
+    if !matches!(am.group_id, Set(_)) && !matches!(am.user_id, Set(_)) {
+        return update(db, am).await;
     }
-    Ok(())
+    let tx = super::console_roles::authority_transaction(db).await?;
+    if let Set(id) = am.group_id {
+        if id < 0 || id > 0 && ::entity::device_group::Entity::find_by_id(id).one(&tx).await?.is_none() {
+            return Err(DbErr::RecordNotFound("Device group".into()));
+        }
+    }
+    if let Set(id) = am.user_id {
+        if id < 0 || id > 0 && user::Entity::find_by_id(id).one(&tx).await?.is_none() {
+            return Err(DbErr::RecordNotFound("User".into()));
+        }
+    }
+    am.updated_at = Set(now());
+    am.update(&tx).await?;
+    tx.commit().await
+}
+
+pub async fn delete(db: &DatabaseConnection, p: &peer::Model) -> Result<(), DbErr> {
+    batch_delete(db, &[p.row_id]).await
 }
 
 pub async fn batch_delete(db: &DatabaseConnection, ids: &[i32]) -> Result<(), DbErr> {
-    let uuids: Vec<String> = peer::Entity::find()
-        .filter(peer::Column::RowId.is_in(ids.to_vec()))
-        .all(db)
-        .await?
-        .into_iter()
-        .map(|p| p.uuid)
-        .filter(|u| !u.is_empty())
-        .collect();
-    peer::Entity::delete_many()
-        .filter(peer::Column::RowId.is_in(ids.to_vec()))
-        .exec(db)
-        .await?;
-    for uuid in uuids {
-        crate::services::user::flush_token_by_uuid(db, &uuid).await?;
+    use ::entity::{strategy_assignment, strategy_delivery};
+    let ids = ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
+    if ids.is_empty() || ids.iter().any(|id| *id <= 0) {
+        return Err(DbErr::Custom("Select existing devices".into()));
     }
-    Ok(())
+    let tx = super::console_roles::authority_transaction(db).await?;
+    let rows = peer::Entity::find()
+        .select_only()
+        .columns([peer::Column::Id, peer::Column::Uuid])
+        .filter(peer::Column::RowId.is_in(ids.iter().copied()))
+        .into_tuple::<(String, String)>()
+        .all(&tx)
+        .await?;
+    if rows.len() != ids.len() {
+        return Err(DbErr::RecordNotFound("Device".into()));
+    }
+    let expected = rows.len() as u64;
+    let (peer_ids, uuids): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    super::strategy::remove_targets(&tx, strategy_assignment::TARGET_PEER, peer_ids).await?;
+    strategy_delivery::Entity::delete_many()
+        .filter(strategy_delivery::Column::PeerRowId.is_in(ids.iter().copied()))
+        .exec(&tx)
+        .await?;
+    super::user::flush_tokens_by_uuids(&tx, uuids.into_iter().filter(|v| !v.is_empty())).await?;
+    let result = peer::Entity::delete_many()
+        .filter(peer::Column::RowId.is_in(ids))
+        .exec(&tx)
+        .await?;
+    if result.rows_affected != expected {
+        return Err(DbErr::RecordNotFound("Device".into()));
+    }
+    tx.commit().await
 }
 
 /// Filters for the admin/my peer list (≈ `admin.PeerQuery`).

@@ -249,6 +249,20 @@ async fn lock_policy_writes(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     Ok(())
 }
 
+pub(super) async fn remove_targets(
+    tx: &DatabaseTransaction,
+    kind: &str,
+    ids: impl IntoIterator<Item = String>,
+) -> Result<(), DbErr> {
+    lock_policy_writes(tx).await?;
+    strategy_assignment::Entity::delete_many()
+        .filter(strategy_assignment::Column::TargetType.eq(kind))
+        .filter(strategy_assignment::Column::TargetId.is_in(ids))
+        .exec(tx)
+        .await?;
+    Ok(())
+}
+
 pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     let tx = db.begin().await?;
     lock_policy_writes(&tx).await?;

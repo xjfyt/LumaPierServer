@@ -1109,7 +1109,7 @@ pub(super) enum ShareRecipient {
     Group(i32),
 }
 
-pub(super) async fn collections_affected_by_recipient_deletion(
+pub(super) async fn remove_recipient_rules(
     tx: &DatabaseTransaction,
     recipient: ShareRecipient,
 ) -> Result<Vec<i32>, DbErr> {
@@ -1134,14 +1134,20 @@ pub(super) async fn collections_affected_by_recipient_deletion(
         scope = scope.add(c::Column::UserId.eq(id));
     }
 
-    c::Entity::find()
+    let affected = c::Entity::find()
         .select_only()
         .column(c::Column::Id)
         .filter(c::Column::Id.gt(0))
         .filter(scope)
         .into_tuple::<i32>()
         .all(tx)
-        .await
+        .await?;
+    r::Entity::delete_many()
+        .filter(r::Column::Type.eq(rule_type))
+        .filter(r::Column::ToId.eq(id))
+        .exec(tx)
+        .await?;
+    Ok(affected)
 }
 
 pub(crate) async fn clear_unshared_delegation(tx: &DatabaseTransaction, collection_id: i32) -> Result<(), DbErr> {

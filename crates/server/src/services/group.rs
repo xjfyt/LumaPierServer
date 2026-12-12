@@ -2,7 +2,7 @@
 
 use sea_orm::*;
 
-use ::entity::{device_group, group};
+use ::entity::{device_group, group, peer, strategy_assignment, user};
 
 use crate::services::{now, paginate};
 
@@ -10,6 +10,24 @@ use crate::services::{now, paginate};
 
 pub async fn info_by_id(db: &DatabaseConnection, id: i32) -> Result<Option<group::Model>, DbErr> {
     group::Entity::find_by_id(id).one(db).await
+}
+
+pub(crate) async fn names(
+    db: &DatabaseConnection,
+    ids: impl Iterator<Item = i32>,
+) -> Result<std::collections::HashMap<i32, String>, DbErr> {
+    let ids: std::collections::BTreeSet<_> = ids.filter(|id| *id > 0).collect();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    group::Entity::find()
+        .select_only()
+        .columns([group::Column::Id, group::Column::Name])
+        .filter(group::Column::Id.is_in(ids))
+        .into_tuple::<(i32, String)>()
+        .all(db)
+        .await
+        .map(|rows| rows.into_iter().collect())
 }
 
 pub struct GroupListResult {
@@ -28,6 +46,7 @@ pub async fn list(
     let q = group::Entity::find();
     let total = q.clone().count(db).await? as i64;
     let list = q
+        .order_by_asc(group::Column::Id)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all(db)
@@ -71,12 +90,20 @@ pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     use super::address_book::{self, ShareRecipient};
 
     let transaction = super::console_roles::authority_transaction(db).await?;
-    let affected = address_book::collections_affected_by_recipient_deletion(
+    let affected = address_book::remove_recipient_rules(
         &transaction,
         ShareRecipient::Group(id),
     )
     .await?;
-    group::Entity::delete_by_id(id).exec(&transaction).await?;
+    if id <= 0 || group::Entity::delete_by_id(id).exec(&transaction).await?.rows_affected != 1 {
+        return Err(DbErr::RecordNotFound("User group".into()));
+    }
+    user::Entity::update_many()
+        .col_expr(user::Column::GroupId, 0.into())
+        .col_expr(user::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now()))
+        .filter(user::Column::GroupId.eq(id))
+        .exec(&transaction)
+        .await?;
     super::pro_groups::clear_note(&transaction, id).await?;
     super::connection_rules::remove(&transaction, super::connection_rules::USER_GROUP, id).await?;
     for collection_id in affected {
@@ -131,6 +158,7 @@ pub async fn device_group_list(
     let q = device_group::Entity::find();
     let total = q.clone().count(db).await? as i64;
     let list = q
+        .order_by_asc(device_group::Column::Id)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all(db)
@@ -173,7 +201,21 @@ pub async fn device_group_update(
 
 pub async fn device_group_delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     let transaction = super::console_roles::authority_transaction(db).await?;
-    device_group::Entity::delete_by_id(id).exec(&transaction).await?;
+    if id <= 0 || device_group::Entity::delete_by_id(id).exec(&transaction).await?.rows_affected != 1 {
+        return Err(DbErr::RecordNotFound("Device group".into()));
+    }
+    super::strategy::remove_targets(
+        &transaction,
+        strategy_assignment::TARGET_DEVICE_GROUP,
+        [id.to_string()],
+    )
+    .await?;
+    peer::Entity::update_many()
+        .col_expr(peer::Column::GroupId, 0.into())
+        .col_expr(peer::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now()))
+        .filter(peer::Column::GroupId.eq(id))
+        .exec(&transaction)
+        .await?;
     super::connection_rules::remove(&transaction, super::connection_rules::DEVICE_GROUP, id).await?;
     super::console_roles::remove_scope(
         &transaction,

@@ -5,6 +5,25 @@ use serde_json::Value;
 #[tokio::test]
 async fn explicit_zero_group_is_an_unassigned_user_filter() {
     let state = fixture().await;
+    entity::group::ActiveModel {
+        id: Set(2),
+        name: Set("Support".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    for (id, user_id) in [(1, 2), (2, 2), (3, 4)] {
+        entity::trusted_login_device::ActiveModel {
+            id: Set(id),
+            user_id: Set(user_id),
+            device_id: Set(format!("trusted-{id}")),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
     for id in [5, 4] {
         user::ActiveModel {
             id: Set(id),
@@ -17,7 +36,9 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
         .unwrap();
     }
     let endpoint = "/api/admin/user/list?page=2&page_size=1";
-    for (filter, total, user_id) in [("", 5, 2), ("&group_id=0", 2, 5)] {
+    for (filter, total, user_id, group, trusted) in
+        [("", 5, 2, "Support", 2), ("&group_id=0", 2, 5, "", 0)]
+    {
         let (_, page) = json_request(
             &state,
             "GET",
@@ -27,8 +48,66 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
         )
         .await;
         assert_eq!(page["data"]["total"], total, "{page}");
-        assert_eq!(page["data"]["list"][0]["id"], user_id);
+        let row = &page["data"]["list"][0];
+        assert_eq!(row["id"], user_id);
+        assert_eq!(row["group_name"], group);
+        assert_eq!(row["trusted_device_count"], trusted);
     }
+}
+
+#[tokio::test]
+async fn new_accounts_do_not_retain_missing_groups() {
+    let state = fixture().await;
+    for group_id in [1, 42] {
+        let account = user::ActiveModel {
+            username: Set(format!("new-{group_id}")),
+            group_id: Set(group_id),
+            ..Default::default()
+        };
+        let created =
+            services::login_security::insert_user_with_enrollment_policy(&state.db, account).await;
+        if group_id == 1 {
+            assert_eq!(created.unwrap().group_id, 0);
+        } else {
+            assert!(created.is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_device_assignments_and_partial_deletes_preserve_devices_and_policies() {
+    use entity::strategy_assignment;
+    let state = fixture().await;
+    let assignment = strategy_assignment::ActiveModel {
+        target_type: Set(strategy_assignment::TARGET_PEER.into()),
+        target_id: Set("device-1".into()),
+        strategy_id: Set(7),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let update = "/api/admin/peer/update";
+    let delete = "/api/admin/peer/batchDelete";
+    let admin = Some("token-3");
+    for (url, body) in [
+        (update, json!({"row_id":1,"alias":"changed","group_id":999})),
+        (update, json!({"row_id":1,"alias":"changed","user_id":999})),
+        (delete, json!({"row_ids":[1,999]})),
+        (delete, json!({"row_ids":[]})),
+    ] {
+        let (_, result) = json_request(&state, "POST", url, body, admin).await;
+        assert_ne!(result["code"], 0, "{result}");
+    }
+    let device = || peer::Entity::find_by_id(1).one(&state.db);
+    let policy = || strategy_assignment::Entity::find_by_id(assignment.id).one(&state.db);
+    let row = device().await.unwrap().unwrap();
+    assert_eq!((row.alias.as_str(), row.user_id, row.group_id), ("", 1, 0));
+    assert!(policy().await.unwrap().is_some());
+    let (_, result) = json_request(&state, "POST", delete, json!({"row_ids":[1,1]}), admin).await;
+    assert_eq!(result["code"], 0, "{result}");
+    assert!(device().await.unwrap().is_none());
+    assert!(policy().await.unwrap().is_none());
 }
 
 async fn admin_write(
@@ -76,6 +155,15 @@ async fn totp_policy_is_explicit_and_atomic_across_users() {
         StatusCode::OK,
     )
     .await;
+    let (_, page) = json_request(
+        &state,
+        "GET",
+        "/api/admin/user/list?username=user-2",
+        Value::Null,
+        Some("token-3"),
+    )
+    .await;
+    assert_eq!(page["data"]["list"][0]["effective_tfa_required"], true);
     for invalid in [
         json!({"user_guids":["2"]}),
         json!({"user_guids":[],"enforce":false}),

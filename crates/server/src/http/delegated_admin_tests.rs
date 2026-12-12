@@ -67,6 +67,10 @@ async fn setup() -> (DatabaseConnection, Router) {
         schema.create_table_from_entity(user::Entity),
         schema.create_table_from_entity(user_token::Entity),
         schema.create_table_from_entity(::entity::trusted_browser::Entity),
+        schema.create_table_from_entity(entity::trusted_login_device::Entity),
+        schema.create_table_from_entity(entity::peer::Entity),
+        schema.create_table_from_entity(entity::strategy_assignment::Entity),
+        schema.create_table_from_entity(entity::strategy_delivery::Entity),
         schema.create_table_from_entity(group::Entity),
         schema.create_table_from_entity(collection::Entity),
         schema.create_table_from_entity(rule::Entity),
@@ -681,6 +685,8 @@ async fn deleting_sharing_recipients_only_revokes_collections_that_lose_their_la
 
         if kind == rule::RULE_TYPE_GROUP {
             services::group::delete(&db, recipient).await.unwrap();
+            let member = user::Entity::find_by_id(4).one(&db).await.unwrap().unwrap();
+            assert_eq!(member.group_id, 0, "deleted groups must release their users");
         } else {
             let account = user::Entity::find_by_id(recipient)
                 .one(&db)
@@ -688,6 +694,9 @@ async fn deleting_sharing_recipients_only_revokes_collections_that_lose_their_la
                 .unwrap()
                 .unwrap();
             services::user::delete(&db, &account).await.unwrap();
+        }
+        for id in [10, 21] {
+            assert!(rule::Entity::find_by_id(id).one(&db).await.unwrap().is_none());
         }
         let (_, role) = request(&app, "GET", ROLE, 1, Value::Null).await;
         assert_eq!(role["data"]["collection_ids"], json!([20]));
@@ -726,7 +735,28 @@ async fn deleting_a_collection_owner_retires_the_delegation() {
     session(&db, 2).await;
 
     let owner = user::Entity::find_by_id(5).one(&db).await.unwrap().unwrap();
+    let device = entity::peer::ActiveModel {
+        id: Set("owner-device".into()),
+        user_id: Set(owner.id),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    db.execute_unprepared(
+        "CREATE TRIGGER fail_release BEFORE UPDATE OF user_id ON peers
+         BEGIN SELECT RAISE(FAIL, 'device update failed'); END",
+    )
+    .await
+    .unwrap();
+    assert!(crate::services::user::delete(&db, &owner).await.is_err());
+    assert!(user::Entity::find_by_id(owner.id).one(&db).await.unwrap().is_some());
+    assert!(user_token::Entity::find_by_id(owner.id).one(&db).await.unwrap().is_some());
+    db.execute_unprepared("DROP TRIGGER fail_release").await.unwrap();
     crate::services::user::delete(&db, &owner).await.unwrap();
+    assert!(user_token::Entity::find_by_id(owner.id).one(&db).await.unwrap().is_none());
+    let released = entity::peer::Entity::find_by_id(device.row_id).one(&db).await.unwrap().unwrap();
+    assert_eq!(released.user_id, 0);
     let (_, role) = request(&app, "GET", ROLE, 1, Value::Null).await;
     assert_eq!(role["data"]["collection_ids"], json!([]));
 

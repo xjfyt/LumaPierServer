@@ -267,6 +267,18 @@ pub async fn insert_user_with_enrollment_policy(
     db: &impl ConnectionTrait,
     mut account: user::ActiveModel,
 ) -> Result<user::Model, DbErr> {
+    if let Set(id) = account.group_id {
+        if id < 0 {
+            return Err(DbErr::Custom("Invalid user group".into()));
+        }
+        if id > 0 && ::entity::group::Entity::find_by_id(id).one(db).await?.is_none() {
+            // Legacy sign-up paths default to group 1, which administrators may have deleted.
+            if id != 1 {
+                return Err(DbErr::RecordNotFound("User group".into()));
+            }
+            account.group_id = Set(0);
+        }
+    }
     if login_settings(db).await?.new_user_require_totp {
         account.tfa_enforced = Set(true);
     }
@@ -1303,14 +1315,21 @@ pub async fn trusted_devices_for_user(
         .await
 }
 
-pub async fn trusted_device_count_for_user(
+pub(crate) async fn trusted_device_counts(
     db: &DatabaseConnection,
-    user_id: i32,
-) -> Result<u64, DbErr> {
+    user_ids: impl Iterator<Item = i32>,
+) -> Result<std::collections::HashMap<i32, i64>, DbErr> {
+    use trusted_login_device::Column;
     trusted_login_device::Entity::find()
-        .filter(trusted_login_device::Column::UserId.eq(user_id))
-        .count(db)
+        .select_only()
+        .column(Column::UserId)
+        .column_as(Column::Id.count(), "devices")
+        .filter(Column::UserId.is_in(user_ids))
+        .group_by(Column::UserId)
+        .into_tuple::<(i32, i64)>()
+        .all(db)
         .await
+        .map(|rows| rows.into_iter().collect())
 }
 
 pub async fn delete_trusted_device(

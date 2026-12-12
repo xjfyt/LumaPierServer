@@ -1193,22 +1193,36 @@ pub async fn user_list(
     .await
     {
         Ok(r) => {
-            let login_settings = services::login_security::login_settings(&state.db)
-                .await
-                .unwrap_or_default();
+            let login_settings = match services::login_security::login_settings(&state.db).await {
+                Ok(settings) => settings,
+                Err(_) => return resp::fail(101, "Login policy unavailable"),
+            };
+            let counts = match services::login_security::trusted_device_counts(
+                &state.db,
+                r.list.iter().map(|row| row.id),
+            )
+            .await
+            {
+                Ok(counts) => counts,
+                Err(_) => return resp::fail(101, "Trusted device counts unavailable"),
+            };
+            let names = match services::group::names(&state.db, r.list.iter().map(|row| row.group_id)).await {
+                Ok(names) => names,
+                Err(_) => return resp::fail(101, "User groups unavailable"),
+            };
             let mut list = Vec::with_capacity(r.list.len());
             for row in r.list {
-                let trusted_device_count =
-                    services::login_security::trusted_device_count_for_user(&state.db, row.id)
-                        .await
-                        .unwrap_or(0);
                 let mut value = match serde_json::to_value(&row) {
                     Ok(Value::Object(map)) => map,
-                    _ => serde_json::Map::new(),
+                    _ => return resp::fail(101, "User list unavailable"),
                 };
                 value.insert(
+                    "group_name".to_string(),
+                    Value::from(names.get(&row.group_id).map(String::as_str).unwrap_or_default()),
+                );
+                value.insert(
                     "trusted_device_count".to_string(),
-                    Value::from(trusted_device_count),
+                    Value::from(counts.get(&row.id).copied().unwrap_or_default()),
                 );
                 value.insert(
                     "system_require_totp".to_string(),
@@ -1231,9 +1245,7 @@ pub async fn user_list(
                 );
                 value.insert(
                     "effective_tfa_required".to_string(),
-                    Value::from(
-                        row.tfa_enabled && (row.tfa_enforced || login_settings.require_totp),
-                    ),
+                    Value::from(services::login_security::totp_required(&row, &login_settings)),
                 );
                 value.insert(
                     "effective_email_verification_enabled".to_string(),
@@ -2836,7 +2848,7 @@ pub async fn peer_update(
     if let Some(user_id) = f.user_id {
         am.user_id = Set(user_id);
     }
-    match services::peer::update(&state.db, am).await {
+    match services::peer::update_assignment(&state.db, am).await {
         Ok(_) => resp::success(Value::Null),
         Err(e) => resp::fail(101, format!("{}{}", state.tr(&lang, "OperationFailed"), e)),
     }

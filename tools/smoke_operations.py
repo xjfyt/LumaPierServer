@@ -218,7 +218,8 @@ def check_account(qa, call, username, team, other_team):
     password = secrets.token_urlsafe(20)
     call(5, "users", "new", *name, "--group_name", team, "--password=" + password)
     row = qa.find("user", "username", username)
-    check(row["group_id"] == qa.find("group", "name", team)["id"], "Account has wrong group")
+    check(row["group_id"] == qa.find("group", "name", team)["id"] and row["group_name"] == team,
+          "Account has wrong group")
     for action, number, status in [("disable", 2, 2), ("enable", 3, 1)]:
         call(number, "users", action, *name)
         check(qa.find("user", "username", username)["status"] == status, "Account status not persisted")
@@ -244,6 +245,7 @@ def check_account(qa, call, username, team, other_team):
             call(8, "users", "reset-2fa", *name)
         security = qa.find("user", "username", username)
         check(not security["email_verification_enabled"] and security["tfa_enforced"]
+              and security["effective_tfa_required"]
               and security["login_device_verification_enabled"], "Account policies changed unexpectedly")
     call(7, "users", "disable-2fa-enforce", *name)
     check(not qa.find("user", "username", username)["tfa_enforced"], "TOTP policy not removed")
@@ -291,8 +293,27 @@ def check_device(qa, call, stamp, username, stations, policy):
     check_book(call, stamp, username, device)
     call(20, "device-groups", "remove-devices", "--name", stations, "--ids", device)
     check(qa.find("peer", "id", device)["group_id"] == 0, "Device still assigned")
+    call(19, "device-groups", "add-devices", "--name", stations, "--ids", device)
+    call(46, "strategies", "assign", "--name", policy, *assignments)
+    for action, body in [
+        ("peer/update", {"row_id": row["row_id"], "group_id": 2147483647, "alias": "invalid"}),
+        ("peer/batchDelete", {"row_ids": [row["row_id"], 2147483647]}),
+    ]:
+        result = qa.request("/api/admin/" + action, body, admin=True)
+        check(result["code"] != 0, "Missing device or group should fail")
+    current = qa.find("peer", "id", device)
+    check(current["group_id"] == row["group_id"] and current["alias"] != "invalid"
+          and qa.admin(effective)["source"] == "peer", "Failed device operation changed state")
+    print("PASS  device edit and mixed delete rollback", flush=True)
+    call(18, "device-groups", "delete", "--name", stations)
+    check(call(15, "device-groups", "view", "--name", stations)["total"] == 0, "Deleted device group still visible")
+    check(qa.find("peer", "id", device)["group_id"] == 0, "Deleted group retained its device")
+    check(qa.admin(f"strategy_assignment/list?target_type=device_group&target_id={row['group_id']}")["total"] == 0,
+          "Deleted group retained its policy")
     call(24, "devices", "delete", *target)
     check(call(21, "devices", "view", *target)["total"] == 0, "Deleted device still visible")
+    check(qa.admin(f"strategy_assignment/list?target_type=peer&target_id={device}")["total"] == 0,
+          "Deleted device retained its policy")
 
 
 def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
@@ -330,16 +351,22 @@ def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
     else:
         print("SKIP  M06 users.py invite requires --qa-mail-sink and the isolated SMTP capture service", flush=True)
 
-    # Remove grants and members before their groups. Only delete these freshly created records.
+    # Only delete the synthetic records created above. Verify the remaining link cleanup.
     call(12, "user-groups", "update", "--name", team, "--access-to", "[]")
+    call(14, "user-groups", "add-users", "--name", other, "--users", username)
+    call(13, "user-groups", "delete", "--name", other)
+    released = qa.find("user", "username", username)
+    check(released["group_id"] == 0 and not released["group_name"], "Deleted group retained its member")
+    policy_query = f"strategy_assignment/list?target_type=user&target_id={released['id']}"
+    check(qa.admin(policy_query)["total"] == 1, "Device cleanup changed the account's own policy")
     for account in accounts:
         call(4, "users", "delete", "--name", account)
         check(call(1, "users", "view", "--name", account)["total"] == 0, "Deleted account still visible")
-    call(18, "device-groups", "delete", "--name", stations)
-    check(call(15, "device-groups", "view", "--name", stations)["total"] == 0, "Deleted device group still visible")
+    check(qa.admin(policy_query)["total"] == 0, "Deleted account retained its policy")
+    call(13, "user-groups", "delete", "--name", team)
     for group in [other, team]:
-        call(13, "user-groups", "delete", "--name", group)
         check(call(10, "user-groups", "view", "--name", group)["total"] == 0, "Deleted group still visible")
+    print("PASS  deleted users, devices and groups release memberships and policies", flush=True)
     missing = set(OPERATIONS) - call.passed
     check(missing == (set() if qa_mail_sink else {6}), f"Missing official operations: {sorted(missing)}")
     print(f"PASS  {len(call.passed)}/65 distinct operations via 9 original RustDesk scripts", flush=True)

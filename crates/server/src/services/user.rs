@@ -607,6 +607,16 @@ pub async fn update(db: &DatabaseConnection, model: &user::Model) -> Result<(), 
     let transaction = super::console_roles::authority_transaction(db)
         .await
         .map_err(|e| e.to_string())?;
+    if model.group_id < 0
+        || (model.group_id > 0
+            && ::entity::group::Entity::find_by_id(model.group_id)
+                .one(&transaction)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_none())
+    {
+        return Err("User group not found".to_owned());
+    }
     if (!model.is_admin() || !model.is_enabled())
         && is_last_enabled_admin(&transaction, model.id).await?
     {
@@ -673,13 +683,34 @@ pub async fn delete(db: &DatabaseConnection, u: &user::Model) -> Result<(), Stri
     if is_last_enabled_admin(&transaction, u.id).await? {
         return Err("The last admin user cannot be deleted".to_owned());
     }
-    let affected = address_book::collections_affected_by_recipient_deletion(
+    let affected = address_book::remove_recipient_rules(
         &transaction,
         ShareRecipient::User(u.id),
     )
     .await
     .map_err(|e| e.to_string())?;
-    user::Entity::delete_by_id(u.id)
+    let result = user::Entity::delete_by_id(u.id)
+        .exec(&transaction)
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.rows_affected != 1 {
+        return Err("User not found".to_owned());
+    }
+    super::strategy::remove_targets(
+        &transaction,
+        ::entity::strategy_assignment::TARGET_USER,
+        [u.id.to_string()],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    super::peer::erase_user_id(&transaction, u.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    revoke_credentials(&transaction, u.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    ::entity::trusted_login_device::Entity::delete_many()
+        .filter(::entity::trusted_login_device::Column::UserId.eq(u.id))
         .exec(&transaction)
         .await
         .map_err(|e| e.to_string())?;
@@ -698,10 +729,7 @@ pub async fn delete(db: &DatabaseConnection, u: &user::Model) -> Result<(), Stri
         .unlink(&transaction, u.id)
         .await
         .map_err(|e| e.to_string())?;
-    transaction.commit().await.map_err(|e| e.to_string())?;
-    // Unlink related peers (best-effort).
-    let _ = crate::services::peer::erase_user_id(db, u.id).await;
-    Ok(())
+    transaction.commit().await.map_err(|e| e.to_string())
 }
 
 pub async fn update_password(
@@ -773,9 +801,12 @@ pub fn is_password_empty(u: &user::Model) -> bool {
     u.password.is_empty()
 }
 
-pub async fn flush_token_by_uuid(db: &DatabaseConnection, uuid: &str) -> Result<(), DbErr> {
+pub(super) async fn flush_tokens_by_uuids(
+    db: &DatabaseTransaction,
+    uuids: impl Iterator<Item = String>,
+) -> Result<(), DbErr> {
     user_token::Entity::delete_many()
-        .filter(user_token::Column::DeviceUuid.eq(uuid))
+        .filter(user_token::Column::DeviceUuid.is_in(uuids))
         .exec(db)
         .await?;
     Ok(())

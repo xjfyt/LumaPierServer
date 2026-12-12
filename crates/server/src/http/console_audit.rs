@@ -189,6 +189,11 @@ mod tests {
             schema.create_table_from_entity(system_setting::Entity),
             schema.create_table_from_entity(device_group::Entity),
             schema.create_table_from_entity(peer::Entity),
+            schema.create_table_from_entity(entity::strategy_assignment::Entity),
+            schema.create_table_from_entity(entity::strategy_delivery::Entity),
+            schema.create_table_from_entity(entity::login_verification::Entity),
+            schema.create_table_from_entity(entity::trusted_login_device::Entity),
+            schema.create_table_from_entity(entity::trusted_browser::Entity),
             schema.create_table_from_entity(rows::Entity),
             schema.create_table_from_entity(login_log::Entity),
             schema.create_table_from_entity(active_connection::Entity),
@@ -445,9 +450,23 @@ mod tests {
         assert_eq!(ids.len(), 5);
         assert!(ids.windows(2).all(|pair| pair[0] > pair[1]));
 
+        entity::strategy_assignment::ActiveModel {
+            target_type: Set(entity::strategy_assignment::TARGET_DEVICE_GROUP.into()),
+            target_id: Set("3".into()),
+            strategy_id: Set(7),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
         crate::services::group::device_group_delete(&db, 3)
             .await
             .unwrap();
+        assert_eq!(
+            call(&app, "GET", &format!("{peers}?group_id=0"), 1, Value::Null).await["data"]["total"],
+            2
+        );
+        assert_eq!(entity::strategy_assignment::Entity::find().count(&db).await.unwrap(), 0);
         assert_eq!(
             call(&app, "GET", peers, 3, Value::Null).await["data"]["total"],
             0
