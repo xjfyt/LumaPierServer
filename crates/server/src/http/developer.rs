@@ -722,6 +722,7 @@ mod tests {
             schema.create_table_from_entity(user_token::Entity),
             schema.create_table_from_entity(entity::system_setting::Entity),
             schema.create_table_from_entity(developer_key::Entity),
+            schema.create_table_from_entity(entity::control_role::Entity),
             schema.create_table_from_entity(peer::Entity),
             schema.create_table_from_entity(address_book::Entity),
             schema.create_table_from_entity(entity::group::Entity),

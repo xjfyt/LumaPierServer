@@ -743,6 +743,10 @@ pub async fn delete(db: &DatabaseConnection, u: &user::Model) -> Result<(), Stri
         .unlink(&transaction, u.id)
         .await
         .map_err(|e| e.to_string())?;
+    ::entity::control_role::Entity::delete_by_id(u.id)
+        .exec(&transaction)
+        .await
+        .map_err(|e| e.to_string())?;
     transaction.commit().await.map_err(|e| e.to_string())
 }
 

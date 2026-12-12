@@ -208,6 +208,7 @@ mod tests {
             schema.create_table_from_entity(entity::address_book_collection_rule::Entity),
             schema.create_table_from_entity(user_token::Entity),
             schema.create_table_from_entity(entity::developer_key::Entity),
+            schema.create_table_from_entity(entity::control_role::Entity),
             schema.create_table_from_entity(system_setting::Entity),
             schema.create_table_from_entity(device_group::Entity),
             schema.create_table_from_entity(peer::Entity),

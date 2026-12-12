@@ -67,6 +67,7 @@ async fn setup() -> (DatabaseConnection, Router) {
         schema.create_table_from_entity(user::Entity),
         schema.create_table_from_entity(user_token::Entity),
         schema.create_table_from_entity(::entity::developer_key::Entity),
+        schema.create_table_from_entity(entity::control_role::Entity),
         schema.create_table_from_entity(::entity::trusted_browser::Entity),
         schema.create_table_from_entity(entity::trusted_login_device::Entity),
         schema.create_table_from_entity(entity::peer::Entity),
@@ -1090,6 +1091,11 @@ async fn deleting_a_collection_owner_retires_the_delegation() {
     session(&db, 2).await;
 
     let owner = user::Entity::find_by_id(5).one(&db).await.unwrap().unwrap();
+    let controls = "/api/admin/user/control-role/5";
+    let (_, saved) = request(&app, "PUT", controls, 1, json!({
+        "deny_keyboard":true,"deny_clipboard":false,"deny_file":false,"deny_camera":true,
+    })).await;
+    assert_eq!(saved["code"], 0);
     let device = entity::peer::ActiveModel {
         id: Set("owner-device".into()),
         user_id: Set(owner.id),
@@ -1105,6 +1111,7 @@ async fn deleting_a_collection_owner_retires_the_delegation() {
     .await
     .unwrap();
     assert!(crate::services::user::delete(&db, &owner).await.is_err());
+    assert_eq!(request(&app, "GET", controls, 1, Value::Null).await.1["data"]["deny_camera"], true);
     assert!(user::Entity::find_by_id(owner.id).one(&db).await.unwrap().is_some());
     assert!(user_token::Entity::find_by_id(owner.id).one(&db).await.unwrap().is_some());
     db.execute_unprepared("DROP TRIGGER fail_release").await.unwrap();
@@ -1123,6 +1130,9 @@ async fn deleting_a_collection_owner_retires_the_delegation() {
     .insert(&db)
     .await
     .unwrap();
+    let (_, cleared) = request(&app, "GET", controls, 1, Value::Null).await;
+    assert_eq!(cleared["data"]["deny_keyboard"], false);
+    assert_eq!(cleared["data"]["deny_camera"], false);
     let (_, denied) = request(
         &app,
         "GET",
