@@ -20,9 +20,12 @@ import { WebGuestPanel } from "../features/web-guests/WebGuestPanel";
 import { InlineMessage } from "../components/InlineMessage";
 import { apiGet, apiPatch, apiPost, ApiError } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
+import {
+  configForWsMode, editableDefaults, managedFields, webSocketModes,
+  type ManagedFields, type ServerDefaults, type WebClientConfig, type WsMode,
+} from "../lib/webClientSettings";
 
 type SaveTarget = "local" | "server";
-type WsMode = "auto" | "proxy" | "custom";
 type SettingsTab = "webclient" | "rustdesk";
 type DeploymentPlatform = keyof DeploymentCommandSet;
 type ApproveMode = "" | "password" | "click" | "password-click";
@@ -31,16 +34,6 @@ type VerificationMethod =
   | "use-temporary-password"
   | "use-permanent-password"
   | "use-both-passwords";
-
-interface WebClientConfig {
-  id_server: string;
-  relay_server: string;
-  api_server: string;
-  ws_host: string;
-  ws_id_host: string;
-  ws_relay_host: string;
-  key: string;
-}
 
 interface DeploymentCommandSet {
   linux: string[];
@@ -195,28 +188,6 @@ function detectWsMode(config: WebClientConfig): WsMode {
   return "auto";
 }
 
-function configForWsMode(config: WebClientConfig, mode: WsMode): WebClientConfig {
-  if (mode === "auto") {
-    return {
-      ...config,
-      ws_host: "",
-      ws_id_host: "",
-      ws_relay_host: "",
-    };
-  }
-  if (mode === "proxy") {
-    return {
-      ...config,
-      ws_id_host: "",
-      ws_relay_host: "",
-    };
-  }
-  return {
-    ...config,
-    ws_host: "",
-  };
-}
-
 export function WebClientSettingsPage() {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -235,15 +206,17 @@ export function WebClientSettingsPage() {
   const [verificationMethod, setVerificationMethod] =
     useState<VerificationMethod>("");
   const [deploymentPasswordRevision, setDeploymentPasswordRevision] = useState(0);
-  const previewConfig = configForWsMode(form, wsMode);
 
   const serverConfig = useQuery({
     queryKey: ["webclient-server-config"],
-    queryFn: () => apiGet<WebClientConfig>("/api/admin/config/server"),
+    queryFn: () => apiGet<ServerDefaults>("/api/admin/config/server"),
     staleTime: 0,
     refetchOnMount: "always",
   });
 
+  const managed = managedFields(saveTarget === "server" ? serverConfig.data?.managed_fields : undefined);
+  const previewConfig = configForWsMode(form, wsMode, managed);
+  const serverPatch = editableDefaults(previewConfig, managed);
   const deploymentPreview = useQuery({
     queryKey: [
       "webclient-deployment-preview",
@@ -274,8 +247,8 @@ export function WebClientSettingsPage() {
   }, [serverConfig.data]);
 
   const saveServer = useMutation({
-    mutationFn: (payload: WebClientConfig) =>
-      apiPatch<WebClientConfig>("/api/admin/config/server", payload),
+    mutationFn: (payload: Partial<WebClientConfig>) =>
+      apiPatch<ServerDefaults>("/api/admin/config/server", payload),
     onSuccess: (saved) => {
       const normalized = normalizeConfig(saved);
       writeWebClientOptions(normalized, false);
@@ -305,10 +278,8 @@ export function WebClientSettingsPage() {
 
     const normalized = normalizeConfig(serverConfig.data);
     if (target === "server") {
-      localStorage.removeItem(LOCAL_OVERRIDE_KEY);
       setForm(normalized);
       setWsMode(detectWsMode(normalized));
-      setLocalActive(false);
       return;
     }
 
@@ -321,15 +292,14 @@ export function WebClientSettingsPage() {
   const saveConfig = () => {
     setMessage("");
     setLocalError("");
-    const payload = configForWsMode(form, wsMode);
     if (saveTarget === "local") {
-      writeWebClientOptions(payload, true);
-      setForm(payload);
+      writeWebClientOptions(previewConfig, true);
+      setForm(previewConfig);
       setLocalActive(true);
       setMessage(t("localOverrideSaved"));
       return;
     }
-    saveServer.mutate(payload);
+    if (Object.keys(serverPatch).length) saveServer.mutate(serverPatch);
   };
 
   const setDeploymentPassword = (value: string) => {
@@ -437,14 +407,20 @@ export function WebClientSettingsPage() {
               saveTarget={saveTarget}
               setSaveTarget={handleSaveTargetChange}
               saving={saveServer.isPending}
-              disabled={saveServer.isPending || serverConfig.isLoading}
+              disabled={saveServer.isPending || !formReady || !Object.keys(serverPatch).length}
               onResetLocal={resetLocalOverride}
               onSave={saveConfig}
             />
           </div>
+          {managed.size > 0 && (
+            <p className="mx-4 mt-3 rounded-md bg-kumo-tint px-3 py-2 text-sm leading-5">
+              {t("webClientManagedHint")}
+            </p>
+          )}
           <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)]">
             <ConfigField
               label={t("apiServer")}
+              readOnlyLabel={managed.has("api_server") ? t("webClientManaged") : undefined}
               storageKey={STORAGE_KEYS.api_server}
               value={form.api_server}
               onChange={(value) => updateField("api_server", value)}
@@ -453,6 +429,7 @@ export function WebClientSettingsPage() {
             />
             <ConfigField
               label={t("idServer")}
+              readOnlyLabel={managed.has("id_server") ? t("webClientManaged") : undefined}
               storageKey={STORAGE_KEYS.id_server}
               value={form.id_server}
               onChange={(value) => updateField("id_server", value)}
@@ -461,6 +438,7 @@ export function WebClientSettingsPage() {
             />
             <ConfigField
               label={t("relayServer")}
+              readOnlyLabel={managed.has("relay_server") ? t("webClientManaged") : undefined}
               storageKey={STORAGE_KEYS.relay_server}
               value={form.relay_server}
               onChange={(value) => updateField("relay_server", value)}
@@ -469,6 +447,7 @@ export function WebClientSettingsPage() {
             />
             <SensitiveConfigField
               label={t("publicKey")}
+              readOnlyLabel={managed.has("key") ? t("webClientManaged") : undefined}
               value={form.key}
               onChange={(value) => updateField("key", value)}
               placeholder="OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw="
@@ -503,6 +482,7 @@ export function WebClientSettingsPage() {
               >
                 <WebSocketRouteEditor
                   config={form}
+                  managed={managed}
                   mode={wsMode}
                   setMode={setWsMode}
                   updateField={updateField}
@@ -654,7 +634,7 @@ function CompactButtonGroup<T extends string>({
 }: {
   ariaLabel: string;
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   onChange: (value: T) => void;
   className?: string;
 }) {
@@ -675,9 +655,10 @@ function CompactButtonGroup<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              "min-h-6 rounded px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand",
+              "min-h-6 rounded px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand disabled:cursor-not-allowed disabled:opacity-50",
               selected
                 ? "bg-kumo-brand text-white"
                 : "text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default",
@@ -722,6 +703,7 @@ function FormSection({
 
 function SensitiveConfigField({
   label,
+  readOnlyLabel,
   value,
   onChange,
   placeholder,
@@ -729,6 +711,7 @@ function SensitiveConfigField({
   compact = false,
 }: {
   label: string;
+  readOnlyLabel?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
@@ -737,18 +720,21 @@ function SensitiveConfigField({
 }) {
   const inputId = useId();
   const [revealed, setRevealed] = useState(false);
-  const revealLabel = revealed ? "Hide value" : "Reveal value";
+  const { t } = useTranslation();
+  const revealLabel = t(revealed ? "webClientKeyHide" : "webClientKeyShow");
 
   return (
     <div className="block min-w-0">
       <label htmlFor={inputId} className="mb-1 block text-sm font-medium">
         {label}
+        {readOnlyLabel && <span className="ml-2 text-xs text-kumo-subtle">{readOnlyLabel}</span>}
       </label>
       <div className="relative min-w-0">
         <Input
           id={inputId}
           aria-label={label}
           type={revealed ? "text" : "password"}
+          readOnly={!!readOnlyLabel}
           size={compact ? "sm" : "base"}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -879,18 +865,21 @@ function RuntimeSummary({
 
 function WebSocketRouteEditor({
   config,
+  managed,
   mode,
   setMode,
   updateField,
   routes,
 }: {
   config: WebClientConfig;
+  managed: ManagedFields;
   mode: WsMode;
   setMode: (mode: WsMode) => void;
   updateField: (field: keyof WebClientConfig, value: string) => void;
   routes?: DeploymentConfig["webclient_ws_routes"];
 }) {
   const { t } = useTranslation();
+  const modes = webSocketModes(config, managed);
   const changeMode = (next: WsMode) => {
     setMode(next);
   };
@@ -907,11 +896,11 @@ function WebSocketRouteEditor({
         <CompactButtonGroup<WsMode>
           ariaLabel={t("webSocketMode")}
           value={mode}
-          onChange={changeMode}
+            onChange={changeMode}
           options={[
-            { value: "auto", label: t("webSocketModeAuto") },
-            { value: "proxy", label: t("webSocketModeProxy") },
-            { value: "custom", label: t("webSocketModeCustom") },
+            { value: "auto", label: t("webSocketModeAuto"), disabled: !modes.auto },
+            { value: "proxy", label: t("webSocketModeProxy"), disabled: !modes.proxy },
+            { value: "custom", label: t("webSocketModeCustom"), disabled: !modes.custom },
           ]}
         />
         <span className="min-w-0 text-sm leading-6 text-kumo-subtle">
@@ -919,15 +908,16 @@ function WebSocketRouteEditor({
         </span>
       </div>
 
-      {mode === "proxy" && (
+      {(mode === "proxy" || managed.has("ws_host")) && (
         <div className="max-w-3xl">
           <ConfigField
             label={t("wsHost")}
+            readOnlyLabel={managed.has("ws_host") ? t("webClientManaged") : undefined}
             storageKey={STORAGE_KEYS.ws_host}
             value={config.ws_host}
             onChange={(value) => updateField("ws_host", value)}
             placeholder="https://rd.example.com"
-            helper={t("wsHostHint")}
+            helper={t(mode === "custom" ? "webClientProxyFallback" : "wsHostHint")}
           />
         </div>
       )}
@@ -936,6 +926,7 @@ function WebSocketRouteEditor({
         <div className="grid gap-4 lg:grid-cols-2">
           <ConfigField
             label={t("wsIdHost")}
+            readOnlyLabel={managed.has("ws_id_host") ? t("webClientManaged") : undefined}
             storageKey={STORAGE_KEYS.ws_id_host}
             value={config.ws_id_host}
             onChange={(value) => updateField("ws_id_host", value)}
@@ -944,6 +935,7 @@ function WebSocketRouteEditor({
           />
           <ConfigField
             label={t("wsRelayHost")}
+            readOnlyLabel={managed.has("ws_relay_host") ? t("webClientManaged") : undefined}
             storageKey={STORAGE_KEYS.ws_relay_host}
             value={config.ws_relay_host}
             onChange={(value) => updateField("ws_relay_host", value)}

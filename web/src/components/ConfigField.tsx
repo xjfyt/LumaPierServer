@@ -8,6 +8,7 @@ export function ConfigField({
   placeholder,
   helper,
   disabled,
+  readOnlyLabel,
   compact = false,
 }: {
   label: string;
@@ -18,15 +19,20 @@ export function ConfigField({
   helper?: string;
   compact?: boolean;
   disabled?: boolean;
+  readOnlyLabel?: string;
 }) {
   return (
     <label className="block min-w-0">
-      <span className="mb-1 block text-sm font-medium">{label}</span>
+      <span className="mb-1 block text-sm font-medium">
+        {label}
+        {readOnlyLabel && <span className="ml-2 text-xs text-kumo-subtle">{readOnlyLabel}</span>}
+      </span>
       <Input
         aria-label={label}
         size={compact ? "sm" : "base"}
         value={value}
         disabled={disabled}
+        readOnly={!!readOnlyLabel}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}
