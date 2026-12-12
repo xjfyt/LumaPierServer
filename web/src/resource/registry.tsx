@@ -371,7 +371,8 @@ const USER_RELATION = {
 const GROUP_RELATION = {
   api: "/api/admin/group",
   labelFields: ["name", "id"],
-  includeEmptyOption: false,
+  includeEmptyOption: true,
+  emptyLabel: "groupUnassigned",
 };
 const DEVICE_GROUP_RELATION = {
   api: "/api/admin/device_group",
@@ -449,7 +450,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       },
       {
         name: "group_id",
-        label: "groupId",
+        label: "ruleUserGroup",
         type: "relation",
         relation: GROUP_RELATION,
         defaultValue: 1,

@@ -1142,7 +1142,7 @@ pub struct UserForm {
     #[serde(default)]
     pub avatar: String,
     #[serde(default)]
-    pub group_id: i32,
+    pub group_id: Option<i32>,
     #[serde(default)]
     pub is_admin: Option<bool>,
     #[serde(default)]
@@ -1162,7 +1162,7 @@ impl UserForm {
             password: self.password.clone(),
             nickname: self.nickname.clone(),
             avatar: self.avatar.clone(),
-            group_id: self.group_id,
+            group_id: self.group_id.unwrap_or(1),
             is_admin: self.is_admin,
             status: self.status,
             must_change_password: false,
@@ -1292,25 +1292,48 @@ pub async fn user_create(
     }
 }
 
+#[derive(Deserialize)]
+pub struct UserUpdateForm {
+    #[serde(default)]
+    id: i32,
+    username: Option<String>,
+    email: Option<String>,
+    nickname: Option<String>,
+    avatar: Option<String>,
+    group_id: Option<i32>,
+    is_admin: Option<bool>,
+    status: Option<i32>,
+    remark: Option<String>,
+}
+
 pub async fn user_update(
     State(state): State<AppState>,
     AcceptLang(lang): AcceptLang,
     _user: AdminUser,
     audit: AuditContext,
-    Json(f): Json<UserForm>,
+    Json(f): Json<UserUpdateForm>,
 ) -> Response {
+    use sea_orm::{ActiveModelTrait, NotSet};
+
     audit.subject(f.id);
-    if f.id == 0 {
+    if f.id <= 0 || f.username.as_deref().is_some_and(|value| value.trim().is_empty()) {
         return resp::fail(101, state.tr(&lang, "ParamsError"));
     }
-    let mut update = f.to_model();
-    if f.remark.is_none() {
-        let Ok(Some(current)) = services::user::info_by_id(&state.db, f.id).await else {
-            return resp::fail(101, state.tr(&lang, "ItemNotFound"));
-        };
-        update.remark = current.remark;
+    let update = user::ActiveModel {
+        username: f.username.map(Set).unwrap_or(NotSet),
+        email: f.email.map(Set).unwrap_or(NotSet),
+        nickname: f.nickname.map(Set).unwrap_or(NotSet),
+        avatar: f.avatar.map(Set).unwrap_or(NotSet),
+        group_id: f.group_id.map(Set).unwrap_or(NotSet),
+        is_admin: f.is_admin.map(|value| Set(Some(value))).unwrap_or(NotSet),
+        status: f.status.map(Set).unwrap_or(NotSet),
+        remark: f.remark.map(Set).unwrap_or(NotSet),
+        ..Default::default()
+    };
+    if !update.is_changed() {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
     }
-    match services::user::update(&state.db, &update).await {
+    match services::user::update_fields(&state.db, f.id, update).await {
         Ok(_) => resp::success(Value::Null),
         Err(e) => resp::fail(101, format!("{}{}", state.tr(&lang, "OperationFailed"), e)),
     }
@@ -1989,7 +2012,7 @@ pub async fn group_create(
     } else {
         f.r#type
     };
-    match services::group::create(&state.db, &f.name, t).await {
+    match services::group::create_managed(&state.db, &f.name, t).await {
         Ok(_) => resp::success(Value::Null),
         Err(e) => resp::fail(101, format!("{}{}", state.tr(&lang, "OperationFailed"), e)),
     }

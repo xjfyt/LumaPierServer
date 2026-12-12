@@ -3,6 +3,14 @@ import { ADMIN_RESOURCES, MY_RESOURCES, resourcePath } from "./registry";
 
 vi.mock("../lib/api", () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), http: {} }));
 
+it("preselects the default user group while allowing explicit removal of group membership", () => {
+  const users = ADMIN_RESOURCES.find((resource) => resource.name === "users");
+  expect(users?.fields.find(({ name }) => name === "group_id")).toMatchObject({
+    defaultValue: 1,
+    relation: { includeEmptyOption: true, emptyLabel: "groupUnassigned" },
+  });
+});
+
 it("exposes only the read-only authorized device fields to the accessible-device view", () => {
   const list = MY_RESOURCES.find((resource) => resource.name === "accessible_peer");
   expect(list).toBeDefined();

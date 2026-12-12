@@ -56,6 +56,118 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
 }
 
 #[tokio::test]
+async fn user_create_distinguishes_an_explicit_zero_from_the_default_group() {
+    let state = fixture().await;
+    let admin = Some("token-3");
+    let (_, saved) = json_request(
+        &state,
+        "POST",
+        "/api/admin/group/create",
+        json!({"name":"Default"}),
+        admin,
+    )
+    .await;
+    assert_eq!(saved["code"], 0, "{saved}");
+    for (name, group) in [("defaulted", 1), ("unassigned", 0)] {
+        let mut form = json!({"username": name, "password": uuid::Uuid::new_v4().to_string()});
+        if group == 0 {
+            form["group_id"] = json!(0);
+        }
+        let (_, saved) = json_request(&state, "POST", "/api/admin/user/create", form, admin).await;
+        assert_eq!(saved["code"], 0, "{saved}");
+        let path = format!("/api/admin/user/list?username={name}");
+        let (_, users) = json_request(&state, "GET", &path, Value::Null, admin).await;
+        assert_eq!(users["data"]["list"][0]["group_id"], group);
+    }
+}
+
+#[tokio::test]
+async fn user_update_preserves_omitted_fields_and_respects_explicit_clears() {
+    let state = fixture().await;
+    let admin = Some("token-3");
+    let path = "/api/admin/user/update";
+    for body in [
+        json!({"id": 1, "remark": "Support", "email":"test@example.test", "is_admin":true}),
+        json!({"id": 1, "nickname": "Sam"}),
+    ] {
+        let (_, result) = json_request(&state, "POST", path, body, admin).await;
+        assert_eq!(result["code"], 0, "{result}");
+    }
+    for body in [
+        json!({"id":1}),
+        json!({"id":1,"username":"  "}),
+        json!({"id":1,"email":"invalid","group_id":999}),
+    ] {
+        let (_, result) = json_request(&state, "POST", path, body, admin).await;
+        assert_eq!(result["code"], 101, "{result}");
+    }
+    let detail = "/api/admin/user/detail/1";
+    let (_, result) = json_request(&state, "GET", detail, Value::Null, admin).await;
+    let row = &result["data"];
+    assert_eq!(row["username"], "user-1");
+    assert_eq!(row["nickname"], "Sam");
+    assert_eq!(row["email"], "test@example.test");
+    assert_eq!(row["remark"], "Support");
+    assert_eq!(row["is_admin"], true);
+    assert_eq!(row["group_id"], 1);
+    assert_eq!(row["status"], user::STATUS_ENABLE);
+    let clear = json!({"id":1,"remark":"","email":"","is_admin":false,"group_id":0,"status":2});
+    let (_, result) = json_request(&state, "POST", path, clear, admin).await;
+    assert_eq!(result["code"], 0, "{result}");
+    let (_, result) = json_request(&state, "GET", detail, Value::Null, admin).await;
+    let row = &result["data"];
+    assert_eq!(row["remark"], "");
+    assert_eq!(row["email"], "");
+    assert_eq!(row["is_admin"], false);
+    assert_eq!(row["group_id"], 0);
+    assert_eq!(row["status"], user::STATUS_DISABLED);
+    let (_, result) = json_request(
+        &state,
+        "POST",
+        path,
+        json!({"id":3,"is_admin":false}),
+        admin,
+    )
+    .await;
+    assert_eq!(result["code"], 101, "last enabled admin must remain");
+}
+
+#[tokio::test]
+async fn native_group_names_are_unique_per_kind_and_rename_preserves_group_type() {
+    let state = fixture().await;
+    let admin = Some("token-3");
+    for kind in ["group", "device_group"] {
+        let base = format!("/api/admin/{kind}");
+        for (op, body, code) in [
+            ("create", json!({"name":"  Primary  ","type":2}), 0),
+            ("create", json!({"name":"Primary"}), 101),
+            ("create", json!({"name":"   "}), 101),
+            ("create", json!({"name":"a".repeat(256)}), 101),
+            ("create", json!({"name":"Other"}), 0),
+            ("update", json!({"id":1,"name":" Primary "}), 0),
+            ("update", json!({"id":1,"name":"Other"}), 101),
+            ("update", json!({"id":1,"name":" "}), 101),
+        ] {
+            let (_, result) =
+                json_request(&state, "POST", &format!("{base}/{op}"), body, admin).await;
+            assert_eq!(result["code"], code, "{base}/{op}: {result}");
+        }
+        let (_, detail) = json_request(
+            &state,
+            "GET",
+            &format!("{base}/detail/1"),
+            Value::Null,
+            admin,
+        )
+        .await;
+        assert_eq!(detail["data"]["name"], "Primary");
+        if kind == "group" {
+            assert_eq!(detail["data"]["type"], 2);
+        }
+    }
+}
+
+#[tokio::test]
 async fn new_accounts_do_not_retain_missing_groups() {
     let state = fixture().await;
     for group_id in [1, 42] {

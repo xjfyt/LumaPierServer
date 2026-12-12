@@ -231,11 +231,26 @@ def reject_mixed_batch(qa, method, path, body):
 
 def check_account(qa, call, username, team, other_team):
     name = ("--name", username)
+    unassigned = username + "-unassigned"
+    _, account_id = qa.account(unassigned, 0)
+    check(qa.find("user", "username", unassigned)["group_id"] == 0, "Explicit unassigned group was overwritten")
+    qa.admin("user/delete", {"id": account_id})
     password = secrets.token_urlsafe(20)
     call(5, "users", "new", *name, "--group_name", team, "--password=" + password)
     row = qa.find("user", "username", username)
     check(row["group_id"] == qa.find("group", "name", team)["id"] and row["group_name"] == team,
           "Account has wrong group")
+    qa.admin("user/update", {"id": row["id"], "nickname": "QA", "remark": "First"})
+    qa.admin("user/update", {"id": row["id"], "remark": "Second"})
+    edited = qa.find("user", "username", username)
+    check(edited["nickname"] == "QA" and edited["remark"] == "Second"
+          and all(edited[field] == row[field] for field in ["status", "group_id", "is_admin", "email"]),
+          "Partial updates lost account properties")
+    qa.admin("user/update", {"id": row["id"], "nickname": "", "remark": "", "group_id": 0})
+    cleared = qa.find("user", "username", username)
+    check(not cleared["nickname"] and not cleared["remark"] and cleared["group_id"] == 0,
+          "Explicit account clears did not persist")
+    print("PASS  partial account edits preserve omitted fields and honor explicit clears", flush=True)
     for action, number, status in [("disable", 2, 2), ("enable", 3, 1)]:
         call(number, "users", action, *name)
         check(qa.find("user", "username", username)["status"] == status, "Account status not persisted")
@@ -344,6 +359,16 @@ def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
     for group in [team, other]:
         call(11, "user-groups", "add", "--name", group)
     call(16, "device-groups", "add", "--name", stations)
+    for category, name in [("group", team), ("device_group", stations)]:
+        existing = qa.find(category, "name", name)
+        for operation, body in [
+            ("create", {"name": "  " + name + "  "}),
+            ("update", {"id": existing["id"], "name": "   "}),
+        ]:
+            result = qa.request(f"/api/admin/{category}/{operation}", body, admin=True)
+            check(result["code"] == 101, "An ambiguous group name was accepted")
+        check(qa.find(category, "name", name)["id"] == existing["id"], "Group changed after rejected edit")
+    print("PASS  user and device group names reject blank and duplicate edits", flush=True)
     call(12, "user-groups", "update", "--name", team, "--access-to", json.dumps([{"type": 1, "name": stations}]))
     call(17, "device-groups", "update", "--name", stations, "--note", "QA")
     fleet = call(15, "device-groups", "view", "--name", stations)["data"][0]

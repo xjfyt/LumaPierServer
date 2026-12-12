@@ -5,6 +5,7 @@ use sea_orm::*;
 use ::entity::{device_group, group, peer, strategy_assignment, user};
 
 use crate::services::{now, paginate};
+use super::connection_rules::{DEVICE_GROUP, USER_GROUP};
 
 // --- Group ---
 
@@ -74,16 +75,64 @@ pub async fn create(
     am.insert(db).await
 }
 
+pub(super) async fn validate_name(
+    tx: &DatabaseTransaction,
+    kind: i32,
+    id: i32,
+    name: &str,
+) -> Result<(), DbErr> {
+    if name.is_empty() || name.chars().count() > 255 {
+        return Err(DbErr::Custom("Specify a group name of 1 to 255 characters".into()));
+    }
+    if kind == USER_GROUP {
+        if group::Entity::find()
+            .filter(group::Column::Name.eq(name))
+            .filter(group::Column::Id.ne(id))
+            .one(tx)
+            .await?
+            .is_some()
+        {
+            return Err(DbErr::Custom("User group name already exists".into()));
+        }
+    } else if device_group::Entity::find()
+        .filter(device_group::Column::Name.eq(name))
+        .filter(device_group::Column::Id.ne(id))
+        .one(tx)
+        .await?
+        .is_some()
+    {
+        return Err(DbErr::Custom("Device group name already exists".into()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn create_managed(
+    db: &DatabaseConnection,
+    name: &str,
+    group_type: i32,
+) -> Result<(), DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
+    let name = name.trim();
+    validate_name(&tx, USER_GROUP, 0, name).await?;
+    create(&tx, name, group_type).await?;
+    tx.commit().await
+}
+
 pub async fn update(db: &DatabaseConnection, id: i32, name: String, t: i32) -> Result<(), DbErr> {
-    let am = group::ActiveModel {
+    let tx = super::console_roles::authority_transaction(db).await?;
+    let name = name.trim();
+    validate_name(&tx, USER_GROUP, id, name).await?;
+    let mut am = group::ActiveModel {
         id: Set(id),
-        name: Set(name),
-        r#type: Set(t),
+        name: Set(name.to_owned()),
         updated_at: Set(now()),
         ..Default::default()
     };
-    am.update(db).await?;
-    Ok(())
+    if t != 0 {
+        am.r#type = Set(t);
+    }
+    am.update(&tx).await?;
+    tx.commit().await
 }
 
 pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
@@ -175,13 +224,18 @@ pub async fn device_group_create(
     db: &DatabaseConnection,
     name: &str,
 ) -> Result<device_group::Model, DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
+    let name = name.trim();
+    validate_name(&tx, DEVICE_GROUP, 0, name).await?;
     let am = device_group::ActiveModel {
         name: Set(name.to_string()),
         created_at: Set(now()),
         updated_at: Set(now()),
         ..Default::default()
     };
-    am.insert(db).await
+    let row = am.insert(&tx).await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 pub async fn device_group_update(
@@ -189,14 +243,17 @@ pub async fn device_group_update(
     id: i32,
     name: String,
 ) -> Result<(), DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
+    let name = name.trim();
+    validate_name(&tx, DEVICE_GROUP, id, name).await?;
     let am = device_group::ActiveModel {
         id: Set(id),
-        name: Set(name),
+        name: Set(name.to_owned()),
         updated_at: Set(now()),
         ..Default::default()
     };
-    am.update(db).await?;
-    Ok(())
+    am.update(&tx).await?;
+    tx.commit().await
 }
 
 pub async fn device_group_delete(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {

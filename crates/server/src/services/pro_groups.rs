@@ -185,15 +185,7 @@ pub(crate) async fn save(
             }
         };
         if let Some(name) = name {
-            if group::Entity::find()
-                .filter(group::Column::Name.eq(name))
-                .filter(group::Column::Id.ne(current.unwrap_or_default()))
-                .one(&tx)
-                .await?
-                .is_some()
-            {
-                return Err(DbErr::Custom("User group name already exists".into()));
-            }
+            super::group::validate_name(&tx, kind, current.unwrap_or_default(), name).await?;
             model.name = Set(name.into());
         }
         model.updated_at = Set(now());
@@ -226,15 +218,7 @@ pub(crate) async fn save(
             }
         };
         if let Some(name) = name {
-            if device_group::Entity::find()
-                .filter(device_group::Column::Name.eq(name))
-                .filter(device_group::Column::Id.ne(current.unwrap_or_default()))
-                .one(&tx)
-                .await?
-                .is_some()
-            {
-                return Err(DbErr::Custom("Device group name already exists".into()));
-            }
+            super::group::validate_name(&tx, kind, current.unwrap_or_default(), name).await?;
             model.name = Set(name.into());
         }
         if let Some(note) = form.note {

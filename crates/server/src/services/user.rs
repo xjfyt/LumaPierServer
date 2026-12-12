@@ -576,11 +576,7 @@ pub async fn create(
         password: Set(model.password),
         nickname: Set(model.nickname),
         avatar: Set(model.avatar),
-        group_id: Set(if model.group_id == 0 {
-            1
-        } else {
-            model.group_id
-        }),
+        group_id: Set(model.group_id),
         is_admin: Set(model.is_admin),
         status: Set(if model.status == 0 {
             user::STATUS_ENABLE
@@ -604,26 +600,7 @@ pub async fn create(
 }
 
 pub async fn update(db: &DatabaseConnection, model: &user::Model) -> Result<(), String> {
-    let transaction = super::console_roles::authority_transaction(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    if model.group_id < 0
-        || (model.group_id > 0
-            && ::entity::group::Entity::find_by_id(model.group_id)
-                .one(&transaction)
-                .await
-                .map_err(|e| e.to_string())?
-                .is_none())
-    {
-        return Err("User group not found".to_owned());
-    }
-    if (!model.is_admin() || !model.is_enabled())
-        && is_last_enabled_admin(&transaction, model.id).await?
-    {
-        return Err("The last admin user cannot be disabled or demoted".to_owned());
-    }
-    let am = user::ActiveModel {
-        id: Set(model.id),
+    let fields = user::ActiveModel {
         username: Set(model.username.clone()),
         email: Set(model.email.clone()),
         nickname: Set(model.nickname.clone()),
@@ -632,12 +609,42 @@ pub async fn update(db: &DatabaseConnection, model: &user::Model) -> Result<(), 
         is_admin: Set(model.is_admin),
         status: Set(model.status),
         remark: Set(model.remark.clone()),
-        updated_at: Set(now()),
         ..Default::default()
     };
-    am.update(&transaction).await.map_err(|e| e.to_string())?;
-    if model.is_admin() {
-        super::console_roles::clear(&transaction, model.id)
+    update_fields(db, model.id, fields).await
+}
+
+pub(crate) async fn update_fields(
+    db: &DatabaseConnection,
+    id: i32,
+    mut fields: user::ActiveModel,
+) -> Result<(), String> {
+    let transaction = super::console_roles::authority_transaction(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Set(group_id) = fields.group_id {
+        if group_id < 0
+            || (group_id > 0
+                && ::entity::group::Entity::find_by_id(group_id)
+                    .one(&transaction)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_none())
+        {
+            return Err("User group not found".to_owned());
+        }
+    }
+    if (matches!(fields.is_admin, Set(None | Some(false)))
+        || matches!(fields.status, Set(status) if status != user::STATUS_ENABLE))
+        && is_last_enabled_admin(&transaction, id).await?
+    {
+        return Err("The last admin user cannot be disabled or demoted".to_owned());
+    }
+    fields.id = Set(id);
+    fields.updated_at = Set(now());
+    let saved = fields.update(&transaction).await.map_err(|e| e.to_string())?;
+    if saved.is_admin() {
+        super::console_roles::clear(&transaction, id)
             .await
             .map_err(|e| e.to_string())?;
     }
