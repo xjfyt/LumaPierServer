@@ -205,11 +205,14 @@ def check_roles(call, stamp, username):
             role_deny = {"deny_keyboard": False, "deny_clipboard": True, "deny_file": True}
             qa.admin(endpoint, personal, method="PUT")
             qa.request(f"/api/control-roles/{guid[1]}", {"info": role_deny}, method="PUT", bearer=qa.token)
+            empty = dict.fromkeys(qa.admin("control-capabilities")["supported"], False)
+            personal = dict(empty, **personal)
+            role_deny = dict(empty, **role_deny)
             for command, status in [("disable", 0), ("enable", 1)]:
                 call(63, script, command, *target)
                 check(call(59, script, "view", *guid)["status"] == status, "Control role status mismatch")
                 restrictions = qa.admin(endpoint + "/effective")
-                expected = dict.fromkeys(personal, True) if status else personal
+                expected = {k: personal[k] or (bool(status) and role_deny[k]) for k in empty}
                 check(restrictions["personal"] == personal and restrictions["effective"] == expected
                       and restrictions["role"] == {"guid": guid[1], "name": target[1],
                                                     "enabled": bool(status), "info": role_deny},

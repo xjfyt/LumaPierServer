@@ -39,7 +39,7 @@ use crate::support::webclient_config::WebClientConfigStore;
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
-pub const DATABASE_VERSION: i32 = 294;
+pub const DATABASE_VERSION: i32 = 295;
 
 type MigrationFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 // SeaORM entity methods require a sized connection type, so instantiate the
@@ -58,7 +58,7 @@ impl<C> fmt::Display for SchemaMigration<C> {
     }
 }
 
-fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 24] {
+fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 25] {
     [
         SchemaMigration {
             version: 271,
@@ -179,6 +179,11 @@ fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 24] {
             version: 294,
             name: "strategy delivery observations",
             apply: migration_294,
+        },
+        SchemaMigration {
+            version: 295,
+            name: "additional personal control restrictions",
+            apply: migration_295,
         },
     ]
 }
@@ -742,6 +747,20 @@ fn migration_294<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> Migra
                 db.execute(db.get_database_backend().build(&statement))
                     .await?;
             }
+        }
+        Ok(())
+    })
+}
+
+fn migration_295<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> MigrationFuture<'a> {
+    use entity::control_role::{Column, Entity};
+    Box::pin(async move {
+        if !column_exists(db, "control_roles", "extra_denies").await? {
+            let statement = Table::alter()
+                .table(Entity)
+                .add_column(ColumnDef::new(Column::ExtraDenies).integer())
+                .to_owned();
+            db.execute(db.get_database_backend().build(&statement)).await?;
         }
         Ok(())
     })
@@ -2104,6 +2123,35 @@ mod tests {
             latest_schema_version(&db).await.unwrap(),
             Some(DATABASE_VERSION)
         );
+    }
+
+    #[tokio::test]
+    async fn schema_294_keeps_personal_denies_and_preserves_new_limits_on_restart() {
+        use entity::control_role;
+        let db = memory_db().await;
+        let config = test_config("");
+        create_tables(&db).await.unwrap();
+        db.execute_unprepared("ALTER TABLE control_roles DROP COLUMN extra_denies")
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO control_roles (user_id,deny_keyboard,deny_clipboard,deny_file) VALUES (41,1,0,1)",
+        ).await.unwrap();
+        record_schema_version(&db, 294).await.unwrap();
+        apply_schema(&db, &config).await.unwrap();
+        let row = || control_role::Entity::find_by_id(41).one(&db);
+        let original = row().await.unwrap().unwrap();
+        assert!(original.deny_keyboard && !original.deny_clipboard && original.deny_file);
+        assert_eq!(original.extra_denies, None);
+        db.execute_unprepared("UPDATE control_roles SET extra_denies=256 WHERE user_id=41")
+            .await
+            .unwrap();
+        migration_295(&db, &config).await.unwrap();
+        apply_schema(&db, &config).await.unwrap();
+        assert_eq!(row().await.unwrap().unwrap(), control_role::Model {
+            extra_denies: Some(256),
+            ..original
+        });
     }
 
     #[tokio::test]

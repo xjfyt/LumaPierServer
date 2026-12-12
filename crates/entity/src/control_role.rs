@@ -8,6 +8,7 @@ pub struct Model {
     pub deny_keyboard: bool,
     pub deny_clipboard: bool,
     pub deny_file: bool,
+    pub extra_denies: Option<i32>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

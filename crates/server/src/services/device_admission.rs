@@ -5,6 +5,7 @@ use sea_orm::{
     *,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{now, paginate};
@@ -261,42 +262,101 @@ pub async fn review(
     Ok(result.rows_affected == 1)
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ControlRole {
-    pub deny_keyboard: bool,
-    pub deny_clipboard: bool,
-    pub deny_file: bool,
+// ControlPermissions.Permission order. Only 01 (deny) is valid for each slot.
+// Slot 13 (USB) has no receiver-side implementation.
+pub(crate) const CONTROL_FIELDS: [&str; 13] = [
+    "deny_keyboard",
+    "deny_remote_printer",
+    "deny_clipboard",
+    "deny_file",
+    "deny_audio",
+    "deny_camera",
+    "deny_terminal",
+    "deny_tunnel",
+    "deny_restart",
+    "deny_recording",
+    "deny_block_input",
+    "deny_remote_modify",
+    "deny_privacy_mode",
+];
+const LEGACY_DENIES: u32 = 1 | (1 << 4) | (1 << 6);
+const EXTRA_DENIES: u32 = 0x0155_5555 & !LEGACY_DENIES;
+const INVALID_CONTROLS: &str =
+    "Provide deny_keyboard, deny_clipboard and deny_file and use only supported boolean controls";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(try_from = "Value")]
+pub struct ControlRole(u32);
+
+impl TryFrom<Value> for ControlRole {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        Self::default().updated(&value, None)
+    }
+}
+
+impl Serialize for ControlRole {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(CONTROL_FIELDS.iter().enumerate().map(|(index, name)| {
+            (*name, self.0 & (1 << (index * 2)) != 0)
+        }))
+    }
 }
 
 impl ControlRole {
-    pub fn from_row(row: control_role::Model) -> Self {
-        Self {
-            deny_keyboard: row.deny_keyboard,
-            deny_clipboard: row.deny_clipboard,
-            deny_file: row.deny_file,
+    pub(super) fn updated(self, changes: &Value, expected: Option<&Value>) -> Result<Self, &'static str> {
+        if expected.is_some_and(|old| *old != serde_json::json!(self)) {
+            return Err("Control permissions changed. Reload and try again.");
         }
+        let mut submitted = 0;
+        let mut denies = 0;
+        for (key, value) in changes.as_object().ok_or(INVALID_CONTROLS)? {
+            let index = CONTROL_FIELDS.iter().position(|name| *name == key).ok_or(INVALID_CONTROLS)?;
+            let bit = 1 << (index * 2);
+            submitted |= bit;
+            if value.as_bool().ok_or(INVALID_CONTROLS)? {
+                denies |= bit;
+            }
+        }
+        if submitted & LEGACY_DENIES != LEGACY_DENIES {
+            return Err(INVALID_CONTROLS);
+        }
+        // Legacy editors send just the three original fields. Retain other denials.
+        Ok(Self((self.0 & !submitted) | denies))
+    }
+
+    fn from_row(row: control_role::Model) -> Result<Self, DbErr> {
+        let extra = row.extra_denies.unwrap_or_default() as u32;
+        if extra & !EXTRA_DENIES != 0 {
+            return Err(DbErr::Custom("Invalid stored control restrictions".into()));
+        }
+        Ok(Self(extra
+            | u32::from(row.deny_keyboard)
+            | (u32::from(row.deny_clipboard) << 4)
+            | (u32::from(row.deny_file) << 6)))
+    }
+
+    pub(super) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 
     pub fn mask(self) -> u64 {
-        // RustDesk uses two bits per permission. Only the value 1 (deny)
-        // is permitted here. Keyboard, clipboard, and file occupy 0, 2, 3.
-        u64::from(self.deny_keyboard)
-            | (u64::from(self.deny_clipboard) << 4)
-            | (u64::from(self.deny_file) << 6)
+        u64::from(self.0)
     }
 }
 
-pub async fn control_role(db: &DatabaseConnection, user_id: i32) -> Result<ControlRole, DbErr> {
+pub async fn control_role(db: &impl ConnectionTrait, user_id: i32) -> Result<ControlRole, DbErr> {
     Ok(control_role::Entity::find_by_id(user_id)
         .one(db)
         .await?
         .map(ControlRole::from_row)
+        .transpose()?
         .unwrap_or_default())
 }
 
-pub async fn save_control_role(
-    db: &DatabaseConnection,
+pub(super) async fn save_control_role(
+    db: &DatabaseTransaction,
     user_id: i32,
     role: ControlRole,
 ) -> Result<(), DbErr> {
@@ -304,11 +364,13 @@ pub async fn save_control_role(
         control_role::Entity::delete_by_id(user_id).exec(db).await?;
         return Ok(());
     }
+    let extra = (role.0 & EXTRA_DENIES) as i32;
     control_role::Entity::insert(control_role::ActiveModel {
         user_id: Set(user_id),
-        deny_keyboard: Set(role.deny_keyboard),
-        deny_clipboard: Set(role.deny_clipboard),
-        deny_file: Set(role.deny_file),
+        deny_keyboard: Set(role.0 & 1 != 0),
+        deny_clipboard: Set(role.0 & (1 << 4) != 0),
+        deny_file: Set(role.0 & (1 << 6) != 0),
+        extra_denies: Set((extra != 0).then_some(extra)),
     })
     .on_conflict(
         OnConflict::column(control_role::Column::UserId)
@@ -316,6 +378,7 @@ pub async fn save_control_role(
                 control_role::Column::DenyKeyboard,
                 control_role::Column::DenyClipboard,
                 control_role::Column::DenyFile,
+                control_role::Column::ExtraDenies,
             ])
             .to_owned(),
     )

@@ -121,6 +121,50 @@ def _check_developer_api(console, stamp):
     print("PASS  developer API lifecycle across 10 scopes with disposable administrator and member keys", flush=True)
 
 
+def _check_control_denies(console, scripted, login, member_id, device_id, stamp):
+    fields = ["deny_keyboard", "deny_remote_printer", "deny_clipboard", "deny_file", "deny_audio",
+              "deny_camera", "deny_terminal", "deny_tunnel", "deny_restart", "deny_recording",
+              "deny_block_input", "deny_remote_modify", "deny_privacy_mode"]
+    _check(console.admin("control-capabilities")["supported"] == fields, "Unexpected control fields")
+    direct = f"user/control-role/{member_id}"
+    empty = dict.fromkeys(fields, False)
+    _check(console.admin(direct) == empty, "Expected a new QA member without personal restrictions")
+    token = console.signin(login)
+
+    def authorize():
+        return console.request("/api/server/authorize-connection", {"id": device_id}, bearer=token)
+
+    for index, field in enumerate(fields):
+        single = dict(empty, **{field: True})
+        console.admin(direct, single, method="PUT")
+        _check(authorize() == {"allowed": True, "control_permissions": 1 << (index * 2)},
+               "Unexpected authorization bit for " + field)
+    stale = console.request("/api/admin/" + direct, dict(empty, expected_info=empty), method="PUT", admin=True)
+    _check(stale["code"] == 101, "Stale personal controls replaced newer settings")
+    legacy = {"deny_keyboard": False, "deny_clipboard": False, "deny_file": False}
+    console.admin(direct, legacy, method="PUT")
+    personal = dict(empty, deny_privacy_mode=True)
+    _check(console.admin(direct) == personal, "Legacy edit removed an extended personal restriction")
+    named = dict.fromkeys(fields, True)
+    named["deny_privacy_mode"] = False
+    guid = scripted("control-roles", {"name": "limits-" + stamp, "info": named})["guid"]
+    path = "control-roles/" + guid
+    scripted(path + "/users", {"user_guids": [str(member_id)]})
+    scripted(path, {"info": dict.fromkeys(legacy, True)}, method="PUT")
+    _check(scripted(path)["info"] == named, "Legacy role change discarded extended restrictions")
+    for disabled, mask in [(False, 0x1555555), (True, 1 << 24), (False, 0x1555555)]:
+        scripted("control-roles/enable", {"guids": [guid], "disable": disabled}, method="PUT")
+        _check(authorize() == {"allowed": True, "control_permissions": mask}, "Control union mismatch")
+        effective = console.admin(direct + "/effective")["effective"]
+        _check(effective == (personal if disabled else dict.fromkeys(fields, True)), "Control summary mismatch")
+    scripted("control-roles", {"guids": [guid]}, method="DELETE")
+    _check(authorize() == {"allowed": True, "control_permissions": 1 << 24}, "Deleted role still active")
+    console.admin(direct, dict(empty, expected_info=personal), method="PUT")
+    _check(authorize() == {"allowed": True}, "Cleared personal restrictions still active")
+    console.request("/api/logout", {}, bearer=token)
+    print("PASS  13 API deny bits, role union, conflicts, legacy changes and removal", flush=True)
+
+
 def verify_roles(console):
     """Exercise the real management APIs, including both delegated write paths."""
     url = urlsplit(console.url)
@@ -135,7 +179,7 @@ def verify_roles(console):
     lab_id = console.find("device_group", "name", lab)["id"]
     staging_id = console.find("device_group", "name", staging)["id"]
     login, operator_id = console.account("operator-" + stamp, team_id)
-    _, target_id = console.account("member-" + stamp, team_id)
+    target, target_id = console.account("member-" + stamp, team_id)
     reviewer, protected_id = console.account("reviewer-" + stamp, team_id)
     device = {"id": str(100000000 + secrets.randbelow(800000000)), "uuid": str(uuid.uuid4())}
     _check(console.admin("peer/list?id=" + device["id"])["total"] == 0, "Synthetic role device ID already present")
@@ -147,6 +191,8 @@ def verify_roles(console):
 
     def scripted(path, body=None, method=None):
         return console.request("/api/" + path, body, method=method, bearer=console.token)
+
+    _check_control_denies(console, scripted, target, target_id, device["id"], stamp)
 
     def grant(name, role_type, permissions, member_id, **scope):
         data = dict(scope, name=name + "-" + stamp, type=role_type, permissions=permissions)

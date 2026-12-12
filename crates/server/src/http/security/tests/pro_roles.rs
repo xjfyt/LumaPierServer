@@ -508,6 +508,94 @@ async fn named_admin_grants_are_atomic_and_refresh_real_console_access() {
     assert_eq!(script(&state, "GET", ADMIN, Value::Null).await["total"], 0);
 }
 
+const CONTROLS: [&str; 13] = [
+    "deny_keyboard", "deny_remote_printer", "deny_clipboard", "deny_file",
+    "deny_audio", "deny_camera", "deny_terminal", "deny_tunnel", "deny_restart",
+    "deny_recording", "deny_block_input", "deny_remote_modify", "deny_privacy_mode",
+];
+
+fn controls(mut info: Value) -> Value {
+    for key in CONTROLS {
+        if info.get(key).is_none() {
+            info[key] = json!(false);
+        }
+    }
+    info
+}
+
+#[tokio::test]
+async fn only_supported_deny_bits_are_delivered_and_personal_edits_detect_conflicts() {
+    let state = fixture().await;
+    let fields = "/api/admin/control-capabilities";
+    let direct = "/api/admin/user/control-role/1";
+    let auth = "/api/server/authorize-connection";
+    assert_ne!(console(&state, "GET", fields, Value::Null, 1).await["code"], 0);
+    assert_eq!(console(&state, "GET", fields, Value::Null, 3).await["data"]["supported"], json!(CONTROLS));
+    let empty = controls(json!({}));
+    let mut current = empty.clone();
+    for (index, field) in CONTROLS.iter().enumerate() {
+        let mut update = empty.clone();
+        update[*field] = json!(true);
+        let mut checked = update.clone();
+        checked["expected_info"] = current;
+        assert_eq!(console(&state, "PUT", direct, checked, 3).await["code"], 0);
+        current = console(&state, "GET", direct, Value::Null, 3).await["data"].take();
+        assert_eq!(current, update);
+        let (_, policy) = json_request(&state, "POST", auth, json!({"id":"device-1"}), Some("token-1")).await;
+        assert_eq!(policy, json!({"allowed":true,"control_permissions":1u64 << (index * 2)}));
+    }
+    let mut stale = empty.clone();
+    stale["expected_info"] = empty.clone();
+    for invalid in [stale, json!({"deny_keyboard":false}), json!({
+        "deny_keyboard":false,"deny_clipboard":false,"deny_file":false,"deny_audio":null
+    })] {
+        assert_eq!(console(&state, "PUT", direct, invalid, 3).await["code"], 101);
+    }
+    assert_eq!(console(&state, "PUT", direct, empty.clone(), 1).await["code"], 401);
+    let old = json!({"deny_keyboard":false,"deny_clipboard":false,"deny_file":false});
+    assert_eq!(console(&state, "PUT", direct, old, 3).await["code"], 0);
+    assert_eq!(console(&state, "GET", direct, Value::Null, 3).await["data"], current);
+    assert_eq!(console(&state, "PUT", direct, empty, 3).await["code"], 0);
+    let (_, cleared) = json_request(&state, "POST", auth, json!({"id":"device-1"}), Some("token-1")).await;
+    assert_eq!(cleared, json!({"allowed":true}));
+}
+
+#[tokio::test]
+async fn extended_role_edits_preserve_hidden_denies_and_conflicting_assignments_roll_back() {
+    let state = fixture().await;
+    let direct = "/api/admin/user/control-role/1";
+    let old = json!({"deny_keyboard":false,"deny_clipboard":false,"deny_file":false});
+    let mut personal = old.clone();
+    personal["deny_remote_modify"] = json!(true);
+    assert_eq!(console(&state, "PUT", direct, personal, 3).await["code"], 0);
+    let created = script(&state, "POST", CONTROL, json!({"name":"Restricted"})).await;
+    let guid = created["guid"].as_str().unwrap();
+    let url = format!("{CONTROL}/{guid}");
+    let mut info = old.clone();
+    info["deny_audio"] = json!(true);
+    info["deny_remote_modify"] = json!(true);
+    let update = json!({"info":info, "expected_info":created["info"]});
+    script(&state, "PUT", &url, update).await;
+    let stale = json!({"name":"stale", "info":old, "expected_info":created["info"]});
+    assert_eq!(console(&state, "PUT", &url, stale, 3).await["code"], 101);
+    let saved = script(&state, "PUT", &url, json!({"info":old})).await;
+    assert_eq!(saved["info"], controls(info));
+    assert_eq!(saved["name"], "Restricted");
+    script(&state, "POST", &format!("{url}/users"), json!({"user_guids":["1"]})).await;
+    let second = script(&state, "POST", CONTROL, json!({"name":"Second"})).await;
+    let members = format!("{CONTROL}/{}/users", second["guid"].as_str().unwrap());
+    let mixed = console(&state, "POST", &members, json!({"user_guids":["2","1"]}), 3).await;
+    assert_eq!(mixed["code"], 101);
+    assert_eq!(script(&state, "GET", &members, Value::Null).await["total"], 0);
+    for (disabled, mask) in [(false, 0x400100), (true, 0x400000), (false, 0x400100)] {
+        script(&state, "PUT", "/api/control-roles/enable", json!({"guids":[guid],"disable":disabled})).await;
+        let (_, result) = json_request(
+            &state, "POST", "/api/server/authorize-connection", json!({"id":"device-1"}), Some("token-1"),
+        ).await;
+        assert_eq!(result, json!({"allowed":true,"control_permissions":mask}));
+    }
+}
+
 #[tokio::test]
 async fn named_control_denies_combine_with_personal_denies_without_granting_connections() {
     let state = fixture().await;
@@ -523,6 +611,7 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
         console(&state, "PUT", direct, personal.clone(), 3).await["code"],
         0
     );
+    let personal = controls(personal);
     let created = script(
         &state,
         "POST",
@@ -536,7 +625,7 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
     let info = json!({"deny_keyboard":false,"deny_clipboard":true,"deny_file":true});
     let (status, rejected) = json_request(
         &state, "PUT", &url,
-        json!({"info":{"deny_keyboard":false, "deny_clipboard":true, "deny_file":true, "deny_audio":true}}),
+        json!({"info":{"deny_keyboard":false, "deny_clipboard":true, "deny_file":true, "deny_usb":true}}),
         Some("token-3"),
     ).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -546,6 +635,7 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
         .contains("deny_keyboard"));
     let updated = console(&state, "PUT", &url, json!({"info":info}), 3).await;
     assert_eq!(updated["code"], 0, "{updated}");
+    let info = controls(info);
     assert_eq!(script(&state, "GET", &url, Value::Null).await["info"], info);
     script(&state, "POST", &members, json!({"user_guids":["1","2"]})).await;
     let page = script(
@@ -585,7 +675,7 @@ async fn named_control_denies_combine_with_personal_denies_without_granting_conn
             json!({
                 "personal": personal,
                 "role": {"guid":guid,"name":"Guest","enabled":!disabled,"info":info},
-                "effective": {"deny_keyboard":true,"deny_clipboard":!disabled,"deny_file":!disabled}
+                "effective": controls(json!({"deny_keyboard":true,"deny_clipboard":!disabled,"deny_file":!disabled}))
             })
         );
         let (_, result) = json_request(

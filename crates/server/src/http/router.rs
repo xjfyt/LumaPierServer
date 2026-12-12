@@ -69,6 +69,7 @@ pub fn build(state: AppState) -> Router {
         .route("/api/admin/device-admission/settings", get(super::routing_policy::settings).put(super::routing_policy::update_settings))
         .route("/api/admin/device-admission/list", get(super::routing_policy::list))
         .route("/api/admin/device-admission/review", post(super::routing_policy::review))
+        .route("/api/admin/control-capabilities", get(super::routing_policy::control_capabilities))
         .route("/api/admin/user/control-role/:id", get(super::routing_policy::role).put(super::routing_policy::update_role))
         .route("/api/admin/user/control-role/:id/effective", get(super::routing_policy::effective_role))
         .route("/api/logout", post(api::logout))

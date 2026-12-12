@@ -11,7 +11,7 @@ use sha2::Sha256;
 
 use super::{middleware::AdminUser, response as resp, security_audit::AuditContext};
 use crate::{
-    services::device_admission::{self, ControlRole, DeviceKey},
+    services::{device_admission::{self, DeviceKey}, pro_roles},
     state::AppState,
 };
 
@@ -177,6 +177,10 @@ pub async fn review(
     }
 }
 
+pub async fn control_capabilities(_user: AdminUser) -> Response {
+    resp::no_store(resp::success(json!({ "supported": device_admission::CONTROL_FIELDS })))
+}
+
 pub async fn role(
     State(state): State<AppState>,
     _user: AdminUser,
@@ -206,23 +210,18 @@ pub async fn effective_role(
 
 pub async fn update_role(
     State(state): State<AppState>,
-    _user: AdminUser,
+    user: AdminUser,
     audit: AuditContext,
     Path(user_id): Path<i32>,
-    Json(form): Json<ControlRole>,
+    Json(form): Json<serde_json::Map<String, Value>>,
 ) -> Response {
     audit.subject(user_id);
-    if !matches!(
-        crate::services::user::info_by_id(&state.db, user_id).await,
-        Ok(Some(_))
-    ) {
-        return resp::fail(101, "ItemNotFound");
-    }
-    match device_admission::save_control_role(&state.db, user_id, form).await {
+    match pro_roles::save_personal_controls(&state.db, user.user.id, user_id, form).await {
         Ok(()) => {
             audit.decision("control_role", "accepted", "control_role_changed");
             resp::success(Value::Null)
         }
+        Err(pro_roles::Error::Invalid(message)) => resp::fail(101, message),
         Err(_) => resp::fail(101, "OperationFailed"),
     }
 }

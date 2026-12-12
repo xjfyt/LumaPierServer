@@ -157,7 +157,14 @@ pub(crate) struct Change {
     user_groups: Option<Vec<String>>,
     device_groups: Option<Vec<String>>,
     unassigned: Option<bool>,
+    #[serde(default, deserialize_with = "provided_value")]
     info: Option<Value>,
+    #[serde(default, deserialize_with = "provided_value")]
+    expected_info: Option<Value>,
+}
+
+fn provided_value<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -268,9 +275,9 @@ impl Policy {
                     ));
                 }
                 if let Some(updated) = form.info {
-                    *info = serde_json::from_value(updated).map_err(|_| {
-                        Invalid("Provide all three supported controls (deny_keyboard, deny_clipboard and deny_file) as booleans")
-                    })?;
+                    *info = info.updated(&updated, form.expected_info.as_ref()).map_err(Invalid)?;
+                } else if form.expected_info.is_some() {
+                    return Err(Invalid("Provide the updated control permissions"));
                 }
             }
             Self::Admin {
@@ -280,7 +287,9 @@ impl Policy {
                 device_groups,
                 unassigned,
             } => {
-                if form.info.is_some() || form.role_type.is_some_and(|t| t != *role_type) {
+                if form.info.is_some() || form.expected_info.is_some()
+                    || form.role_type.is_some_and(|t| t != *role_type)
+                {
                     return Err(Invalid("Role type cannot be changed"));
                 }
                 if let Some(value) = form.unassigned {
@@ -766,6 +775,24 @@ pub(crate) struct ControlRestrictions {
     effective: ControlRole,
 }
 
+pub(crate) async fn save_personal_controls(
+    db: &DatabaseConnection,
+    actor: i32,
+    id: i32,
+    mut form: serde_json::Map<String, Value>,
+) -> Result<(), Error> {
+    let tx = authority(db, actor).await?;
+    if user::Entity::find_by_id(id).one(&tx).await?.is_none() {
+        return Err(Invalid("ItemNotFound"));
+    }
+    let expected = form.remove("expected_info");
+    let personal = device_admission::control_role(&tx, id).await?;
+    let updated = personal.updated(&Value::Object(form), expected.as_ref()).map_err(Invalid)?;
+    device_admission::save_control_role(&tx, id, updated).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn assigned_control_role(
     db: &DatabaseConnection,
     id: i32,
@@ -798,9 +825,7 @@ pub(crate) async fn control_restrictions(
     let role = assigned_control_role(db, id).await?;
     let mut effective = personal;
     if let Some(assigned) = role.as_ref().filter(|role| role.enabled) {
-        effective.deny_keyboard |= assigned.info.deny_keyboard;
-        effective.deny_clipboard |= assigned.info.deny_clipboard;
-        effective.deny_file |= assigned.info.deny_file;
+        effective = effective.union(assigned.info);
     }
     Ok(ControlRestrictions {
         personal,
