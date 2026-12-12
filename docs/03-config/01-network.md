@@ -1,0 +1,41 @@
+# 网络、端口和配置优先级
+
+> **状态** — CURRENT · 0.1 试用版<br>
+> **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
+> **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
+> **最后验证** — 2026-12-12
+
+## 一、端口
+
+| 默认端口 | 用途 | 绑定 |
+| --- | --- | --- |
+| 21114/TCP | 控制台、HTTP API 和内置 Web 客户端 | 固定回环 |
+| 21115/TCP | NAT 类型探测 | LP_BIND |
+| 21116/TCP 和 UDP | ID 注册和信令 | LP_BIND |
+| 21117/TCP | 中继 hbbr | LP_BIND |
+| 21118、21119/TCP | WebSocket 信令和中继 | 固定回环 |
+| 5432/TCP | PostgreSQL | 仅 Compose 网络 |
+
+`bash prepare.sh desk.example.org 192.0.2.10 211` 展示参数顺序。请替换为实际可达域名和本机地址。默认两者都是 `127.0.0.1`。最后的三个数字为端口前缀，同机多实例需独立目录、镜像版本和不冲突的端口。部署脚本限定前缀 100 到 599。示例域名与地址仅用于文档。
+
+## 二、管理访问
+
+从管理电脑建立 SSH 本机转发，将示例账号和域名换成有权限的服务器。保持连接期间访问本机 `/_admin/`。
+
+```bash
+ssh -N -T -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:21114:127.0.0.1:21114 \
+  -L 127.0.0.1:21118:127.0.0.1:21118 \
+  -L 127.0.0.1:21119:127.0.0.1:21119 operator@desk.example.org
+```
+
+多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查欢迎页地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
+
+## 三、持久化和优先级
+
+- `prepare.sh` 生成随机 JWT、准入共享值、数据库管理和应用口令。应用使用普通 PostgreSQL 角色 `lumapier`，与数据库管理账号分开。已初始化实例直接改环境文件不会更新数据库内密码。
+- `state/conf/config.yaml` 由首次启动复制。环境变量 `RUSTDESK_API_*` 覆盖对应标量。Compose 明确指定 PostgreSQL。直接运行上游二进制和 `docker-compose.legacy.yaml` 保留独立开发用途的 SQLite 默认值。
+- `state/signal` 中的公钥可供管理员分发。私钥、`state/api`、`state/postgres`、备份和 `.env` 一起保护。下载源包放 `client/`，以只读方式挂载，另行保管。
+- 强制登录、加密信令、关闭开放注册和访客是当前部署默认值。旧版设备上报兼容开关适合隔离试用。面对不受信网络时先配置设备部署与审批策略，核对既有客户端可用性，再收紧旧版上报。
+
+[返回文档中心](../README.md)

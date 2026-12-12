@@ -1,0 +1,31 @@
+# 光渡服务端文档中心
+
+> **状态** — CURRENT · 0.1 试用版<br>
+> **对应代码** — `crates/`、`web/`、`deploy/`、`tools/`<br>
+> **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
+> **最后验证** — 2026-12-12
+
+先读[安装与首次连接](02-getting-started/01-deploy.md)。运维从[备份恢复](05-maintenance/01-recovery.md)开始，评估能否替代现有系统请读[逐项验收](08-progress/01-acceptance.md)。
+
+## 一、按任务查找
+
+| 目录 | 当前内容 |
+| --- | --- |
+| 00 约定 | [文档和开发规则](00-doc-rules.md) |
+| 01 概览 | [架构、组件和版本](01-overview/01-architecture.md) |
+| 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) |
+| 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) |
+| 04 功能模块 | [用户、权限、地址簿、策略、审计和设备墙](04-modules/01-console.md) |
+| 05 维护 | [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
+| 06 构建 | [从源码构建和配置 Windows 预置包](06-build/01-build.md) |
+| 07 借鉴 | [项目来源与选型记录](07-inspired/00-overview.md) |
+| 08 进度 | [功能验收和限制](08-progress/01-acceptance.md) · [变更范围和回归路径](08-progress/02-changes.md) |
+| 09 历史归档 | [实施计划、接口清单、版本对照和验证设计](09-archive/00-overview.md) |
+| 10 接口 | [客户端、官方脚本和后台 API](10-developer-api/01-contract.md) |
+| 11 运行平台 | [各平台验证状态](11-hosts/01-support.md) |
+
+## 二、对照资料
+
+[Windows 工具与客户端源码](https://github.com/xjfyt/lumapier)由客户端仓维护。[自有签名配置](self-signed-client.zh-CN.md)、[开发者访问](developer-access.zh-CN.md)和[通知路由](notification-routing.zh-CN.md)沿用上游专题说明，涉及部署和数据库的步骤以当前编号文档为准。归档中的候选版本、静态接口差距与空仓状态只反映立项当天的调研阶段。
+
+界面图均使用合成数据，图中地址、名称和统计量仅用于解释交互。
