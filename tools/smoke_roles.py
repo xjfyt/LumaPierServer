@@ -102,8 +102,12 @@ def _check_developer_api(console, stamp):
             _check(own("me")["id"] == user_id and assigned in visible
                    and all(row["user_id"] == user_id for row in visible),
                    "Developer account device scope mismatch")
-            entry = own("address-books", {"id": device, "alias": "QA"})
+            entry = own("address-books", {"id": device, "alias": "Front desk"})
             _check(own("address-books") == [entry], "Personal developer address book mismatch")
+            for alias in ("desk", "QA"):
+                page = member.admin("my/peer/list?alias=" + alias)
+                _check(page["total"] == 1 and page["list"][0]["id"] == device
+                       and page["list"][0]["alias"] == "Front desk", "Personal alias search failed")
             own(f"address-books/{entry['row_id']}", method="DELETE")
             _check(not own("address-books"), "Personal developer address entry retained")
         finally:

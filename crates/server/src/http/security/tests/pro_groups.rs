@@ -261,6 +261,49 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
 }
 
 #[tokio::test]
+async fn personal_inventory_finds_the_displayed_alias_and_the_original_device_alias() {
+    let state = fixture().await;
+    for (id, owner) in [("mine", 2), ("theirs", 1)] {
+        peer::ActiveModel {
+            id: Set(id.into()),
+            user_id: Set(owner),
+            alias: Set("original".into()),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    for (id, owner, alias) in [
+        ("mine", 2, "former"),
+        ("mine", 2, "Front desk"),
+        ("mine", 2, "   "),
+        ("mine", 1, "other"),
+        ("theirs", 2, "Front desk"),
+    ] {
+        address_book::ActiveModel {
+            user_id: Set(owner),
+            id: Set(id.into()),
+            alias: Set(alias.into()),
+            tags: Set(json!([])),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    for (alias, count) in [("desk", 1), ("original", 1), ("former", 0), ("other", 0)] {
+        let path = format!("/api/admin/my/peer/list?alias={alias}&page_size=1");
+        let (_, result) = json_request(&state, "GET", &path, Value::Null, Some("token-2")).await;
+        assert_eq!(result["data"]["total"], count, "{result}");
+        if count == 1 {
+            assert_eq!(result["data"]["list"][0]["id"], "mine");
+            assert_eq!(result["data"]["list"][0]["alias"], "Front desk");
+        }
+    }
+}
+
+#[tokio::test]
 async fn script_device_pages_preserve_literal_filters_and_unassigned_devices() {
     let state = fixture().await;
     script(&state, "POST", USERS, json!({"name":"Team"})).await;

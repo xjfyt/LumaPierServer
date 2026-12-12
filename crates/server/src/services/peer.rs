@@ -316,6 +316,33 @@ pub(crate) struct DirectoryFilter<'a> {
     pub order: Order,
 }
 
+fn personal_alias_matches(backend: DbBackend, user_id: i32, text: &str) -> sea_query::SimpleExpr {
+    use ::entity::address_book::{Column as Book, Entity as Books};
+    use sea_query::{Alias, Expr, Func, OverStatement, Query, WindowStatement};
+
+    // Pick the same alias as aliases_by_user_and_ids, ranking the user's books once per query.
+    let window = WindowStatement::new()
+        .add_partition_by(super::exact_device_id(backend, Book::Id).into())
+        .order_by(Book::UpdatedAt, Order::Desc)
+        .order_by(Book::RowId, Order::Desc)
+        .take();
+    let ranked = Query::select()
+        .columns([Book::Id, Book::Alias])
+        .expr_window_as(Expr::cust("ROW_NUMBER()"), window, "position")
+        .from(Books)
+        .and_where(Book::UserId.eq(user_id))
+        .and_where(Book::Id.ne(""))
+        .and_where(Expr::expr(Func::cust(Alias::new("TRIM")).arg(Expr::col(Book::Alias))).ne(""))
+        .to_owned();
+    let matches = Query::select()
+        .expr(super::exact_device_id(backend, Book::Id))
+        .from_subquery(ranked, Alias::new("book_aliases"))
+        .and_where(Expr::col(Alias::new("position")).eq(1))
+        .and_where(Expr::col(Book::Alias).like(format!("%{text}%")))
+        .to_owned();
+    super::exact_device_id(backend, (peer::Entity, peer::Column::Id)).in_subquery(matches)
+}
+
 pub(crate) async fn list_filtered_in_groups(
     db: &DatabaseConnection,
     page: u64,
@@ -385,7 +412,11 @@ pub(crate) async fn list_filtered_in_groups(
         q = q.filter(peer::Column::LastOnlineIp.contains(&v));
     }
     if let Some(v) = f.alias.filter(|s| !s.is_empty()) {
-        q = q.filter(peer::Column::Alias.contains(&v));
+        let mut aliases = Condition::any().add(peer::Column::Alias.contains(&v));
+        if let Some(user_id) = f.user_id {
+            aliases = aliases.add(personal_alias_matches(db.get_database_backend(), user_id, &v));
+        }
+        q = q.filter(aliases);
     }
     let total = q.clone().count(db).await? as i64;
     q = q.order_by(sort, order);
