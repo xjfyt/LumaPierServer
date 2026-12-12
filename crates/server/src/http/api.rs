@@ -1131,7 +1131,7 @@ pub async fn device_deploy(
 ) -> Response {
     let event = services::deployment::EventSource {
         token_id: auth.deployment_token_id(),
-        peer_id: &f.id,
+        peer_id: f.id.trim(),
         uuid: &f.uuid,
         action: deployment_event::ACTION_DEPLOY,
         ip: &ip,
@@ -1161,6 +1161,13 @@ pub async fn device_deploy(
             Json(json!({ "result": "OK" })).into_response()
         }
         Err(DeviceDeployError::Unauthorized) => {
+            if event
+                .record(&state.db, "UNAUTHORIZED", "deployment not authorized")
+                .await
+                .is_err()
+            {
+                tracing::trace!("Could not record rejected deployment");
+            }
             audit.decision("device_deploy", "rejected", "authorization_denied");
             Json(json!({ "error": "Unauthorized" })).into_response()
         }
@@ -1302,7 +1309,13 @@ pub async fn device_cli(
             message.into_response()
         }
         Err(message) => {
-            let _ = event.record(&state.db, "ERROR", &message).await;
+            let result = match message.as_str() {
+                code @ ("INVALID_INPUT" | "ID_TAKEN") => code,
+                _ => "ERROR",
+            };
+            if event.record(&state.db, result, &message).await.is_err() {
+                tracing::trace!("Could not record rejected device assignment");
+            }
             audit.decision("device_assignment", "rejected", "assignment_failed");
             message.into_response()
         }
@@ -4214,6 +4227,7 @@ pub(crate) mod deployment_tests {
             .unwrap();
         assert_eq!(event.peer_id, "assign-2");
         assert_eq!(event.token_id, 42);
+        assert_eq!(deployment_event::Entity::find().count(&db).await.unwrap(), 2);
         assert_eq!(peer::Entity::find().count(&db).await.unwrap(), 1);
         assert_eq!(
             services::deployment::info_by_id(&db, 42)
@@ -4273,7 +4287,7 @@ pub(crate) mod deployment_tests {
             auth,
             crate::http::security_audit::AuditContext::default(),
             Json(DeviceDeployForm {
-                id: "office-desk".into(),
+                id: " office-desk ".into(),
                 uuid: "dXVpZA==".into(),
                 pk: format!("{}=", "A".repeat(43)),
             }),
@@ -4288,6 +4302,11 @@ pub(crate) mod deployment_tests {
         db.execute(db.get_database_backend().build(&table)).await.unwrap();
         let success = directory_response(deploy(deployment_auth()).await).await;
         assert_eq!(success["result"], "OK");
+        let exhausted = directory_response(deploy(deployment_auth()).await).await;
+        assert_eq!(exhausted["error"], "Unauthorized");
+        let events = deployment_event::Entity::find().all(&db).await.unwrap();
+        assert!(events.iter().all(|event| event.peer_id == "office-desk"));
+        assert!(events.iter().any(|event| event.result == "UNAUTHORIZED"));
         assert_eq!(entity::device_admission::Entity::find().count(&db).await.unwrap(), 1);
         assert_eq!(services::deployment::info_by_id(&db, 42).await.unwrap().unwrap().used_count, 1);
     }
@@ -4324,6 +4343,27 @@ pub(crate) mod deployment_tests {
         assert_eq!(stored.pk, "public-key-1");
         assert_eq!(stored.user_id, 7);
         assert_eq!(stored.group_id, 5);
+
+        for (uuid, result) in [("", "INVALID_INPUT"), ("uuid-2", "ID_TAKEN")] {
+            let response = device_cli(
+                State(test_state(db.clone())),
+                ClientIp("127.0.0.1".into()),
+                deployment_auth(),
+                crate::http::security_audit::AuditContext::default(),
+                Json(DeviceCliForm {
+                    id: stored.id.clone(),
+                    uuid: uuid.into(),
+                    ..Default::default()
+                }),
+            )
+            .await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(body, result);
+            let events = deployment_event::Entity::find().all(&db).await.unwrap();
+            assert!(events.iter().any(|event| event.result == result));
+        }
 
         let tx = services::console_roles::authority_transaction(&db).await.unwrap();
         let conflict = upsert_deployed_peer(
