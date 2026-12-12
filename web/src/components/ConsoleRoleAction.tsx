@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Checkbox } from "@cloudflare/kumo/components/checkbox";
@@ -14,6 +15,12 @@ type Assignment =
   | { role: "device_group_operator"; group_ids: number[] }
   | { role: "scoped_administrator"; group_ids: number[]; collection_ids: number[] };
 type Role = Assignment["role"];
+type CombinedAssignment = {
+  role: "combined";
+  audit: boolean;
+  user_group_ids: number[];
+  device_group_ids: number[];
+};
 
 export function ConsoleRoleAction({ id, username }: { id: number; username: string }) {
   const { t } = useTranslation();
@@ -35,9 +42,13 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const path = `/api/admin/console-role/${id}`;
-  const current = useQuery({ queryKey: [path], queryFn: () => apiGet<Assignment>(path) });
+  const current = useQuery({
+    queryKey: [path],
+    queryFn: () => apiGet<Assignment | CombinedAssignment>(path),
+    refetchOnMount: "always",
+  });
   const [draft, setDraft] = useState<Assignment>();
-  const assignment = draft ?? current.data;
+  const assignment = current.data?.role === "combined" ? current.data : draft ?? current.data;
   const groupIds = assignment && "group_ids" in assignment ? assignment.group_ids : [];
   const collectionIds = assignment?.role === "scoped_administrator" ? assignment.collection_ids : [];
   const save = useMutation({
@@ -53,6 +64,31 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
     device_group_operator: t("consoleRoleOperator"),
     scoped_administrator: t("consoleRoleScopedAdministrator"),
   };
+
+  if (assignment?.role === "combined") {
+    return (
+      <>
+        <DialogBody>
+          <div className="space-y-3 text-sm">
+            <p>{t("roleCombinedHint")}</p>
+            <ul className="list-disc space-y-1 pl-5">
+              {assignment.audit && <li>{labels.audit_reader}</li>}
+              {assignment.user_group_ids.length > 0 && (
+                <li>{t("ruleUserGroup")} · {assignment.user_group_ids.join(", ")}</li>
+              )}
+              {assignment.device_group_ids.length > 0 && (
+                <li>{t("deviceGroups")} · {assignment.device_group_ids.join(", ")}</li>
+              )}
+            </ul>
+            <Link to="/admin-roles" className="inline-block underline">{t("adminRoles")}</Link>
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={close}>{t("close")}</Button>
+        </DialogFooter>
+      </>
+    );
+  }
 
   return (
     <>
@@ -109,7 +145,7 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={save.isPending} onClick={close}>{t("cancel")}</Button>
-        <Button variant="primary" loading={save.isPending} disabled={!draft
+        <Button variant="primary" loading={save.isPending} disabled={!draft || current.isFetching || current.isError
           || (draft.role === "device_group_operator" && groupIds.length === 0)
           || (draft.role === "scoped_administrator" && groupIds.length + collectionIds.length === 0)} onClick={() => draft && save.mutate(draft)}>
           {t("save")}

@@ -40,7 +40,7 @@ describe("console access", () => {
     const operator = restrictedConsoleRole(["DeviceGroupOperator"]);
     expect(authenticatedHome(false, audit)).toBe("/console-audit");
     expect(authenticatedHome(false, operator)).toBe("/peers");
-    for (const path of ["/console-audit", "/login_log", "/audit_conn", "/audit_file"]) {
+    for (const path of ["/console-audit", "/login_log", "/audit_conn", "/audit_file", "/audit_alarm"]) {
       expect(canAccessConsolePath(path, false, audit)).toBe(true);
       expect(canAccessConsolePath(path, false, operator)).toBe(false);
     }
@@ -58,6 +58,17 @@ describe("console access", () => {
     expect(canAccessConsolePath("/delegated-admin", false)).toBe(false);
     for (const path of ["/users", "/groups", "/address_book_collection", "/my", "/settings", "/console-audit"]) {
       expect(canAccessConsolePath(path, false, delegated)).toBe(false);
+    }
+  });
+
+  it("uses each assigned scope on its own pages without granting unrelated access", () => {
+    const routes = ["ScopedAdministrator", "DeviceGroupOperator", "AuditReader"];
+    expect(authenticatedHome(false, restrictedConsoleRole(routes))).toBe("/console-audit");
+    expect(restrictedConsoleRole(routes, "/peers?view=wall")).toBe("devices");
+    expect(restrictedConsoleRole(routes, "/audit_file")).toBe("audit");
+    expect(restrictedConsoleRole(routes, "/delegated-admin")).toBe("delegated");
+    for (const path of ["/my", "/users", "/admin-roles", "/settings", "//example.test"]) {
+      expect(canAccessConsolePath(path, false, restrictedConsoleRole(routes, path))).toBe(false);
     }
   });
 

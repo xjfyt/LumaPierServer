@@ -6,10 +6,16 @@ export function hasAdminAccess(routeNames?: readonly string[]): boolean {
 
 export type RestrictedConsoleRole = "audit" | "devices" | "delegated";
 
-export function restrictedConsoleRole(routeNames?: readonly string[]): RestrictedConsoleRole | undefined {
-  if (routeNames?.includes("AuditReader")) return "audit";
-  if (routeNames?.includes("DeviceGroupOperator")) return "devices";
-  if (routeNames?.includes("ScopedAdministrator")) return "delegated";
+export function restrictedConsoleRole(
+  routeNames?: readonly string[],
+  location?: string,
+): RestrictedConsoleRole | undefined {
+  const roles: RestrictedConsoleRole[] = [];
+  if (routeNames?.includes("AuditReader")) roles.push("audit");
+  if (routeNames?.includes("DeviceGroupOperator")) roles.push("devices");
+  if (routeNames?.includes("ScopedAdministrator")) roles.push("delegated");
+  // A restricted account must stay restricted even when the requested page is outside its scopes.
+  return (location && roles.find((role) => canAccessConsolePath(location, false, role))) || roles[0];
 }
 
 export function authenticatedHome(isAdmin: boolean, role?: RestrictedConsoleRole): string {
@@ -37,7 +43,7 @@ export function canAccessConsolePath(
   if (isAdmin) return true;
   if (role === "delegated") return pathname === "/";
   if (role === "audit") {
-    return ["/", "/console-audit", "/login_log", "/audit_conn", "/audit_file"].includes(pathname);
+    return ["/", "/console-audit", "/login_log", "/audit_conn", "/audit_file", "/audit_alarm"].includes(pathname);
   }
   if (role === "devices") return pathname === "/" || pathname === "/peers";
   return (
