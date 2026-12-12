@@ -1,3 +1,4 @@
+import { lazy } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
@@ -38,15 +39,25 @@ import {
   type RestrictedConsoleRole,
 } from "./lib/access";
 
+const RolesPage = lazy(() => import("./features/roles/RolesPage"));
+
 interface CurrentUserAccess {
   route_names?: string[];
+  device_groups?: { id: number; name: string }[];
+  username?: string;
+  nickname?: string;
   must_enroll_totp?: boolean;
   tfa_enabled?: boolean;
 }
 
-function resourceForRole(resource: ResourceConfig, role?: RestrictedConsoleRole): ResourceConfig {
+function resourceForRole(resource: ResourceConfig, role?: RestrictedConsoleRole, groups?: CurrentUserAccess["device_groups"]): ResourceConfig {
   if (role === "audit") return { ...resource, canDelete: false };
   if (role === "devices" && resource.name === "peers") {
+    const fields = resource.fields.filter(({ name }) => name === "alias");
+    const options = groups?.map(({ id, name }) => ({ value: id, label: name, literal: true }));
+    if (options && options.length > 1) {
+      fields.push({ name: "group_id", label: "targetDeviceGroup", type: "select", options });
+    }
     return {
       ...resource,
       canDelete: false,
@@ -55,7 +66,10 @@ function resourceForRole(resource: ResourceConfig, role?: RestrictedConsoleRole)
         .map((column) => column.key === "id"
           ? { ...column, render: (row) => <PeerInfoDrawer row={row} /> }
           : column),
-      fields: resource.fields.filter(({ name }) => name === "alias"),
+      fields,
+      filters: resource.filters?.map((field) => field.name === "group_id" && options?.length
+        ? { ...field, type: "select", label: "targetDeviceGroup", options }
+        : field),
     };
   }
   return resource;
@@ -96,7 +110,7 @@ export default function AuthenticatedApp() {
   if (currentUser.data.must_enroll_totp) return <EnrollTotpPage />;
 
   const isAdmin = hasAdminAccess(currentUser.data.route_names);
-  const role = restrictedConsoleRole(currentUser.data.route_names);
+  const role = restrictedConsoleRole(currentUser.data.route_names, location.pathname);
   const home = authenticatedHome(isAdmin, role);
   if (!canAccessConsolePath(location.pathname, isAdmin, role)) {
     return <Navigate to={home} replace />;
@@ -107,7 +121,8 @@ export default function AuthenticatedApp() {
       <Route element={
         <AppShell
           isAdmin={isAdmin}
-          role={role}
+          routeNames={currentUser.data.route_names}
+          accountName={currentUser.data.nickname || currentUser.data.username}
           showTotpReminder={isAdmin && currentUser.data.tfa_enabled === false}
         />
       }>
@@ -116,6 +131,8 @@ export default function AuthenticatedApp() {
         <Route path="/blocklist" element={<BlocklistPage />} />
         <Route path="/device-admission" element={<DeviceAdmissionPage />} />
         <Route path="/delegated-admin" element={<DelegatedAdminPage />} />
+        <Route path="/admin-roles" element={<RolesPage key="admin" kind="admin" />} />
+        <Route path="/control-roles" element={<RolesPage key="control" kind="control" />} />
         <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/my" element={<MyProfilePage />} />
         <Route path="/my/address_book" element={<AddressBookPage />} />
@@ -150,7 +167,7 @@ export default function AuthenticatedApp() {
                 key={["peers", "address_book", "strategy_assignments"].includes(resource.name)
                   ? `${resource.name}${location.search}`
                   : resource.name}
-                cfg={resourceForRole(resource, role)}
+                cfg={resourceForRole(resource, role, currentUser.data.device_groups)}
                 accessScope={isAdmin ? "admin" : role ?? "member"}
                 beforeTable={isAdmin && (
                   resource.name === "console-audit" ? <ConsoleAuditRetention /> :

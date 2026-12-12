@@ -107,7 +107,7 @@ export function FileAuditTotals({ row }: { row: AuditRow }) {
 
 export function FileAuditSummary({ row }: { row: AuditRow }) {
   const adminConfig = usePublicAdminConfig();
-  const timestamp = formatDateTime(row.created_at, adminConfig.data?.timezone?.trim() || undefined);
+  const timestamp = formatDateTime(row.created_at, adminConfig.data?.audit_timezone ?? "UTC");
   return (
     <div className="grid max-w-44 gap-1">
       <span className="whitespace-nowrap tabular-nums">{timestamp || "—"}</span>
@@ -124,7 +124,7 @@ export function FileAuditSummary({ row }: { row: AuditRow }) {
 export function FileAuditDetails({ row }: { row: AuditRow }) {
   const { t } = useTranslation();
   const adminConfig = usePublicAdminConfig();
-  const timestamp = formatDateTime(row.created_at, adminConfig.data?.timezone?.trim() || undefined);
+  const timestamp = formatDateTime(row.created_at, adminConfig.data?.audit_timezone ?? "UTC");
   const files = Array.isArray(row.files) ? row.files.flatMap(fileEntry) : [];
   const path = text(row.path);
   const ip = text(row.ip);

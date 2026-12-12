@@ -20,7 +20,6 @@ import {
   ShieldCheck,
   Trash,
 } from "@phosphor-icons/react";
-import defaultLogo from "../assets/console-logo-128.png";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   DialogBody,
@@ -35,7 +34,7 @@ import { SelfSignedClientFeatureToggle } from "../features/self-signed-client/Fe
 
 import { LdapSettingsPanel } from "./LdapSettingsPanel";
 import { RemoteBackupPanel } from "./RemoteBackupPanel";
-import { usePublicAdminConfig } from "../lib/adminTitle";
+import { defaultLogo, usePublicAdminConfig } from "../lib/adminTitle";
 
 interface AdminConfigView {
   title: string;
@@ -729,7 +728,7 @@ export function SystemSettingsPage() {
                   <Input
                     value={loginForm.totp_issuer}
                     maxLength={80}
-                    placeholder="RustDesk Console"
+                    placeholder={t("appTitle")}
                     aria-describedby="totp-issuer-hint"
                     onChange={(event) => updateLoginSecurity("totp_issuer", event.target.value)}
                   />

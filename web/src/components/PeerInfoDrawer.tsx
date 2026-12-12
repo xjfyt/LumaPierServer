@@ -9,12 +9,12 @@ import { useOutletContext } from "react-router-dom";
 import { apiGet } from "../lib/api";
 import { getAuthSessionId } from "../lib/auth";
 import { formatDateTime, formatUnixSeconds } from "../lib/dateFormat";
+import { devicePresence, type DevicePresence } from "../lib/devicePresence";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { DeviceActivity } from "./DeviceActivity";
 import { TableState } from "./TableState";
 import { DeviceWakeAction } from "./DeviceWakeControl";
 
-const PEER_ONLINE_WINDOW_SECONDS = 90;
 const ACTIVE_CONNECTION_PAGE_SIZE = 50;
 
 type PeerInfoScope = "admin" | "my";
@@ -49,11 +49,6 @@ function timestampValue(value: string) {
   return value === "0" ? "" : value;
 }
 
-function isPeerOnline(row: Record<string, unknown>) {
-  const lastOnline = numberValue(row.last_online_time);
-  return lastOnline > 0 && Date.now() / 1000 - lastOnline <= PEER_ONLINE_WINDOW_SECONDS;
-}
-
 function PresenceDot({ online }: { online: boolean }) {
   return (
     <span
@@ -86,8 +81,9 @@ function DetailItem({
   );
 }
 
-function StatusPill({ online }: { online: boolean }) {
+function StatusPill({ presence }: { presence: DevicePresence }) {
   const { t } = useTranslation();
+  const online = presence === "online";
   return (
     <span
       className={`inline-flex min-h-7 items-center gap-2 rounded-md border px-2.5 text-xs font-medium ${
@@ -102,7 +98,7 @@ function StatusPill({ online }: { online: boolean }) {
         }`}
         aria-hidden="true"
       />
-      {t(online ? "online" : "offline")}
+      {t(presence)}
     </span>
   );
 }
@@ -123,7 +119,7 @@ export function PeerInfoDrawer({
   const peerId = String(row.id ?? "");
   const rowId = numberValue(row.row_id);
   const uuid = String(row.uuid ?? "");
-  const online = isPeerOnline(row);
+  const presence = devicePresence(row.last_online_time);
   const authSessionId = getAuthSessionId();
 
   const activeConnections = useQuery({
@@ -167,20 +163,20 @@ export function PeerInfoDrawer({
   return (
     <>
       <Tooltip
-        content={t(online ? "online" : "offline")}
+        content={t(presence)}
         render={
           <Button
             type="button"
             size="sm"
             variant="ghost"
             className="-ml-2 min-h-11 justify-start whitespace-nowrap px-2 text-kumo-link sm:min-h-9"
-            aria-label={t("devicePresenceDetails", { id: peerId, status: t(online ? "online" : "offline") })}
+            aria-label={t("devicePresenceDetails", { id: peerId, status: t(presence) })}
             aria-haspopup="dialog"
             onClick={() => setOpen(true)}
           />
         }
       >
-        <PresenceDot online={online} />
+        <PresenceDot online={presence === "online"} />
         <span className="font-mono tabular-nums">{peerId || "—"}</span>
       </Tooltip>
 
@@ -221,7 +217,7 @@ export function PeerInfoDrawer({
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 [scrollbar-gutter:stable] sm:px-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <StatusPill online={online} />
+                  <StatusPill presence={presence} />
                   <span className="rounded-md border border-kumo-warning/25 bg-kumo-warning-tint/30 px-2.5 py-1 text-xs font-medium text-kumo-warning">
                     {t("deviceSnapshotNotLiveMetrics")}
                   </span>

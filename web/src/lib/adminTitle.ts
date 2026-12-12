@@ -1,8 +1,6 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import defaultLogo from "../assets/console-logo-64.png";
-import defaultLargeLogo from "../assets/console-logo-128.png";
 import { apiGet } from "./api";
 
 interface PublicAdminConfig {
@@ -12,8 +10,12 @@ interface PublicAdminConfig {
   logo_url?: string | null;
 }
 
-const normalizeTitle = (title?: string | null) => title?.trim() ?? "";
-const defaultFavicon = "/api/admin/config/favicon";
+export const defaultLogo = `${import.meta.env.BASE_URL}lumapier.svg`;
+
+export function consoleTitle(title: string | undefined, fallback: string) {
+  const name = title?.trim();
+  return !name || ["RustDesk Console", "LumaPier Console"].includes(name) ? fallback : name;
+}
 
 export function usePublicAdminConfig() {
   return useQuery({
@@ -28,10 +30,10 @@ export function useAppBranding() {
   const config = usePublicAdminConfig();
   const customLogo = config.data?.logo_url;
   return {
-    title: normalizeTitle(config.data?.title) || t("appTitle"),
+    title: consoleTitle(config.data?.title, t("appTitle")),
     logoUrl: customLogo || defaultLogo,
-    largeLogoUrl: customLogo || defaultLargeLogo,
-    faviconUrl: customLogo || defaultFavicon,
+    largeLogoUrl: customLogo || defaultLogo,
+    faviconUrl: customLogo || defaultLogo,
   };
 }
 
