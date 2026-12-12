@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Checkbox } from "@cloudflare/kumo/components/checkbox";
 import { Input } from "@cloudflare/kumo/components/input";
+import { ArrowRight, LockKey, User } from "@phosphor-icons/react";
 import { InlineMessage } from "../components/InlineMessage";
 import { LanguageSelect } from "../components/LanguageSelect";
 import {
@@ -478,25 +479,23 @@ export function LoginPage() {
       : null;
 
   return (
-    <div className="relative min-h-full overflow-auto bg-kumo-base px-4 py-6 text-kumo-default sm:px-6 lg:px-8">
+    <div className="login-canvas relative min-h-full overflow-auto px-4 py-6 text-kumo-default sm:px-6 lg:px-8">
       <AppTitle pageTitle={formTitle} />
-      <div className="login-grid-bg pointer-events-none absolute inset-0 opacity-60" />
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-kumo-brand/70" />
-      <div className="relative z-10 mx-auto grid min-h-[calc(100dvh-3rem)] w-full max-w-lg items-center lg:max-w-4xl">
-        <div className="auth-panel grid overflow-hidden rounded-xl border border-kumo-line bg-kumo-elevated lg:grid-cols-[minmax(0,1fr)_minmax(24rem,28rem)]">
-          <section className="login-brand lumapier-login relative isolate grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 overflow-hidden p-5 sm:p-8 lg:flex lg:flex-col lg:items-start lg:justify-center lg:p-10">
+      <div className="relative mx-auto grid min-h-[calc(100dvh-3rem)] w-full max-w-lg items-center lg:max-w-[58rem]">
+        <div className="auth-panel grid overflow-hidden rounded-2xl border border-kumo-line bg-kumo-base lg:grid-cols-[minmax(0,0.95fr)_minmax(24rem,1.05fr)]">
+          <section className="login-brand lumapier-login relative isolate grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 overflow-hidden p-6 sm:p-8 lg:flex lg:flex-col lg:items-start lg:p-12 lg:pb-[15.5rem]">
             <img src={largeLogoUrl} alt="" className="size-10 object-contain lg:size-14" />
-            <h1 className="max-w-xl break-words text-xl font-semibold leading-tight lg:mt-5 lg:text-4xl">
+            <h1 className="max-w-full break-words text-xl font-semibold leading-tight lg:mt-6 lg:text-4xl">
               {appTitle}
             </h1>
-            <p className="col-span-2 mt-2 max-w-md text-sm leading-6 text-slate-200 lg:mt-4 lg:text-base">
+            <p className="col-span-2 mt-3 max-w-md text-sm leading-6 text-blue-100 lg:text-[15px]">
               {t("loginSubtitle")}
             </p>
           </section>
 
           <form
             onSubmit={submitActiveForm}
-            className="auth-form border-t border-kumo-line bg-kumo-base p-5 sm:p-8 lg:border-l lg:border-t-0 lg:p-10"
+            className="auth-form min-w-0 p-6 sm:p-8 lg:p-12"
           >
             <div className="mb-6">
               <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -821,27 +820,33 @@ export function LoginPage() {
                     <span className="mb-1.5 block text-sm font-medium">
                       {t("username")}
                     </span>
-                    <Input
-                      aria-label={t("username")}
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      autoComplete="username"
-                      autoFocus
-                      className="w-full"
-                    />
+                    <span className="relative block">
+                      <User size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle" aria-hidden />
+                      <Input
+                        aria-label={t("username")}
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        autoComplete="username"
+                        autoFocus
+                        className="w-full pl-10"
+                      />
+                    </span>
                   </label>
                   <label className="block">
                     <span className="mb-1.5 block text-sm font-medium">
                       {t("password")}
                     </span>
-                    <Input
-                      aria-label={t("password")}
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete="current-password"
-                      className="w-full"
-                    />
+                    <span className="relative block">
+                      <LockKey size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle" aria-hidden />
+                      <Input
+                        aria-label={t("password")}
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        autoComplete="current-password"
+                        className="w-full pl-10"
+                      />
+                    </span>
                   </label>
                 </>
               )}
@@ -891,11 +896,12 @@ export function LoginPage() {
                         loading={loading}
                       >
                         {t("login")}
+                        <ArrowRight size={17} aria-hidden />
                       </Button>
                       <Button
                         type="button"
                         variant="ghost"
-                        className="w-full justify-center"
+                        className="w-full justify-center text-kumo-link"
                         disabled={loading}
                         onClick={startPasswordReset}
                       >

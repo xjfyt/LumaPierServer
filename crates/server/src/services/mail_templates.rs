@@ -56,8 +56,8 @@ impl Language {
     fn copy(&self, kind: &MailKind<'_>) -> Copy {
         match (self, kind) {
             (Self::Chinese, MailKind::Invitation(..)) => Copy {
-                title: "光渡账号邀请",
-                lead: "请在管理员提供的光渡登录页选择「找回密码」，使用邮件口令设置密码。你的账号为",
+                title: "LumaPier 账号邀请",
+                lead: "请在管理员提供的 LumaPier 登录页选择「找回密码」，使用邮件口令设置密码。你的账号为",
                 note: "口令 15 分钟内有效，只可使用一次。如果你不认识邀请人，请忽略此邮件。",
             },
             (Self::English, MailKind::Invitation(..)) => Copy {
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn invitation_renders_the_account_and_one_time_token() {
         let invitation = compose("zh-CN", MailKind::Invitation("operator<1>", "one-time-code"));
-        assert!(invitation.subject.contains("光渡账号邀请"));
+        assert!(invitation.subject.contains("LumaPier 账号邀请"));
         assert!(invitation.text.contains("operator<1>"));
         assert!(invitation.html.contains("operator&lt;1&gt;"));
         assert!(invitation.html.contains("one-time-code"));

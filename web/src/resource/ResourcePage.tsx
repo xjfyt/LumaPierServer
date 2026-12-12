@@ -307,6 +307,7 @@ export function ResourcePage({
   const showActions =
     cfg.rowActions || cfg.canEdit !== false || cfg.canDelete !== false;
   const compactRows = deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
+  const stackedOnMobile = compactRows || tracksPresence;
   const actionColumnPin = compactRows ? undefined : "right";
 
   return (
@@ -342,13 +343,17 @@ export function ResourcePage({
           </div>
         )}
         {tracksPresence && (
-          <div role="group" aria-label={t("deviceView")} className="flex flex-wrap gap-2">
-            <Button variant={!showWall ? "primary" : "secondary"} aria-pressed={!showWall} onClick={() => setShowWall(false)}>
-              <Rows size={16} aria-hidden />{t("deviceTable")}
-            </Button>
-            <Button variant={showWall ? "primary" : "secondary"} aria-pressed={showWall} onClick={() => setShowWall(true)}>
-              <SquaresFour size={16} aria-hidden />{t("deviceWall")}
-            </Button>
+          <div role="group" aria-label={t("deviceView")} className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
+              <Button variant="ghost" aria-pressed={!showWall} onClick={() => setShowWall(false)}
+                className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
+                <Rows size={16} aria-hidden />{t("deviceTable")}
+              </Button>
+              <Button variant="ghost" aria-pressed={showWall} onClick={() => setShowWall(true)}
+                className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
+                <SquaresFour size={16} aria-hidden />{t("deviceWall")}
+              </Button>
+            </div>
             <Button variant="secondary" disabled={isLoading} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
               <ArrowClockwise size={16} aria-hidden />
             </Button>
@@ -396,7 +401,7 @@ export function ResourcePage({
               renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
           )
         ) : (
-        <TableScrollRegion label={t(cfg.titleKey)} className={compactRows ? "resource-table directory-table" : "resource-table"}>
+        <TableScrollRegion label={t(cfg.titleKey)} className={stackedOnMobile ? "resource-table directory-table" : "resource-table"}>
           <Table className={compactRows
             ? "w-full [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-middle"
             : "min-w-max [&_th]:whitespace-nowrap [&_td]:align-middle"}>
@@ -416,16 +421,17 @@ export function ResourcePage({
             <Table.Body>
               {rows.map((row, i) => (
                 <Table.Row key={String(row[idField] ?? i)}>
-                  {move && <Table.Cell data-label={compactRows ? t("moveSelect") : undefined}>{move.checkbox(i)}</Table.Cell>}
+                  {move && <Table.Cell data-label={stackedOnMobile ? t("moveSelect") : undefined}>{move.checkbox(i)}</Table.Cell>}
                   {cfg.columns.map((c) => (
-                    <Table.Cell key={c.key} data-label={compactRows ? t(c.label) : undefined} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
+                    <Table.Cell key={c.key} data-label={stackedOnMobile ? t(c.label) : undefined}
+                      className={c.hideOnMobile ? "hidden sm:table-cell" : c.key === "__peer_actions" ? "peer-quick-actions" : undefined}>
                       {c.render
                         ? c.render(row, t)
                         : asText(row[c.key], c.key, displayTimeZone)}
                     </Table.Cell>
                   ))}
                   {showActions && (
-                    <Table.Cell sticky={actionColumnPin} data-label={compactRows ? t("actions") : undefined}>
+                    <Table.Cell sticky={actionColumnPin} data-actions="" data-label={stackedOnMobile ? t("actions") : undefined}>
                       <div className={cfg.name === "users" ? "flex max-w-72 flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
                         {cfg.rowActions?.(row, t, {
                           openDelete: (target) => {

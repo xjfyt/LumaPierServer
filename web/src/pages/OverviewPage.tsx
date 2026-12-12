@@ -110,9 +110,14 @@ export function OverviewPage() {
     ? new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 })
       .format(data.totals.online_devices / data.totals.devices)
     : "";
+  const clientSetup = (
+    <WelcomeConfiguration key="client-setup" config={deployment.data} error={deployment.error}>
+      <ClientBundleDownloads />
+    </WelcomeConfiguration>
+  );
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-6">
+    <div className="mx-auto max-w-[1600px] space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="max-w-full break-words text-2xl font-semibold">{t("welcomeTitle", { name: title })}</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -133,10 +138,7 @@ export function OverviewPage() {
         </div>
       </div>
 
-      <WelcomeConfiguration config={deployment.data} error={deployment.error}>
-        <ClientBundleDownloads />
-      </WelcomeConfiguration>
-
+      {data.totals.devices === 0 && clientSetup}
       {data.totals.devices === 0 && (
         <section className="admin-surface flex flex-wrap items-center justify-between gap-3 border border-kumo-line px-5 py-4">
           <p className="max-w-3xl text-sm leading-6 text-kumo-subtle">{t("firstDeviceHint")}</p>
@@ -155,16 +157,16 @@ export function OverviewPage() {
         </div>
       </div>
       {overview.error && <InlineMessage tone="error">{t("overviewStale")} {overview.error.message}</InlineMessage>}
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <div className="admin-surface grid grid-cols-2 overflow-hidden border border-kumo-line lg:grid-cols-4">
         <MetricCard
-          icon={<Users size={20} />}
+          icon={<Users size={22} weight="duotone" />}
           to="/users"
           label={t("users")}
           value={data.totals.users}
           detail={t("adminCount", { count: data.totals.admins })}
         />
         <MetricCard
-          icon={<Desktop size={20} />}
+          icon={<Desktop size={22} weight="duotone" />}
           to="/peers"
           label={t("devices")}
           value={data.totals.devices}
@@ -173,14 +175,14 @@ export function OverviewPage() {
           </Link>}
         />
         <MetricCard
-          icon={<PlugsConnected size={20} />}
+          icon={<PlugsConnected size={22} weight="duotone" />}
           to="/active_connection"
           label={t("activeConnections")}
           value={data.totals.active_connections}
           detail={<Link className="text-kumo-link hover:underline" to="/audit_conn">{data.totals.audit_connections} {t("auditConn")}</Link>}
         />
         <MetricCard
-          icon={<AddressBook size={20} />}
+          icon={<AddressBook size={22} weight="duotone" />}
           to="/address_book"
           label={t("addressBook")}
           value={data.totals.address_books}
@@ -188,6 +190,7 @@ export function OverviewPage() {
         />
       </div>
 
+      {data.totals.devices > 0 && clientSetup}
       <ActivityTrend days={data.activity} auditTimeZone={adminConfig.data?.audit_timezone} />
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)]">
@@ -297,28 +300,28 @@ function MetricCard({
     <section
       className={secondary
         ? "admin-secondary-metric min-w-0 px-4 py-4 sm:px-5"
-        : "admin-surface min-w-0 rounded-xl border border-kumo-line p-3.5 sm:p-5"}
+        : "admin-primary-metric min-w-0 p-3.5 sm:px-5 sm:py-4"}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-sm font-medium text-kumo-subtle">
-            {to ? <Link to={to} className="inline-flex items-center gap-1 hover:text-kumo-link hover:underline">
+            {to ? <Link to={to} className="inline-flex items-center gap-1 hover:text-kumo-link hover:underline [&_svg]:shrink-0">
               {label}<ArrowUpRight size={13} aria-hidden />
             </Link> : label}
           </p>
           <p
-            className={`mt-2 break-words font-semibold tabular-nums ${
+            className={`mt-1.5 break-words font-semibold tabular-nums ${
               secondary ? "text-xl" : "text-2xl tracking-tight sm:text-3xl"
             }`}
           >
             {typeof value === "number" ? value.toLocaleString(i18n.language) : value}
           </p>
         </div>
-        <div className={`grid size-7 shrink-0 place-items-center rounded-lg sm:size-9 ${secondary ? "text-kumo-subtle" : "bg-kumo-tint text-kumo-brand"}`} aria-hidden="true">
+        <div className={`size-7 shrink-0 place-items-center rounded-xl sm:size-10 ${secondary ? "grid text-kumo-subtle" : "admin-metric-icon hidden sm:grid"}`} aria-hidden="true">
           {icon}
         </div>
       </div>
-      <p className={`break-words text-xs leading-5 text-kumo-subtle ${secondary ? "mt-1" : "mt-3 border-t border-kumo-line/60 pt-2.5"}`}>
+      <p className="mt-1 break-words text-xs leading-5 text-kumo-subtle">
         {detail}
       </p>
     </section>

@@ -71,8 +71,12 @@ const DEVICE_FILTERS: FilterDef[] = [
 const statusCol = {
   key: "status",
   label: "status",
-  render: (r: Record<string, unknown>, t: (k: string) => string) =>
-    r.status === 1 ? t("enabled") : t("disabled"),
+  render: (r: Record<string, unknown>, t: (k: string) => string) => (
+    <span className={`inline-flex w-fit rounded-md px-2 py-0.5 text-xs font-medium ${r.status === 1
+      ? "bg-kumo-success-tint text-kumo-success" : "bg-kumo-tint text-kumo-subtle"}`}>
+      {r.status === 1 ? t("enabled") : t("disabled")}
+    </span>
+  ),
 };
 const boolCol = (key: string, label: string) => ({
   key,

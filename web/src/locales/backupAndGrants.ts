@@ -111,7 +111,7 @@ export const backupAndGrants = {
     deploymentBackupFinished: "完成时间",
     deploymentBackupSize: "归档大小",
     deploymentBackupHost: "在服务器上备份",
-    deploymentBackupInstructions: "使用光渡配套部署脚本时，由授权管理员在服务器部署目录执行以下命令。应用会短暂停机，请提前安排维护窗口。",
+    deploymentBackupInstructions: "使用 LumaPier 配套部署脚本时，由授权管理员在服务器部署目录执行以下命令。应用会短暂停机，请提前安排维护窗口。",
     deploymentBackupRecovery: "恢复时请指定尚不存在的新目录。详见项目恢复指南。",
     remoteBackupTitle: "SQLite 远程备份",
     remoteBackupScope: "将一份 Console 数据库快照分别上传至各 S3 或 WebDAV 目标。整套服务的数据库、配置和密钥使用 S6 离线备份命令保存。",

@@ -40,7 +40,7 @@ function MobileCode({ value }: { value: string }) {
   }, [value]);
 
   return (
-    <figure className="grid justify-items-center gap-2 self-center text-center">
+    <figure className="grid justify-items-center gap-2 self-center text-center xl:border-l xl:border-kumo-line xl:pl-5">
       {url ? (
         <img width={192} height={192} src={url} alt={t("mobileConfigQrAlt")} className="rounded-md border border-kumo-line" />
       ) : (
@@ -85,7 +85,7 @@ export function WelcomeConfiguration({ config, error, children }: { config?: Cli
       ) : !config ? (
         <p className="mt-4 text-sm text-kumo-subtle" role="status">{t("loading")}</p>
       ) : (
-        <div className={`mt-3 grid items-center gap-4 ${ready && config.mobile_config_text ? "xl:grid-cols-[minmax(0,1fr)_15rem]" : ""}`}>
+        <div className={`mt-3 grid items-center gap-5 ${ready && config.mobile_config_text ? "xl:grid-cols-[minmax(0,1fr)_15rem]" : ""}`}>
           <div className="min-w-0">
             <p className={`mb-2 text-sm leading-6 ${ready ? "text-kumo-subtle" : "text-kumo-warning"}`}>
               {t(ready ? "desktopImportHint" : "clientSetupRequired")}
@@ -94,15 +94,16 @@ export function WelcomeConfiguration({ config, error, children }: { config?: Cli
               {[...serverFields, ...(ready ? clientFields : [])].map(([field, label]) => {
                 const value = config[field]?.trim();
                 return (
-                  <div key={field} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 text-sm sm:grid-cols-[9rem_minmax(0,1fr)_auto]">
-                    <dt className="col-span-2 font-medium text-kumo-subtle sm:col-span-1">{t(label)}</dt>
+                  <div key={field} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1.5 text-sm sm:grid-cols-[9rem_minmax(0,1fr)_auto]">
+                    <dt className="font-medium text-kumo-subtle">{t(label)}</dt>
                     <dd className="min-w-0">
                       {value ? (
                         <code className="block max-h-12 select-all overflow-auto break-all pr-2 font-mono text-xs leading-6">{value}</code>
                       ) : <span className="text-kumo-subtle">{t("emptyValue")}</span>}
                     </dd>
-                    <dd>
+                    <dd className="col-start-2 row-span-2 row-start-1 sm:col-start-auto sm:row-auto">
                       <Button variant="ghost" size="sm" disabled={!value} onClick={() => void copy(value)}
+                        className="min-w-11 justify-center text-kumo-link sm:min-w-8"
                         title={t("copy")} aria-label={`${t("copy")} ${t(label)}`}>
                         <CopySimple size={16} aria-hidden />
                       </Button>

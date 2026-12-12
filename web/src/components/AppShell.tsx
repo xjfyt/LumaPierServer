@@ -28,6 +28,7 @@ import {
   Bell,
   WarningCircle,
   CaretDown,
+  CaretRight,
   ShareNetwork,
   ShieldCheck,
   Tag,
@@ -453,7 +454,7 @@ export function AppShell({
       >
         <div
           className={cn(
-            "console-topbar flex h-14 shrink-0 items-center gap-2.5 px-5 font-semibold",
+            "console-topbar flex h-15 shrink-0 items-center gap-2.5 px-5 text-[17px] font-semibold",
             navCompact && "justify-center px-0",
           )}
         >
@@ -470,7 +471,7 @@ export function AppShell({
           )}
         </div>
         <nav
-          className="flex-1 overflow-y-auto border-r border-kumo-line py-3"
+          className="flex-1 overflow-y-auto border-r border-kumo-line px-2.5 py-4"
           aria-label={t("mainNavigation")}
         >
           {visibleNavSections.map((section) => {
@@ -484,8 +485,8 @@ export function AppShell({
                   <button
                     type="button"
                     className={cn(
-                      "flex min-h-10 w-full items-center gap-3 px-5 py-2 text-left text-sm font-medium transition-colors hover:bg-kumo-tint/70 max-md:min-h-11",
-                      sectionActive ? "text-kumo-link" : "text-kumo-default",
+                      "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-kumo-tint/70 max-md:min-h-11",
+                      sectionActive ? "font-semibold text-kumo-link" : "text-kumo-default",
                     )}
                     aria-expanded={openSections[section.key] ?? true}
                     onClick={() =>
@@ -521,8 +522,8 @@ export function AppShell({
                       }}
                       className={({ isActive }) =>
                         cn(
-                          "admin-nav-link relative flex min-h-10 items-center gap-3 px-5 py-2 text-sm max-md:min-h-11",
-                          navCompact ? "justify-center" : section.key !== "workspace" && "pl-10",
+                          "admin-nav-link relative flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
+                          navCompact ? "justify-center" : section.key !== "workspace" && "min-h-9 pl-8",
                           item.indent && !navCompact && "pl-7",
                           isActive
                             ? "font-semibold"
@@ -545,7 +546,7 @@ export function AppShell({
                             )}
                             <Icon size={18} weight={isActive ? "fill" : "regular"} />
                             {!navCompact && (
-                              <span className="truncate">{t(item.key)}</span>
+                              <span className="min-w-0 leading-5 [overflow-wrap:anywhere]">{t(item.key)}</span>
                             )}
                           </>
                         );
@@ -562,7 +563,7 @@ export function AppShell({
         className="flex min-w-0 flex-1 flex-col"
         inert={isMobile && mobileNavOpen}
       >
-        <header className="console-topbar flex h-14 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
+        <header className="console-topbar flex h-15 shrink-0 items-center justify-between gap-2 px-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
           <Button
             ref={mobileNavToggleRef}
@@ -585,18 +586,23 @@ export function AppShell({
           {isMobile && <span className="truncate text-sm font-semibold">{appTitle}</span>}
           {activeSection && activeTitle && (
             <div className="hidden min-w-0 items-center gap-2 text-sm md:flex">
-              <span className="shrink-0 text-slate-300">{t(activeSection.key)}</span>
-              <span className="text-slate-400" aria-hidden="true">/</span>
+              <span className="truncate text-slate-300">{t(activeSection.key)}</span>
+              <CaretRight size={13} className="shrink-0 text-slate-400" aria-hidden />
               <span className="truncate font-medium" title={activeTitle}>{activeTitle}</span>
             </div>
           )}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {accountName && canAccessConsolePath("/my", isAdmin, restrictedConsoleRole(routeNames)) && (
-              <Link to="/my" className="hidden min-h-8 items-center gap-2 rounded-md px-2 text-sm lg:flex" title={t("myInfo")}>
-                <User size={16} aria-hidden />
-                <span className="max-w-36 truncate">{accountName}</span>
-              </Link>
+              <>
+                <Link to="/my" className="hidden min-h-8 items-center gap-2 rounded-md px-2 text-sm lg:flex" title={t("myInfo")}>
+                  <span className="grid size-7 place-items-center rounded-full bg-sky-300/15 text-sky-200">
+                    <User size={16} aria-hidden />
+                  </span>
+                  <span className="max-w-36 truncate">{accountName}</span>
+                </Link>
+                <span className="hidden h-5 w-px bg-white/20 lg:block" aria-hidden />
+              </>
             )}
             <LanguageSelect />
             <Button
@@ -623,7 +629,7 @@ export function AppShell({
             </Button>
           </div>
         </header>
-        <main id="main-content" ref={workspaceRef} tabIndex={-1} className="admin-workspace min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+        <main id="main-content" ref={workspaceRef} tabIndex={-1} className="admin-workspace min-h-0 flex-1 overflow-auto p-4 sm:p-6 xl:px-8">
           <div className="mx-auto w-full max-w-[96rem]">
             {showTotpReminder && skippedTotpSession !== authSession && (
               <Banner
