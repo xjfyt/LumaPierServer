@@ -57,7 +57,7 @@ python3 tools/verify-proxy.py --qa-prefix 381
 
 脚本在临时目录生成一次性证书，以本地高端口单独运行 Nginx。连接限定为回环并核对证书域名、控制台、Web 客户端配置、信令和中继的 HTTP 101 响应。无需访问外部 DNS，不修改系统代理。实际配置方式见[同机代理手册](../03-config/02-proxy.md)。
 
-## 三、Windows x64
+## 三、分发 Windows x64 启动器
 
 在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/01-windows.md)执行以下命令。
 

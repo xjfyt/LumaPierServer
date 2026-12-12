@@ -6,9 +6,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $docs = Join-Path $root 'docs'
 $index = 'docs/README.md'
-$files = @('README.md', 'README.zh-CN.md', 'AGENTS.md', $index, 'docs/00-doc-rules.md', 'docs/assets/README.md')
+$files = @('README.md', 'README.zh-CN.md', 'AGENTS.md', $index, 'docs/00-doc-rules.md', 'docs/assets/README.md', 'resources/web/VENDOR.md')
+$files += Get-ChildItem -LiteralPath $docs -File -Filter '*.zh-CN.md' | ForEach-Object { "docs/$($_.Name)" }
 
-# Older upstream guides are still used by the web build. Only check LumaPier's numbered tree.
+# Preserve upstream translations and historical release notes as source material.
 foreach ($directory in Get-ChildItem -LiteralPath $docs -Directory) {
     if ($directory.Name -notmatch '^\d{2}-') { continue }
     foreach ($file in Get-ChildItem -LiteralPath $directory.FullName -File -Filter '*.md' -Recurse) {
@@ -45,12 +46,16 @@ foreach ($name in $files) {
     }
     if ($Mode -ne 'docs:check:strict') { continue }
     if ([regex]::Matches($text, '(?m)^# ').Count -ne 1) { $issues.Add("[$name] Expected one title") }
-    if (!$name.StartsWith('docs/')) { continue }
-    if ($text -cnotmatch '(?m)^> \*\*状态\*\*[ \t]*[—:：-]?[ \t]*(DRAFT|CURRENT|SUPERSEDED|ARCHIVED)\b') {
-        $issues.Add("[$name] Missing or invalid 状态")
-    }
-    foreach ($field in '维护提示', '最后验证') {
-        if (!$text.Contains("> **$field**")) { $issues.Add("[$name] Missing $field") }
+    if ($text -notmatch '(?m)^# .*?[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese title") }
+    if ($name.StartsWith('docs/')) {
+        # The in-app client guide renderer displays quote markers as text.
+        $marker = if ($name -eq 'docs/self-signed-client.zh-CN.md') { '' } else { '> ' }
+        if ($text -cnotmatch "(?m)^${marker}\*\*状态\*\*[ \t]*[—:：-]?[ \t]*(DRAFT|CURRENT|SUPERSEDED|ARCHIVED)\b") {
+            $issues.Add("[$name] Missing or invalid 状态")
+        }
+        foreach ($field in '维护提示', '最后验证') {
+            if (!$text.Contains("${marker}**$field**")) { $issues.Add("[$name] Missing $field") }
+        }
     }
     $section = $subsection = 0
     foreach ($heading in [regex]::Matches($text, '(?m)^#{2,3} .+')) {
@@ -62,8 +67,10 @@ foreach ($name in $files) {
             $subsection++
             $prefix = "### $subsection、"
         }
-        if (!$heading.Value.StartsWith($prefix)) { $issues.Add("[$name] Expected $prefix") }
+        if (!$section -or !$heading.Value.StartsWith($prefix)) { $issues.Add("[$name] Expected $prefix") }
+        elseif ($heading.Value.Substring($prefix.Length) -notmatch '[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese section name after $prefix") }
     }
+    if (!$section) { $issues.Add("[$name] Expected numbered sections") }
 }
 
 if ($Mode -eq 'docs:check:strict') {

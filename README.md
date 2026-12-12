@@ -1,6 +1,8 @@
-# 光渡 LumaPier Server
+# 光渡 LumaPier 服务端
 
-[部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [Windows 客户端](https://github.com/xjfyt/lumapier) · [License](LICENSE)
+[下载预发布版](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/lumapier) · [开源许可](LICENSE)
+
+## 一、项目简介
 
 光渡面向自托管远程协助。管理台集中维护用户和设备、连接授权、地址簿、策略、审计与下载，客户端保留 RustDesk 原生操作。设备页可切换列表和状态墙，按设备组、系统及在线状态筛选。
 
@@ -8,9 +10,20 @@
 
 ![光渡设备状态墙，合成示例](docs/assets/devices-wall.png)
 
-## 快速开始
+## 二、选择部署方式
 
-在 Linux x86-64 上准备 Docker Engine、Compose v2、Git、OpenSSL 和 curl。在新目录执行以下命令。
+### 1、使用离线镜像
+
+在 Linux 主机运行 `docker version --format '{{.Server.Arch}}'`，根据结果从[预发布页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)下载对应的两份附件。先按[离线部署和校验](docs/02-getting-started/02-offline.md)核对摘要与平台。包内含应用、网页、信令、中继、PostgreSQL 镜像和中文手册。
+
+| 主机架构 | 下载归档和同名校验文件 |
+| --- | --- |
+| amd64，Intel 或 AMD x86_64 | `LumaPier-Server-linux-amd64.tar.gz` 与 `.tar.gz.sha256` |
+| arm64，64 位 ARM | `LumaPier-Server-linux-arm64.tar.gz` 与 `.tar.gz.sha256` |
+
+### 2、从源码构建
+
+在 Linux amd64 或 arm64 主机准备 Docker Engine、Compose v2、Git、OpenSSL 和 curl。在新目录执行以下命令。
 
 ```bash
 git clone https://github.com/xjfyt/lumapier-server.git
@@ -22,16 +35,20 @@ docker compose up -d --wait
 curl -fsS http://127.0.0.1:21114/health
 ```
 
-打开 [本机管理台](http://127.0.0.1:21114/_admin/) 创建首位管理员并绑定验证器。默认仅监听本机。远端部署请先阅读[端口、转发和 HTTPS 配置](docs/03-config/01-network.md)，再设置对外地址。需要分发预配置客户端时，参阅[Windows 包和校验](docs/06-build/01-build.md)。
+## 三、接入和日常使用
 
-升级前运行 `bash backup.sh`，妥善保管备份和 `.env`。已有服务请遵循[恢复与升级流程](docs/05-maintenance/01-recovery.md)，避免把空数据库当成原有安装。
+打开[本机管理台](http://127.0.0.1:21114/_admin/)创建首位管理员并绑定验证器。默认仅监听本机。远端部署请先阅读[端口和转发](docs/03-config/01-network.md)及[反向代理、HTTPS 和 WSS](docs/03-config/02-proxy.md)，再设置对外地址。
 
-## 项目来源
+1. 建立用户、用户组和设备组，在设备详情确认归属。按[使用手册](docs/04-modules/01-console.md)区分后台管理、连接权限和会话中的控制限制。
+2. 客户端选择[对应平台版本](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。
+3. 先测试一台已获同意的设备。完成连接后，核对策略回报、连接审计、文件审计和撤权效果。
+
+## 四、备份和升级
+
+升级前在部署目录运行 `bash backup.sh`，它会短暂停止应用、信令和中继。妥善保管备份和 `.env`。用独立目录演练[恢复、升级和回退](docs/05-maintenance/01-recovery.md)，在[日常巡检](docs/05-maintenance/02-operations.md)中核对容量、备份状态和服务健康。
+
+## 五、项目来源
 
 本仓基于 [dockers-x/rustdesk-console v0.2.66](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) 保留 Git 历史，配套 [dockers-x/rustdesk-server v0.2.68](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68)。客户端沿用 [RustDesk](https://github.com/rustdesk/rustdesk)，状态墙与运行统计借鉴 [CrossDesk](https://github.com/kunkundi/crossdesk)。各组件的来源与许可见[依赖记录](docs/07-inspired/00-overview.md)和 [Web 资源说明](resources/web/VENDOR.md)。光渡为独立开源项目，与官方商业服务无隶属关系。
 
-## English
-
-LumaPier is a self-hosted management console for RustDesk clients. It combines PostgreSQL-backed account, device and policy administration with session auditing, a fleet status view and an optional Windows distribution bundle. Start with the commands above on a fresh Linux amd64 host. The default configuration binds all ports to loopback. Create the first administrator at `/_admin/`, enroll TOTP and keep backups private. This preview covers a subset of the commercial feature set.
-
-[Original console documentation](https://github.com/dockers-x/rustdesk-console/blob/15a73c145a9cadd194c00d6494da66a8bb01adb6/README.md) · [中文入口](README.zh-CN.md)
+[上游控制台文档](https://github.com/dockers-x/rustdesk-console/blob/15a73c145a9cadd194c00d6494da66a8bb01adb6/README.md) · [首次部署清单](README.zh-CN.md)
