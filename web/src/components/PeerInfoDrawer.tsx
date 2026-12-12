@@ -12,6 +12,7 @@ import { formatDateTime, formatUnixSeconds } from "../lib/dateFormat";
 import { devicePresence, type DevicePresence } from "../lib/devicePresence";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { DeviceActivity } from "./DeviceActivity";
+import { StrategyDelivery, type StrategyDeliveryStatus } from "./StrategyDelivery";
 import { deviceGroupName } from "./DeviceSummary";
 import { TableState } from "./TableState";
 import { DeviceWakeAction } from "./DeviceWakeControl";
@@ -139,7 +140,7 @@ export function PeerInfoDrawer({
   const effectiveStrategy = useQuery({
     queryKey: ["peer-effective-strategy", authSessionId, row.row_id],
     enabled: open && scope === "admin" && Boolean(row.row_id),
-    queryFn: () => apiGet<{ name: string; source: string; revision: number } | null>(
+    queryFn: () => apiGet<{ name: string; source: string; revision: number; delivery?: StrategyDeliveryStatus | null } | null>(
       `/api/admin/peer/effective-strategy/${encodeURIComponent(String(row.row_id))}`,
     ),
   });
@@ -309,19 +310,28 @@ export function PeerInfoDrawer({
 
               {scope === "admin" && (
                 <section className="mt-5 grid gap-3">
-                  <h3 className="text-sm font-semibold">{t("effectiveStrategy")}</h3>
-                  {effectiveStrategy.data ? (
-                    <dl className="grid gap-3 sm:grid-cols-3">
-                      <DetailItem label={t("name")} value={effectiveStrategy.data.name} />
-                      <DetailItem label={t("targetType")} value={t({
-                        peer: "targetPeer", user: "targetUser",
-                        device_group: "targetDeviceGroup", default: "strategyDefault",
-                      }[effectiveStrategy.data.source] ?? "noData")} />
-                      <DetailItem label={t("version")} value={effectiveStrategy.data.revision} mono />
-                    </dl>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">{t("effectiveStrategy")}</h3>
+                    <Button variant="secondary" size="sm" loading={effectiveStrategy.isFetching}
+                      disabled={effectiveStrategy.isFetching || rowId <= 0} onClick={() => void effectiveStrategy.refetch()}>
+                      {t("strategyRefresh")}
+                    </Button>
+                  </div>
+                  {effectiveStrategy.data && !effectiveStrategy.isError ? (
+                    <>
+                      <dl className="grid gap-3 sm:grid-cols-3">
+                        <DetailItem label={t("name")} value={effectiveStrategy.data.name} />
+                        <DetailItem label={t("targetType")} value={t({
+                          peer: "targetPeer", user: "targetUser",
+                          device_group: "targetDeviceGroup", default: "strategyDefault",
+                        }[effectiveStrategy.data.source] ?? "noData")} />
+                        <DetailItem label={t("version")} value={effectiveStrategy.data.revision} mono />
+                      </dl>
+                      <StrategyDelivery delivery={effectiveStrategy.data.delivery} timeZone={displayTimeZone} />
+                    </>
                   ) : (
-                    <p className="text-sm text-kumo-subtle">
-                      {t(effectiveStrategy.isPending ? "loading" : effectiveStrategy.error ? "operationFailed" : "noData")}
+                    <p role={effectiveStrategy.isError ? "alert" : "status"} className="text-sm text-kumo-subtle">
+                      {t(effectiveStrategy.isPending ? "loading" : effectiveStrategy.error ? "operationFailed" : "strategyNoActive")}
                     </p>
                   )}
                 </section>
