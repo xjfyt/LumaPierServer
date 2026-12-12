@@ -182,7 +182,7 @@ pub async fn device_group_info_by_id(
 }
 
 pub async fn device_group_info_by_name(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     name: &str,
 ) -> Result<Option<device_group::Model>, DbErr> {
     device_group::Entity::find()

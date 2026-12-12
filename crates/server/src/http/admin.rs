@@ -1178,17 +1178,30 @@ impl UserForm {
     }
 }
 
+#[derive(Deserialize)]
+pub struct UserListQuery {
+    page: Option<u64>,
+    page_size: Option<u64>,
+    username: Option<String>,
+    group_id: Option<i32>,
+    status: Option<i32>,
+}
+
 pub async fn user_list(
     State(state): State<AppState>,
     _user: AdminUser,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<UserListQuery>,
 ) -> Response {
+    if q.status.is_some_and(|s| !matches!(s, entity::user::STATUS_ENABLE | entity::user::STATUS_DISABLED)) {
+        return resp::fail(101, "Invalid user status");
+    }
     match services::user::list_filtered(
         &state.db,
         q.page.unwrap_or(0),
         q.page_size.unwrap_or(0),
         q.username,
         q.group_id,
+        q.status,
     )
     .await
     {

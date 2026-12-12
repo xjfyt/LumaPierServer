@@ -67,6 +67,36 @@ pub async fn info_by_id(
     deployment_token::Entity::find_by_id(id).one(db).await
 }
 
+pub(crate) async fn deployment_user(
+    tx: &DatabaseTransaction,
+    id: i32,
+) -> Result<::entity::user::Model, DbErr> {
+    super::user::lock_account(tx, id)
+        .await?
+        .filter(|user| user.id > 0 && user.is_enabled())
+        .ok_or_else(|| DbErr::Custom("Deployment user is missing or disabled".into()))
+}
+
+pub(crate) async fn validate_device_group(tx: &DatabaseTransaction, id: i32) -> Result<(), DbErr> {
+    if id < 0 || id > 0 && ::entity::device_group::Entity::find_by_id(id).one(tx).await?.is_none() {
+        return Err(DbErr::Custom("Deployment device group not found".into()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn begin_assignment(
+    db: &DatabaseConnection,
+    token: Option<&deployment_token::Model>,
+) -> Result<Option<DatabaseTransaction>, DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
+    if let Some(token) = token {
+        if !claim_use(&tx, token).await? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(tx))
+}
+
 pub async fn create_token(
     db: &DatabaseConnection,
     input: CreateTokenInput,
@@ -83,14 +113,22 @@ pub async fn create_token(
             "deployment token requires at least one scope".to_string(),
         ));
     }
+    let tx = super::console_roles::authority_transaction(db).await?;
+    if input.default_user_id != 0 {
+        deployment_user(&tx, input.default_user_id).await?;
+    }
+    validate_device_group(&tx, input.default_device_group_id).await?;
+    if input.default_strategy_id != 0 {
+        super::strategy::deployment_strategy(&tx, input.default_strategy_id, None).await?;
+    }
     let token = generate_token();
     let am = deployment_token::ActiveModel {
         token_hash: Set(hash_token(&token)),
         name: Set(name.to_string()),
         scopes: Set(encode_scopes(&scopes)?),
-        default_user_id: Set(input.default_user_id.max(0)),
-        default_device_group_id: Set(input.default_device_group_id.max(0)),
-        default_strategy_id: Set(input.default_strategy_id.max(0)),
+        default_user_id: Set(input.default_user_id),
+        default_device_group_id: Set(input.default_device_group_id),
+        default_strategy_id: Set(input.default_strategy_id),
         expires_at: Set(input.expires_at.max(0)),
         max_uses: Set(input.max_uses.max(0)),
         used_count: Set(0),
@@ -100,7 +138,8 @@ pub async fn create_token(
         updated_at: Set(now()),
         ..Default::default()
     };
-    let row = am.insert(db).await?;
+    let row = am.insert(&tx).await?;
+    tx.commit().await?;
     Ok(CreatedToken { token, row })
 }
 
@@ -148,7 +187,7 @@ pub async fn verify_token(
 }
 
 pub async fn claim_use(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     token: &deployment_token::Model,
 ) -> Result<bool, DbErr> {
     let now_ts = chrono::Utc::now().timestamp();

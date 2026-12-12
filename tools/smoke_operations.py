@@ -284,6 +284,14 @@ def check_account(qa, call, username, team, other_team):
     for action, number, status in [("disable", 2, 2), ("enable", 3, 1)]:
         call(number, "users", action, *name)
         check(qa.find("user", "username", username)["status"] == status, "Account status not persisted")
+        filtered = qa.admin(f"user/list?username={username}&status={status}&group_id=0")
+        check(filtered["total"] == 1 and filtered["list"][0]["id"] == row["id"], "Wrong status filter")
+        check(qa.admin(f"user/list?username={username}&status={3 - status}")["total"] == 0,
+              "Account matched the opposite status")
+        if status == 2:
+            rejected = qa.request("/api/admin/deployment_token/create",
+                                  {"name": "disabled-" + username, "default_user_id": row["id"]}, admin=True)
+            check(rejected["code"] == 101, "Disabled deployment user accepted")
     for dest in [other_team, team]:
         call(14, "user-groups", "add-users", "--name", dest, "--users", username)
         members = call(1, "user-groups", "view-users", "--name", dest)
@@ -310,6 +318,34 @@ def check_account(qa, call, username, team, other_team):
               and security["login_device_verification_enabled"], "Account policies changed unexpectedly")
     call(7, "users", "disable-2fa-enforce", *name)
     check(not qa.find("user", "username", username)["tfa_enforced"], "TOTP policy not removed")
+
+
+def check_deployment(qa, stamp, username, stations, policy):
+    defaults = {"name": "enroll-" + stamp, "max_uses": 1, "default_user_id": qa.find("user", "username", username)["id"],
+                "default_device_group_id": qa.find("device_group", "name", stations)["id"],
+                "default_strategy_id": qa.find("strategy", "name", policy)["id"]}
+    for key in ["default_user_id", "default_device_group_id", "default_strategy_id"]:
+        rejected = qa.request("/api/admin/deployment_token/create", {**defaults, key: 2147483647}, admin=True)
+        check(rejected["code"] == 101, "Unknown deployment target accepted")
+    device = str(100000000 + secrets.randbelow(800000000))
+    check(qa.admin(f"peer/list?id={device}")["total"] == 0, "Synthetic enrollment ID already present")
+    form = {"id": device, "uuid": str(uuid.uuid4())}
+    created = qa.admin("deployment_token/create", defaults)
+    token_id = created["row"]["id"]
+    detail = f"deployment_token/detail/{token_id}"
+    failed = qa.request("/api/devices/cli", dict(form, strategy_name="missing-" + stamp), bearer=created["token"])
+    check(isinstance(failed, str) and "strategy" in failed.lower(), "Missing policy did not reject assignment")
+    check(qa.admin(detail)["used_count"] == 0 and qa.admin(f"peer/list?id={device}")["total"] == 0,
+          "Failed assignment consumed quota or changed the device")
+    result = qa.request("/api/devices/deploy", form, bearer=created["token"])
+    check(result.get("result") == "OK" and qa.admin(detail)["used_count"] == 1, "Deployment retry failed")
+    row = qa.find("peer", "id", device)
+    check(row["user_id"] == defaults["default_user_id"] and row["group_id"] == defaults["default_device_group_id"]
+          and qa.admin(f"peer/effective-strategy/{row['row_id']}")["source"] == "peer",
+          "Token default owner, group or policy was not applied")
+    qa.admin("peer/delete", {"row_id": row["row_id"]})
+    qa.admin("deployment_token/delete", {"id": token_id})
+    print("PASS  deployment defaults, failed assignment rollback and one-use quota recovery", flush=True)
 
 
 def check_device(qa, call, stamp, username, stations, policy):
@@ -406,6 +442,7 @@ def verify_operations(qa, scripts, stamp, policy, *, qa_mail_sink=False):
           "Device group note or incoming grant did not persist")
     check_account(qa, call, username, team, other)
     check_roles(call, stamp, username)
+    check_deployment(qa, stamp, username, stations, policy)
     check_device(qa, call, stamp, username, stations, policy)
 
     accounts = [username]

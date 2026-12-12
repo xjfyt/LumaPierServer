@@ -87,7 +87,7 @@ pub async fn info_by_user_id_and_id(
 }
 
 pub async fn info_by_user_id_and_id_and_cid(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     id: &str,
     collection_id: i32,
@@ -507,7 +507,7 @@ pub async fn collection_info_by_id(
 }
 
 pub async fn collection_info_by_user_and_name(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     name: &str,
 ) -> Result<Option<address_book_collection::Model>, DbErr> {
@@ -810,7 +810,7 @@ pub async fn create(
 }
 
 /// Update all editable columns by row_id (≈ `UpdateAll`, omits created_at).
-pub async fn update_all(db: &DatabaseConnection, m: address_book::Model) -> Result<(), DbErr> {
+pub async fn update_all(db: &impl ConnectionTrait, m: address_book::Model) -> Result<(), DbErr> {
     let row_id = m.row_id;
     let mut am = to_active(m);
     am.row_id = Set(row_id);
@@ -913,7 +913,7 @@ pub async fn collection_list(
 }
 
 pub async fn create_collection(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     name: &str,
 ) -> Result<address_book_collection::Model, DbErr> {
@@ -921,7 +921,7 @@ pub async fn create_collection(
 }
 
 pub async fn create_collection_with_note(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     name: &str,
     note: &str,

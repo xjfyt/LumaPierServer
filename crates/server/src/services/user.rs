@@ -15,7 +15,7 @@ pub async fn info_by_id(db: &DatabaseConnection, id: i32) -> Result<Option<user:
 }
 
 pub async fn info_by_username(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     username: &str,
 ) -> Result<Option<user::Model>, DbErr> {
     user::Entity::find()
@@ -459,7 +459,7 @@ pub async fn list(
     page_size: u64,
     username_like: Option<String>,
 ) -> Result<UserListResult, DbErr> {
-    list_filtered(db, page, page_size, username_like, None).await
+    list_filtered(db, page, page_size, username_like, None, None).await
 }
 
 pub async fn list_filtered(
@@ -468,6 +468,7 @@ pub async fn list_filtered(
     page_size: u64,
     username_like: Option<String>,
     group_id: Option<i32>,
+    status: Option<i32>,
 ) -> Result<UserListResult, DbErr> {
     let (page, page_size) = paginate(page, page_size);
     let mut q = user::Entity::find();
@@ -476,6 +477,9 @@ pub async fn list_filtered(
     }
     if let Some(group_id) = group_id {
         q = q.filter(user::Column::GroupId.eq(group_id));
+    }
+    if let Some(status) = status {
+        q = q.filter(user::Column::Status.eq(status));
     }
     let total = q.clone().count(db).await? as i64;
     let list = q

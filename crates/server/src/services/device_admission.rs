@@ -157,18 +157,17 @@ pub async fn allowed(
         .is_some_and(|row| row.status == APPROVED && key.matches(&row)))
 }
 
-pub async fn record_deployment(db: &DatabaseConnection, key: &DeviceKey) -> Result<(), DbErr> {
+pub async fn record_deployment(tx: &DatabaseTransaction, key: &DeviceKey) -> Result<(), DbErr> {
     if !key.valid() {
         return Ok(());
     }
-    let tx = db.begin().await?;
     device_admission::Entity::insert(key.active(APPROVED))
         .on_conflict(
             OnConflict::column(device_admission::Column::DeviceId)
                 .do_nothing()
                 .to_owned(),
         )
-        .exec_without_returning(&tx)
+        .exec_without_returning(tx)
         .await?;
     device_admission::Entity::update_many()
         .col_expr(device_admission::Column::Status, Expr::value(APPROVED))
@@ -180,9 +179,9 @@ pub async fn record_deployment(db: &DatabaseConnection, key: &DeviceKey) -> Resu
         .col_expr(device_admission::Column::UpdatedAt, Expr::value(now()))
         .filter(device_admission::Column::DeviceId.eq(&key.id))
         .filter(device_admission::Column::Status.ne(REVOKED))
-        .exec(&tx)
+        .exec(tx)
         .await?;
-    tx.commit().await
+    Ok(())
 }
 
 #[derive(Serialize)]

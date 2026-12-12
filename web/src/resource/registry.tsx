@@ -406,7 +406,14 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     titleKey: "users",
     api: "/api/admin/user",
     idField: "id",
-    filters: [{ name: "username", label: "search" }, { name: "group_id", type: "user_group", label: "ruleUserGroup" }],
+    filters: [
+      { name: "username", label: "search" },
+      { name: "group_id", type: "user_group", label: "ruleUserGroup" },
+      { name: "status", type: "select", label: "status", options: [
+        { value: 1, label: "enabled" },
+        { value: 2, label: "disabled" },
+      ] },
+    ],
     columns: [
       { key: "username", label: "account", render: (row, t) => (
         <div className="max-w-52 space-y-1 whitespace-normal [overflow-wrap:anywhere]">
@@ -580,7 +587,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         name: "default_user_id",
         label: "defaultUserId",
         type: "relation",
-        relation: USER_RELATION,
+        relation: { ...USER_RELATION, params: { status: 1 }, emptyLabel: "relationUnset" },
         defaultValue: 0,
         hint: "deploymentTokenDefaultUserHint",
       },
@@ -588,14 +595,14 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         name: "default_device_group_id",
         label: "defaultDeviceGroupId",
         type: "relation",
-        relation: DEVICE_GROUP_RELATION,
+        relation: { ...DEVICE_GROUP_RELATION, emptyLabel: "relationUnset" },
         defaultValue: 0,
       },
       {
         name: "default_strategy_id",
         label: "defaultStrategyId",
         type: "relation",
-        relation: STRATEGY_RELATION,
+        relation: { ...STRATEGY_RELATION, emptyLabel: "relationUnset" },
         defaultValue: 0,
       },
       {

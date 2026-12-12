@@ -1054,6 +1054,8 @@ function RelationInput({
     value === null || value === undefined || Number(value) === 0
       ? ""
       : String(value);
+  // The selected ID can be outside the first page. Never show another option in its place.
+  const unlisted = selectedValue !== "" && !rows.some((row) => String(row[valueField]) === selectedValue);
 
   return (
     <label className="block">
@@ -1076,12 +1078,17 @@ function RelationInput({
             {t(relation?.emptyLabel ?? "selectResource")}
           </option>
         )}
+        {unlisted && (
+          <option value={selectedValue} disabled>
+            #{selectedValue}{data && ` · ${t("relationNotListed")}`}
+          </option>
+        )}
         {rows.map((row) => {
           const rawValue = row[valueField];
           const label = relationLabel(row, labelFields);
           return (
             <option key={String(rawValue)} value={String(rawValue)}>
-              {label}
+              {label}{row.status === 2 && ` · ${t("disabled")}`}
             </option>
           );
         })}

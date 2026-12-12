@@ -167,14 +167,14 @@ pub(crate) async fn update_in_groups(
     Ok(changed)
 }
 
-pub async fn create(db: &DatabaseConnection, am: peer::ActiveModel) -> Result<peer::Model, DbErr> {
+pub async fn create(db: &impl ConnectionTrait, am: peer::ActiveModel) -> Result<peer::Model, DbErr> {
     let mut am = am;
     am.created_at = Set(now());
     am.updated_at = Set(now());
     am.insert(db).await
 }
 
-pub async fn update(db: &DatabaseConnection, am: peer::ActiveModel) -> Result<(), DbErr> {
+pub async fn update(db: &impl ConnectionTrait, am: peer::ActiveModel) -> Result<(), DbErr> {
     let mut am = am;
     am.updated_at = Set(now());
     am.update(db).await?;

@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ColumnTrait, Condition, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect, QueryTrait, Set,
 };
 use serde::{Deserialize, Serialize};
@@ -1154,47 +1154,21 @@ pub async fn device_deploy(
         audit.decision("device_deploy", "rejected", "authorization_denied");
         return Json(json!({ "error": "Unauthorized" })).into_response();
     }
-    if let Some(token) = &auth.deployment_token {
-        let claimed = services::deployment::claim_use(&state.db, token)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!("failed to claim deployment token use: {error}");
-                false
-            });
-        if !claimed {
-            audit.decision("device_deploy", "rejected", "authorization_denied");
-            return Json(json!({ "error": "Unauthorized" })).into_response();
-        }
-    }
-    match upsert_deployed_peer(&state, &auth, None, &f.id, &f.uuid, Some(&f.pk), None).await {
-        Ok(peer) => {
-            if services::device_admission::token_is_configured(&state.config.security.hbbs_admission_token) {
-                let key = services::device_admission::DeviceKey {
-                    id: peer.id.clone(), uuid: peer.uuid.clone(), public_key: peer.pk.clone(),
-                };
-                if services::device_admission::record_deployment(&state.db, &key).await.is_err() {
-                    audit.decision("device_deploy", "error", "admission_write_failed");
-                    return Json(json!({ "error": "Failed to persist device approval" })).into_response();
-                }
-            }
-            if let Some(strategy_id) = auth
-                .deployment_token
-                .as_ref()
-                .map(|token| token.default_strategy_id)
-                .filter(|id| *id > 0)
-            {
-                let _ = services::strategy::assign(
-                    &state.db,
-                    strategy_id,
-                    entity::strategy_assignment::TARGET_PEER,
-                    &peer.id,
-                    services::strategy::DEFAULT_PRIORITY,
-                )
-                .await;
-            }
+    match persist_deployment(&state, &auth, &f).await {
+        Ok(()) => {
             let _ = event.record(&state.db, "OK", "").await;
             audit.decision("device_deploy", "accepted", "device_deployed");
             Json(json!({ "result": "OK" })).into_response()
+        }
+        Err(DeviceDeployError::Unauthorized) => {
+            audit.decision("device_deploy", "rejected", "authorization_denied");
+            Json(json!({ "error": "Unauthorized" })).into_response()
+        }
+        Err(DeviceDeployError::AdmissionFailed) => {
+            let message = "Failed to persist device approval";
+            let _ = event.record(&state.db, "ERROR", message).await;
+            audit.decision("device_deploy", "error", "admission_write_failed");
+            Json(json!({ "error": message })).into_response()
         }
         Err(DeviceDeployError::IdTaken) => {
             let _ = event
@@ -1224,9 +1198,37 @@ pub async fn device_deploy(
 
 #[derive(Debug)]
 enum DeviceDeployError {
+    Unauthorized,
+    AdmissionFailed,
     InvalidInput,
     IdTaken,
     Other(String),
+}
+
+async fn persist_deployment(
+    state: &AppState,
+    auth: &DeploymentAuth,
+    f: &DeviceDeployForm,
+) -> Result<(), DeviceDeployError> {
+    let token = auth.deployment_token.as_ref();
+    let tx = services::deployment::begin_assignment(&state.db, token)
+        .await
+        .map_err(|_| DeviceDeployError::Other("Failed to begin deployment".into()))?
+        .ok_or(DeviceDeployError::Unauthorized)?;
+    let peer = upsert_deployed_peer(&tx, auth, None, &f.id, &f.uuid, Some(&f.pk), None).await?;
+    let strategy_id = token.map_or(0, |token| token.default_strategy_id);
+    services::strategy::assign_deployed_peer(&tx, &peer.id, strategy_id, None)
+        .await
+        .map_err(|_| DeviceDeployError::Other("Failed to assign deployment strategy".into()))?;
+    if services::device_admission::token_is_configured(&state.config.security.hbbs_admission_token) {
+        let key = services::device_admission::DeviceKey {
+            id: peer.id, uuid: peer.uuid, public_key: peer.pk,
+        };
+        services::device_admission::record_deployment(&tx, &key)
+            .await
+            .map_err(|_| DeviceDeployError::AdmissionFailed)?;
+    }
+    tx.commit().await.map_err(|_| DeviceDeployError::Other("Failed to commit deployment".into()))
 }
 
 #[derive(Deserialize, Default)]
@@ -1288,22 +1290,16 @@ pub async fn device_cli(
         audit.decision("device_assignment", "rejected", "authorization_denied");
         return "UNAUTHORIZED".into_response();
     }
-    if let Some(token) = &auth.deployment_token {
-        let claimed = services::deployment::claim_use(&state.db, token)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!("failed to claim deployment token use: {error}");
-                false
-            });
-        if !claimed {
-            audit.decision("device_assignment", "rejected", "authorization_denied");
-            return "UNAUTHORIZED".into_response();
-        }
-    }
+
     match apply_device_cli_assignment(&state, &auth, f).await {
         Ok(message) => {
             let _ = event.record(&state.db, "OK", "").await;
             audit.decision("device_assignment", "accepted", "device_assigned");
+            message.into_response()
+        }
+        Err(message) if message == "UNAUTHORIZED" => {
+            let _ = event.record(&state.db, "UNAUTHORIZED", "assignment not authorized").await;
+            audit.decision("device_assignment", "rejected", "authorization_denied");
             message.into_response()
         }
         Err(message) => {
@@ -1330,16 +1326,28 @@ async fn apply_device_cli_assignment(
             return Err("UNAUTHORIZED".to_string());
         }
     }
+    let book = option_text(&f.address_book_name);
+    let strategy = option_text(&f.strategy_name);
+    if (book.is_some() && !auth.has_scope(deployment_token::SCOPE_ADDRESS_BOOK_ASSIGN))
+        || (strategy.is_some() && !auth.has_scope(deployment_token::SCOPE_STRATEGY_ASSIGN))
+    {
+        return Err("UNAUTHORIZED".into());
+    }
+    let token = auth.deployment_token.as_ref();
+    let tx = services::deployment::begin_assignment(&state.db, token)
+        .await
+        .map_err(|_| "Failed to begin assignment".to_owned())?
+        .ok_or_else(|| "UNAUTHORIZED".to_owned())?;
     let target_user = match option_text(&f.user_name) {
-        Some(name) => services::user::info_by_username(&state.db, &name)
+        Some(name) => services::user::info_by_username(&tx, &name)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("User not found: {name}"))?,
-        None => resolve_deployment_default_user(state, auth).await?,
+        None => resolve_deployment_default_user(&tx, auth).await?,
     };
     let device_group_id = match option_text(&f.device_group_name) {
         Some(name) => Some(
-            services::group::device_group_info_by_name(&state.db, &name)
+            services::group::device_group_info_by_name(&tx, &name)
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Device group not found: {name}"))?
@@ -1352,7 +1360,7 @@ async fn apply_device_cli_assignment(
             .filter(|id| *id > 0),
     };
     let mut peer = upsert_deployed_peer(
-        state,
+        &tx,
         auth,
         Some(&target_user),
         &f.id,
@@ -1362,6 +1370,8 @@ async fn apply_device_cli_assignment(
     )
     .await
     .map_err(|e| match e {
+        DeviceDeployError::Unauthorized => "UNAUTHORIZED".to_string(),
+        DeviceDeployError::AdmissionFailed => "Failed to persist device approval".to_owned(),
         DeviceDeployError::InvalidInput => "INVALID_INPUT".to_string(),
         DeviceDeployError::IdTaken => "ID_TAKEN".to_string(),
         DeviceDeployError::Other(e) => e,
@@ -1392,46 +1402,24 @@ async fn apply_device_cli_assignment(
             group_id: Set(peer.group_id),
             ..Default::default()
         };
-        services::peer::update(&state.db, am)
+        services::peer::update(&tx, am)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    if let Some(address_book_name) = option_text(&f.address_book_name) {
-        if !auth.has_scope(deployment_token::SCOPE_ADDRESS_BOOK_ASSIGN) {
-            return Err("UNAUTHORIZED".to_string());
-        }
-        assign_peer_to_address_book(state, &target_user, &peer, &address_book_name, &f).await?;
+    if let Some(name) = book {
+        assign_peer_to_address_book(&tx, &target_user, &peer, &name, &f).await?;
     }
-
-    if let Some(strategy_name) = option_text(&f.strategy_name) {
-        if !auth.has_scope(deployment_token::SCOPE_STRATEGY_ASSIGN) {
-            return Err("UNAUTHORIZED".to_string());
-        }
-        services::strategy::assign_peer_by_strategy_name(&state.db, &peer.id, &strategy_name)
-            .await
-            .map_err(|e| e.to_string())?;
-    } else if let Some(strategy_id) = auth
-        .deployment_token
-        .as_ref()
-        .map(|token| token.default_strategy_id)
-        .filter(|id| *id > 0)
-    {
-        services::strategy::assign(
-            &state.db,
-            strategy_id,
-            entity::strategy_assignment::TARGET_PEER,
-            &peer.id,
-            services::strategy::DEFAULT_PRIORITY,
-        )
+    let default_id = token.map_or(0, |token| token.default_strategy_id);
+    services::strategy::assign_deployed_peer(&tx, &peer.id, default_id, strategy.as_deref())
         .await
         .map_err(|e| e.to_string())?;
-    }
+    tx.commit().await.map_err(|_| "Failed to commit assignment".to_owned())?;
     Ok(String::new())
 }
 
 async fn upsert_deployed_peer(
-    state: &AppState,
+    tx: &DatabaseTransaction,
     auth: &DeploymentAuth,
     user_override: Option<&entity::user::Model>,
     id: &str,
@@ -1447,7 +1435,7 @@ async fn upsert_deployed_peer(
     let pk = pk.map(str::trim).filter(|value| !value.is_empty());
     let user = match user_override {
         Some(user) => user.clone(),
-        None => resolve_deployment_default_user(state, auth)
+        None => resolve_deployment_default_user(tx, auth)
             .await
             .map_err(DeviceDeployError::Other)?,
     };
@@ -1459,7 +1447,13 @@ async fn upsert_deployed_peer(
                 .filter(|id| *id > 0)
         })
         .unwrap_or(0);
-    let existing = services::peer::find_by_id(&state.db, id)
+    if !user.is_enabled() {
+        return Err(DeviceDeployError::Other("Deployment user is missing or disabled".into()));
+    }
+    services::deployment::validate_device_group(tx, group_id)
+        .await
+        .map_err(|e| DeviceDeployError::Other(e.to_string()))?;
+    let existing = services::peer::find_by_id(tx, id)
         .await
         .map_err(|e| DeviceDeployError::Other(e.to_string()))?;
     match existing {
@@ -1495,7 +1489,7 @@ async fn upsert_deployed_peer(
                 group_id: Set(p.group_id),
                 ..Default::default()
             };
-            services::peer::update(&state.db, am)
+            services::peer::update(tx, am)
                 .await
                 .map_err(|e| DeviceDeployError::Other(e.to_string()))?;
             Ok(p)
@@ -1517,7 +1511,7 @@ async fn upsert_deployed_peer(
                 status: Set(entity::user::STATUS_ENABLE),
                 ..Default::default()
             };
-            services::peer::create(&state.db, p)
+            services::peer::create(tx, p)
                 .await
                 .map_err(|e| DeviceDeployError::Other(e.to_string()))
         }
@@ -1525,34 +1519,27 @@ async fn upsert_deployed_peer(
 }
 
 async fn resolve_deployment_default_user(
-    state: &AppState,
+    tx: &DatabaseTransaction,
     auth: &DeploymentAuth,
 ) -> Result<entity::user::Model, String> {
-    if let Some(user) = &auth.user {
-        return Ok(user.clone());
-    }
-    let Some(token) = &auth.deployment_token else {
-        return Err("Unauthorized".to_string());
-    };
-    let user_id = token.default_user_id;
+    let user_id = auth.user.as_ref().map(|user| user.id)
+        .or_else(|| auth.deployment_token.as_ref().map(|token| token.default_user_id))
+        .ok_or_else(|| "Unauthorized".to_owned())?;
     if user_id <= 0 {
         return Err("deployment token has no default user".to_string());
     }
-    services::user::info_by_id(&state.db, user_id)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "deployment token default user not found".to_string())
+    services::deployment::deployment_user(tx, user_id).await.map_err(|e| e.to_string())
 }
 
 async fn assign_peer_to_address_book(
-    state: &AppState,
+    tx: &DatabaseTransaction,
     user: &entity::user::Model,
     peer: &peer::Model,
     collection_name: &str,
     f: &DeviceCliForm,
 ) -> Result<(), String> {
     let collection = match services::address_book::collection_info_by_user_and_name(
-        &state.db,
+        tx,
         user.id,
         collection_name,
     )
@@ -1560,7 +1547,7 @@ async fn assign_peer_to_address_book(
     .map_err(|e| e.to_string())?
     {
         Some(collection) => collection,
-        None => services::address_book::create_collection(&state.db, user.id, collection_name)
+        None => services::address_book::create_collection(tx, user.id, collection_name)
             .await
             .map_err(|e| e.to_string())?,
     };
@@ -1583,7 +1570,7 @@ async fn assign_peer_to_address_book(
     }
 
     if let Some(existing) = services::address_book::info_by_user_id_and_id_and_cid(
-        &state.db,
+        tx,
         user.id,
         &ab.id,
         collection.id,
@@ -1592,11 +1579,11 @@ async fn assign_peer_to_address_book(
     .map_err(|e| e.to_string())?
     {
         ab.row_id = existing.row_id;
-        services::address_book::update_all(&state.db, ab)
+        services::address_book::update_all(tx, ab)
             .await
             .map_err(|e| e.to_string())?;
     } else {
-        services::address_book::create(&state.db, ab)
+        services::address_book::create(tx, ab)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -3751,6 +3738,7 @@ pub(crate) mod deployment_tests {
             json!({"id":"review-token","uuid":"review-uuid","user_name":"colleague"}),
         )
         .unwrap();
+        prepare_deployment(&state.db).await;
         assert!(
             apply_device_cli_assignment(&state, &deployment_auth(), form)
                 .await
@@ -4155,22 +4143,34 @@ pub(crate) mod deployment_tests {
         }
     }
 
-    #[tokio::test]
-    async fn concurrent_deploy_and_assign_share_one_token_use() {
-        let db = setup_db().await;
+    async fn prepare_deployment(db: &DatabaseConnection) {
         let schema = Schema::new(DbBackend::Sqlite);
-        for statement in [
+        for mut statement in [
+            schema.create_table_from_entity(entity::system_setting::Entity),
+            schema.create_table_from_entity(entity::device_group::Entity),
             schema.create_table_from_entity(deployment_token::Entity),
             schema.create_table_from_entity(deployment_event::Entity),
         ] {
+            statement.if_not_exists();
             db.execute(db.get_database_backend().build(&statement))
                 .await
                 .unwrap();
         }
+        entity::device_group::ActiveModel {
+            id: Set(5),
+            name: Set("Enrollment".into()),
+            ..Default::default()
+        }.insert(db).await.unwrap();
         let mut token = deployment_auth().deployment_token.unwrap();
         token.max_uses = 1;
         let active: deployment_token::ActiveModel = token.into();
-        active.insert(&db).await.unwrap();
+        active.insert(db).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_deploy_and_assign_share_one_token_use() {
+        let db = setup_db().await;
+        prepare_deployment(&db).await;
         let state = test_state(db.clone());
         let (deploy, assign) = tokio::join!(
             device_deploy(
@@ -4219,13 +4219,80 @@ pub(crate) mod deployment_tests {
     }
 
     #[tokio::test]
+    async fn deployment_rejects_unknown_targets_and_rolls_back_failed_assignments() {
+        let db = setup_db().await;
+        prepare_deployment(&db).await;
+        let schema = Schema::new(DbBackend::Sqlite);
+        for statement in [
+            schema.create_table_from_entity(entity::strategy::Entity),
+            schema.create_table_from_entity(entity::strategy_delivery::Entity),
+            schema.create_table_from_entity(entity::strategy_assignment::Entity),
+            schema.create_table_from_entity(address_book::Entity),
+            schema.create_table_from_entity(address_book_collection::Entity),
+        ] {
+            db.execute(db.get_database_backend().build(&statement)).await.unwrap();
+        }
+        for (owner, group, policy) in [(8, 5, 0), (7, 6, 0), (7, 5, 8)] {
+            let input = services::deployment::CreateTokenInput {
+                name: "bad-default".into(),
+                scopes: services::deployment::default_scopes(),
+                default_user_id: owner,
+                default_device_group_id: group,
+                default_strategy_id: policy,
+                expires_at: 0,
+                max_uses: 1,
+                created_by: 7,
+            };
+            assert!(services::deployment::create_token(&db, input).await.is_err());
+        }
+        assert_eq!(deployment_token::Entity::find().count(&db).await.unwrap(), 1);
+        let mut state = test_state(db.clone());
+        Arc::make_mut(&mut state.config).security.hbbs_admission_token = "a".repeat(32);
+        let form = DeviceCliForm {
+            id: "desk".into(),
+            uuid: "uuid".into(),
+            address_book_name: Some("Lab".into()),
+            strategy_name: Some("missing".into()),
+            ..Default::default()
+        };
+        assert!(apply_device_cli_assignment(&state, &deployment_auth(), form).await.is_err());
+        assert_eq!(address_book_collection::Entity::find().count(&db).await.unwrap(), 0);
+        assert_eq!(address_book::Entity::find().count(&db).await.unwrap(), 0);
+        let mut auth = deployment_auth();
+        auth.deployment_token.as_mut().unwrap().default_strategy_id = 8;
+        let deploy = |auth| device_deploy(
+            State(state.clone()),
+            ClientIp("127.0.0.1".into()),
+            auth,
+            crate::http::security_audit::AuditContext::default(),
+            Json(DeviceDeployForm {
+                id: "office-desk".into(),
+                uuid: "dXVpZA==".into(),
+                pk: format!("{}=", "A".repeat(43)),
+            }),
+        );
+        let failure = directory_response(deploy(auth).await).await;
+        assert_eq!(failure["error"], "Failed to assign deployment strategy");
+        let approval = directory_response(deploy(deployment_auth()).await).await;
+        assert_eq!(approval["error"], "Failed to persist device approval");
+        assert_eq!(peer::Entity::find().count(&db).await.unwrap(), 0);
+        assert_eq!(services::deployment::info_by_id(&db, 42).await.unwrap().unwrap().used_count, 0);
+        let table = schema.create_table_from_entity(entity::device_admission::Entity);
+        db.execute(db.get_database_backend().build(&table)).await.unwrap();
+        let success = directory_response(deploy(deployment_auth()).await).await;
+        assert_eq!(success["result"], "OK");
+        assert_eq!(entity::device_admission::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(services::deployment::info_by_id(&db, 42).await.unwrap().unwrap().used_count, 1);
+    }
+
+    #[tokio::test]
     async fn deployment_upsert_persists_uuid_pk_and_rejects_conflicting_uuid() {
         let db = setup_db().await;
-        let state = test_state(db.clone());
+        prepare_deployment(&db).await;
         let auth = deployment_auth();
-
+        let tx = services::console_roles::authority_transaction(&db).await.unwrap();
         let peer = upsert_deployed_peer(
-            &state,
+            &tx,
             &auth,
             None,
             "desk-1",
@@ -4241,7 +4308,7 @@ pub(crate) mod deployment_tests {
         assert_eq!(peer.pk, "public-key-1");
         assert_eq!(peer.user_id, 7);
         assert_eq!(peer.group_id, 5);
-
+        tx.commit().await.unwrap();
         let stored = services::peer::find_by_id(&db, "desk-1")
             .await
             .unwrap()
@@ -4251,8 +4318,9 @@ pub(crate) mod deployment_tests {
         assert_eq!(stored.user_id, 7);
         assert_eq!(stored.group_id, 5);
 
+        let tx = services::console_roles::authority_transaction(&db).await.unwrap();
         let conflict = upsert_deployed_peer(
-            &state,
+            &tx,
             &auth,
             None,
             "desk-1",

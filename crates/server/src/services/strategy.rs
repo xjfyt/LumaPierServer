@@ -151,7 +151,7 @@ pub async fn info_by_guid(
 }
 
 pub async fn info_by_name(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     name: &str,
 ) -> Result<Option<strategy::Model>, DbErr> {
     strategy::Entity::find()
@@ -432,6 +432,34 @@ pub async fn delete_assignment(db: &DatabaseConnection, id: i32) -> Result<(), D
         .exec(db)
         .await?;
     Ok(())
+}
+
+pub(super) async fn deployment_strategy(
+    tx: &DatabaseTransaction,
+    id: i32,
+    name: Option<&str>,
+) -> Result<i32, DbErr> {
+    lock_policy_writes(tx).await?;
+    let row = match name {
+        Some(name) => info_by_name(tx, name).await?,
+        None => info_by_id(tx, id).await?,
+    };
+    row.filter(|strategy| strategy.id > 0)
+        .map(|strategy| strategy.id)
+        .ok_or_else(|| DbErr::Custom("Deployment strategy not found".into()))
+}
+
+pub(crate) async fn assign_deployed_peer(
+    tx: &DatabaseTransaction,
+    peer_id: &str,
+    default_id: i32,
+    name: Option<&str>,
+) -> Result<(), DbErr> {
+    if default_id == 0 && name.is_none() {
+        return Ok(());
+    }
+    let id = deployment_strategy(tx, default_id, name).await?;
+    write_assignment(tx, None, id, strategy_assignment::TARGET_PEER, peer_id, DEFAULT_PRIORITY).await
 }
 
 pub async fn assign_peer_by_strategy_name(

@@ -29,6 +29,7 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
             id: Set(id),
             username: Set(format!("free-{id}")),
             group_id: Set(0),
+            status: Set(if id == 4 { 2 } else { 1 }),
             ..Default::default()
         }
         .insert(&state.db)
@@ -37,7 +38,7 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
     }
     let endpoint = "/api/admin/user/list?page=2&page_size=1";
     for (filter, total, user_id, group, trusted) in
-        [("", 5, 2, "Support", 2), ("&group_id=0", 2, 5, "", 0)]
+        [("", 5, 2, "Support", 2), ("&group_id=0", 2, 5, "", 0), ("&status=1", 4, 2, "Support", 2)]
     {
         let (_, page) = json_request(
             &state,
@@ -53,6 +54,10 @@ async fn explicit_zero_group_is_an_unassigned_user_filter() {
         assert_eq!(row["group_name"], group);
         assert_eq!(row["trusted_device_count"], trusted);
     }
+    let path = "/api/admin/user/list?status=2&group_id=0&username=free";
+    let (_, page) = json_request(&state, "GET", path, Value::Null, Some("token-3")).await;
+    assert_eq!(page["data"]["total"], 1);
+    assert_eq!(page["data"]["list"][0]["id"], 4);
 }
 
 #[tokio::test]

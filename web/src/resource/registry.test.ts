@@ -11,6 +11,18 @@ it("preselects the default user group while allowing explicit removal of group m
   });
 });
 
+it("lists both account states but offers only enabled users as deployment defaults", () => {
+  const users = ADMIN_RESOURCES.find((resource) => resource.name === "users");
+  expect(users?.filters?.find(({ name }) => name === "status")?.options?.map(({ value }) => value))
+    .toEqual([1, 2]);
+  const tokens = ADMIN_RESOURCES.find((resource) => resource.name === "deployment_tokens");
+  const defaults = tokens?.fields.filter(({ name }) => name.startsWith("default_"));
+  expect(defaults?.map(({ defaultValue }) => defaultValue)).toEqual([0, 0, 0]);
+  expect(defaults?.find(({ name }) => name === "default_user_id")?.relation?.params).toEqual({ status: 1 });
+  const peers = ADMIN_RESOURCES.find((resource) => resource.name === "peers");
+  expect(peers?.fields.find(({ name }) => name === "user_id")?.relation?.params).toBeUndefined();
+});
+
 it("exposes only the read-only authorized device fields to the accessible-device view", () => {
   const list = MY_RESOURCES.find((resource) => resource.name === "accessible_peer");
   expect(list).toBeDefined();
