@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useMutation,
@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Badge, type BadgeVariant } from "@cloudflare/kumo/components/badge";
+import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Checkbox } from "@cloudflare/kumo/components/checkbox";
 import { Collapsible } from "@cloudflare/kumo/components/collapsible";
@@ -27,6 +27,10 @@ import { InlineMessage } from "../components/InlineMessage";
 import { TableState } from "../components/TableState";
 import { TableScrollRegion } from "../components/TableScrollRegion";
 import { apiGet, apiPost } from "../lib/api";
+import { getAuthSessionId } from "../lib/auth";
+import { channels as CHANNELS, maskedNotificationHost } from "../lib/notificationDelivery";
+import { RolePager as Pager, pageSize } from "../features/roles/RoleControls";
+import { NotificationTracking, type DeliveryFilters } from "./NotificationTracking";
 import {
   NotificationTemplatesPanel,
   useNotificationTemplates,
@@ -38,13 +42,6 @@ interface ListResult<T> {
   page: number;
   page_size: number;
 }
-
-const CHANNELS = {
-  webhook: "notificationChannelWebhook",
-  ntfy: "notificationChannelNtfy",
-  bark: "notificationChannelBark",
-  server_chan: "notificationChannelServerChan",
-} as const;
 
 type Channel = keyof typeof CHANNELS;
 
@@ -67,20 +64,6 @@ interface NotificationSubscription {
   device_group_ids: number[];
   enabled: boolean;
   secret_set: boolean;
-}
-
-interface NotificationDelivery {
-  id: number;
-  subscription_id: number;
-  subscription_name?: string;
-  channel?: Channel;
-  event_id: string;
-  event_type: string;
-  status: string;
-  status_code: number;
-  attempt: number;
-  error: string;
-  delivered_at: number;
 }
 
 interface DeviceGroup {
@@ -140,12 +123,6 @@ function splitDeviceIds(value: string) {
     .filter((item, index, list) => list.indexOf(item) === index);
 }
 
-function statusTone(status: string): BadgeVariant {
-  if (status === "success") return "success";
-  if (status === "failed") return "error";
-  return "secondary";
-}
-
 export function NotificationRoutingPage() {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -161,23 +138,23 @@ export function NotificationRoutingPage() {
     text: string;
   } | null>(null);
 
+  const [rulePage, setRulePage] = useState(1);
+  const [tracking, setTracking] = useState<DeliveryFilters>({ rule: "", status: "", page: 1 });
+  const trackingPanel = useRef<HTMLElement>(null);
   const subscriptions = useQuery({
-    queryKey: ["webhook-subscriptions"],
-    queryFn: () =>
+    queryKey: ["webhook-subscriptions", getAuthSessionId(), rulePage],
+    queryFn: ({ signal }) =>
       apiGet<ListResult<NotificationSubscription>>(
         "/api/admin/webhook/subscriptions",
-        { page: 1, page_size: 100 },
+        { page: rulePage, page_size: pageSize }, signal,
       ),
   });
-
-  const deliveries = useQuery({
-    queryKey: ["webhook-deliveries"],
-    queryFn: () =>
-      apiGet<ListResult<NotificationDelivery>>("/api/admin/webhook/deliveries", {
-        page: 1,
-        page_size: 20,
-      }),
-  });
+  const ruleTotal = subscriptions.data?.total;
+  useEffect(() => {
+    if (ruleTotal === undefined) return;
+    const last = Math.max(1, Math.ceil(ruleTotal / pageSize));
+    if (rulePage > last) setRulePage(last);
+  }, [ruleTotal, rulePage]);
 
   const groups = useQuery({
     queryKey: ["device-groups-for-webhook"],
@@ -244,9 +221,11 @@ export function NotificationRoutingPage() {
         formConfig(),
       ),
     onSuccess: () => {
+      if (!form.id) setRulePage(1);
       closeForm();
       setMessage({ tone: "success", text: t("notificationRuleSaved") });
       void qc.invalidateQueries({ queryKey: ["webhook-subscriptions"] });
+      void qc.invalidateQueries({ queryKey: ["webhook-deliveries"] });
     },
   });
 
@@ -257,6 +236,7 @@ export function NotificationRoutingPage() {
       setDeleteTarget(null);
       setMessage({ tone: "success", text: t("notificationRuleDeleted") });
       void qc.invalidateQueries({ queryKey: ["webhook-subscriptions"] });
+      void qc.invalidateQueries({ queryKey: ["webhook-deliveries"] });
     },
   });
 
@@ -380,15 +360,19 @@ export function NotificationRoutingPage() {
         </InlineMessage>
       )}
 
-      <section className="mb-5 rounded-lg border border-kumo-line bg-kumo-elevated">
+      <section className="mb-5 rounded-lg border border-kumo-line bg-kumo-elevated" aria-labelledby="notification-rules-title">
         <div className="border-b border-kumo-line px-4 py-3">
-          <h2 className="text-base font-semibold">{t("notificationRules")}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="notification-rules-title" className="text-base font-semibold">{t("notificationRules")}</h2>
+            <Button size="sm" variant="secondary" disabled={subscriptions.isFetching}
+              onClick={() => void subscriptions.refetch()}>{t("refresh")}</Button>
+          </div>
           <p className="mt-1 text-sm text-kumo-subtle">
             {t("notificationRulesHint")}
           </p>
         </div>
-        <TableScrollRegion label={t("notificationRules")}>
-          <Table>
+        <TableScrollRegion label={t("notificationRules")} className="resource-table directory-table">
+          <Table className="w-full [&_th]:whitespace-normal [&_td]:whitespace-normal">
             <Table.Header>
               <Table.Row>
                 <Table.Head>{t("name")}</Table.Head>
@@ -402,19 +386,16 @@ export function NotificationRoutingPage() {
             <Table.Body>
               {(subscriptions.data?.list ?? []).map((row) => (
                 <Table.Row key={row.id}>
-                  <Table.Cell className="font-medium">{row.name}</Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell data-label={t("name")} className="font-medium">
+                    <div className="max-w-48 [overflow-wrap:anywhere]">{row.name} · #{row.id}</div>
+                  </Table.Cell>
+                  <Table.Cell data-label={t("notificationDestination")}>
                     <div className="font-medium">
                       {t(CHANNELS[row.channel ?? "webhook"])}
                     </div>
                     {row.url && (
                       <div className="mt-1 max-w-[20rem] break-all font-mono text-xs text-kumo-subtle">
-                        {row.url}
-                      </div>
-                    )}
-                    {row.topic && (
-                      <div className="max-w-[20rem] break-all text-xs text-kumo-subtle">
-                        {t("notificationTopic")}: {row.topic}
+                        {maskedNotificationHost(row.url)}
                       </div>
                     )}
                     {!!row.template_id && (
@@ -424,7 +405,7 @@ export function NotificationRoutingPage() {
                       </div>
                     )}
                   </Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell data-label={t("events")}>
                     <div className="flex flex-wrap gap-1">
                       {row.event_types.map((event) => (
                         <Badge key={event} variant="secondary">
@@ -433,18 +414,23 @@ export function NotificationRoutingPage() {
                       ))}
                     </div>
                   </Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell data-label={t("filters")}>
                     <span className="text-xs text-kumo-default/80">
                       {deviceScope(row.device_ids.length, row.device_group_ids.length)}
                     </span>
                   </Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell data-label={t("status")}>
                     <Badge variant={row.enabled ? "success" : "secondary"}>
                       {row.enabled ? t("enabled") : t("disabled")}
                     </Badge>
                   </Table.Cell>
-                  <Table.Cell>
+                  <Table.Cell data-label={t("actions")}>
                     <div className="flex flex-wrap gap-1">
+                      <Button size="sm" variant="secondary" onClick={() => {
+                        setTracking({ rule: String(row.id), status: "", page: 1 });
+                        trackingPanel.current?.focus({ preventScroll: true });
+                        trackingPanel.current?.scrollIntoView({ block: "start" });
+                      }}>{t("deliveryView")}</Button>
                       <Button
                         size="sm"
                         variant="ghost"
@@ -482,7 +468,7 @@ export function NotificationRoutingPage() {
           )}
           {subscriptions.error && (
             <TableState tone="error">
-              {(subscriptions.error as Error).message || t("operationFailed")}
+              {t("operationFailed")}
             </TableState>
           )}
           {!subscriptions.isLoading &&
@@ -491,80 +477,14 @@ export function NotificationRoutingPage() {
               <TableState tone="empty">{t("notificationRulesEmpty")}</TableState>
             )}
         </TableScrollRegion>
+        {subscriptions.isSuccess && (
+          <div className="border-t border-kumo-line px-4 py-3">
+            <Pager total={subscriptions.data.total} page={rulePage} setPage={setRulePage} />
+          </div>
+        )}
       </section>
 
-      <section className="rounded-lg border border-kumo-line bg-kumo-elevated">
-        <div className="border-b border-kumo-line px-4 py-3">
-          <h2 className="text-base font-semibold">{t("notificationDeliveries")}</h2>
-          <p className="mt-1 text-sm text-kumo-subtle">
-            {t("notificationDeliveriesHint")}
-          </p>
-        </div>
-        <TableScrollRegion label={t("notificationDeliveries")}>
-          <Table>
-            <Table.Header>
-              <Table.Row>
-                <Table.Head>{t("notificationRule")}</Table.Head>
-                <Table.Head>{t("event")}</Table.Head>
-                <Table.Head>{t("status")}</Table.Head>
-                <Table.Head>{t("httpStatus")}</Table.Head>
-                <Table.Head>{t("attempt")}</Table.Head>
-                <Table.Head>{t("error")}</Table.Head>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {(deliveries.data?.list ?? []).map((row) => (
-                <Table.Row key={row.id}>
-                  <Table.Cell>
-                    <div className="font-medium">
-                      {row.subscription_name ||
-                        (row.subscription_id === 0 && t("notificationDraftTest")) ||
-                        subscriptions.data?.list.find(
-                          (subscription) => subscription.id === row.subscription_id,
-                        )?.name ||
-                        `#${row.subscription_id}`}
-                    </div>
-                    <div className="mt-1 text-xs text-kumo-subtle">
-                      {t(CHANNELS[row.channel ?? "webhook"])}
-                    </div>
-                  </Table.Cell>
-                  <Table.Cell>
-                    <div className="text-sm">{eventLabel(row.event_type)}</div>
-                    <div className="mt-1 max-w-[16rem] truncate text-xs text-kumo-subtle">
-                      {row.event_id}
-                    </div>
-                  </Table.Cell>
-                  <Table.Cell>
-                    <Badge variant={statusTone(row.status)}>
-                      {row.status}
-                    </Badge>
-                  </Table.Cell>
-                  <Table.Cell>{row.status_code || "—"}</Table.Cell>
-                  <Table.Cell>{row.attempt}</Table.Cell>
-                  <Table.Cell>
-                    <span className="block max-w-[24rem] truncate text-xs text-kumo-subtle">
-                      {row.error || "—"}
-                    </span>
-                  </Table.Cell>
-                </Table.Row>
-              ))}
-            </Table.Body>
-          </Table>
-          {deliveries.isLoading && (
-            <TableState tone="loading">{t("loading")}</TableState>
-          )}
-          {deliveries.error && (
-            <TableState tone="error">
-              {(deliveries.error as Error).message || t("operationFailed")}
-            </TableState>
-          )}
-          {!deliveries.isLoading &&
-            !deliveries.error &&
-            (deliveries.data?.list ?? []).length === 0 && (
-              <TableState tone="empty">{t("notificationDeliveriesEmpty")}</TableState>
-            )}
-        </TableScrollRegion>
-      </section>
+      <NotificationTracking panel={trackingPanel} filters={tracking} setFilters={setTracking} />
 
       <NotificationTemplatesPanel />
 

@@ -19,6 +19,7 @@ import { enrollmentMessages } from "./features/enrollment/messages";
 import { webGuestMessages } from "./features/web-guests/messages";
 import { roleMessages } from "./features/roles/messages";
 import { diagnosticMessages } from "./locales/diagnostics";
+import { notificationTracking } from "./locales/notificationTracking";
 
 const en: Record<string, string> = {
   ...roleMessages.en,
@@ -2282,9 +2283,9 @@ i18n.on("languageChanged", (language) => {
 
 void i18n.use(initReactI18next).init({
   resources: {
-    en: { translation: { ...en, ...addressBookMessages.en, ...routingPolicyMessages.en, ...consoleAuditMessages.en, ...fileAuditMessages.en, ...connectionAuditMessages.en, ...delegationMessages.en, ...passwordResetMessages.en, ...backupAndGrants.en, ...storageProfileMessages.en, ...browserTrustMessages.en, ...enrollmentMessages.en, ...webGuestMessages.en, ...wakeOnLanMessages.en } },
-    ru: { translation: { ...developerMessages.ru, ...ru, ...addressBookMessages.ru, ...routingPolicyMessages.ru, ...consoleAuditMessages.ru, ...fileAuditMessages.ru, ...connectionAuditMessages.ru, ...delegationMessages.ru, ...passwordResetMessages.ru, ...backupAndGrants.ru, ...storageProfileMessages.ru, ...browserTrustMessages.ru, ...enrollmentMessages.ru, ...webGuestMessages.ru, ...wakeOnLanMessages.ru } },
-    "zh-CN": { translation: { ...zhCN, ...addressBookMessages["zh-CN"], ...routingPolicyMessages["zh-CN"], ...consoleAuditMessages["zh-CN"], ...fileAuditMessages["zh-CN"], ...connectionAuditMessages["zh-CN"], ...delegationMessages["zh-CN"], ...passwordResetMessages["zh-CN"], ...backupAndGrants["zh-CN"], ...storageProfileMessages["zh-CN"], ...browserTrustMessages["zh-CN"], ...enrollmentMessages["zh-CN"], ...webGuestMessages["zh-CN"], ...wakeOnLanMessages["zh-CN"] } },
+    en: { translation: { ...en, ...addressBookMessages.en, ...routingPolicyMessages.en, ...consoleAuditMessages.en, ...fileAuditMessages.en, ...connectionAuditMessages.en, ...delegationMessages.en, ...passwordResetMessages.en, ...backupAndGrants.en, ...storageProfileMessages.en, ...browserTrustMessages.en, ...enrollmentMessages.en, ...webGuestMessages.en, ...wakeOnLanMessages.en, ...notificationTracking.en } },
+    ru: { translation: { ...developerMessages.ru, ...ru, ...addressBookMessages.ru, ...routingPolicyMessages.ru, ...consoleAuditMessages.ru, ...fileAuditMessages.ru, ...connectionAuditMessages.ru, ...delegationMessages.ru, ...passwordResetMessages.ru, ...backupAndGrants.ru, ...storageProfileMessages.ru, ...browserTrustMessages.ru, ...enrollmentMessages.ru, ...webGuestMessages.ru, ...wakeOnLanMessages.ru, ...notificationTracking.ru } },
+    "zh-CN": { translation: { ...zhCN, ...addressBookMessages["zh-CN"], ...routingPolicyMessages["zh-CN"], ...consoleAuditMessages["zh-CN"], ...fileAuditMessages["zh-CN"], ...connectionAuditMessages["zh-CN"], ...delegationMessages["zh-CN"], ...passwordResetMessages["zh-CN"], ...backupAndGrants["zh-CN"], ...storageProfileMessages["zh-CN"], ...browserTrustMessages["zh-CN"], ...enrollmentMessages["zh-CN"], ...webGuestMessages["zh-CN"], ...wakeOnLanMessages["zh-CN"], ...notificationTracking["zh-CN"] } },
   },
   lng: detectLang(),
   fallbackLng: "en",
