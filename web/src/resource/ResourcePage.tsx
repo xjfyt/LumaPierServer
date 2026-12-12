@@ -38,6 +38,7 @@ import { parseStrategyOptionsValue, strategyChanges } from "./strategyForm";
 import type { FieldDef, ResourceConfig } from "./types";
 import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
+import { useGroupMove } from "./GroupMoveControls";
 import { invalidAuditRange } from "./auditRange";
 import { linkedFilters } from "./linkedFilters";
 
@@ -293,6 +294,8 @@ export function ResourcePage({
   });
 
   const rows = data?.list ?? [];
+  const move = useGroupMove(accessScope === "admin" && !showWall ? cfg.name : "", rows,
+    draft !== filters || isLoading || Boolean(error));
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   useEffect(() => {
@@ -349,6 +352,7 @@ export function ResourcePage({
           total={total} disabled={draft !== filters || invalidDates || isLoading || Boolean(error)} />
       )}
 
+      {move?.controls}
       {beforeTable}
 
       {oneTimeSecret && (
@@ -383,6 +387,7 @@ export function ResourcePage({
             : "min-w-max [&_th]:whitespace-nowrap [&_td]:align-middle"}>
             <Table.Header>
               <Table.Row>
+                {move && <Table.Head className="w-10"><span className="sr-only">{t("moveSelect")}</span></Table.Head>}
                 {cfg.columns.map((c) => (
                   <Table.Head key={c.key} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
                     {t(c.label)}
@@ -396,6 +401,7 @@ export function ResourcePage({
             <Table.Body>
               {rows.map((row, i) => (
                 <Table.Row key={String(row[idField] ?? i)}>
+                  {move && <Table.Cell data-label={compactRows ? t("moveSelect") : undefined}>{move.checkbox(i)}</Table.Cell>}
                   {cfg.columns.map((c) => (
                     <Table.Cell key={c.key} data-label={compactRows ? t(c.label) : undefined} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
                       {c.render
