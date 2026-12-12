@@ -26,6 +26,7 @@ pub fn build(state: AppState) -> Router {
         .merge(super::web_guest::routes())
         .merge(super::client_bundle::routes())
         .merge(super::client_download::routes())
+        .merge(super::pro_roles::routes())
         // web index + config
         .route("/", get(static_files::index))
         .route("/favicon.ico", get(static_files::favicon))

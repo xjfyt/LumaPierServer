@@ -322,6 +322,27 @@ impl FromRequestParts<AppState> for BackendUser {
                 .extensions
                 .get::<MatchedPath>()
                 .map_or(parts.uri.path(), MatchedPath::as_str);
+            let role = match role {
+                ConsoleRole::Combined {
+                    device_group_ids, ..
+                } if !device_group_ids.is_empty() && path.starts_with("/api/admin/peer/") => {
+                    ConsoleRole::DeviceGroupOperator {
+                        group_ids: device_group_ids,
+                    }
+                }
+                ConsoleRole::Combined { user_group_ids, .. }
+                    if !user_group_ids.is_empty() && path.starts_with("/api/admin/delegated/") =>
+                {
+                    ConsoleRole::ScopedAdministrator {
+                        group_ids: user_group_ids,
+                        collection_ids: Vec::new(),
+                    }
+                }
+                ConsoleRole::Combined { audit: true, .. } if path != "/api/admin/user/current" => {
+                    ConsoleRole::AuditReader
+                }
+                other => other,
+            };
             if !restricted_console_access(&role, &parts.method, path) {
                 return Err(response::fail(
                     response::CODE_NO_ACCESS,
@@ -396,11 +417,15 @@ fn restricted_console_access(role: &ConsoleRole, method: &Method, path: &str) ->
                 && matches!(
                     path,
                     "/api/admin/login_log/list"
+                        | "/api/admin/login_log/export"
                         | "/api/admin/audit_conn/list"
                         | "/api/admin/audit_conn/export"
                         | "/api/admin/audit_file/list"
                         | "/api/admin/audit_file/export"
+                        | "/api/admin/audit_alarm/list"
+                        | "/api/admin/audit_alarm/export"
                         | "/api/admin/console-audit/list"
+                        | "/api/admin/console-audit/export"
                 )
         }
         ConsoleRole::DeviceGroupOperator { .. } => match (*method == Method::GET, path) {
@@ -417,6 +442,7 @@ fn restricted_console_access(role: &ConsoleRole, method: &Method, path: &str) ->
                 | "/api/admin/delegated/collections/:id"
                 | "/api/admin/delegated/collections/:id/entries/:row_id")
         ),
+        ConsoleRole::Combined { .. } => false,
         ConsoleRole::Member => true,
     }
 }
@@ -521,7 +547,9 @@ fn console_access(parts: &mut Parts, backend: &BackendUser) -> Option<ConsoleAcc
         ConsoleRole::DeviceGroupOperator { group_ids } => {
             Some(ConsoleAccess::DeviceGroupOperator(group_ids))
         }
-        ConsoleRole::Member | ConsoleRole::ScopedAdministrator { .. } => None,
+        ConsoleRole::Member
+        | ConsoleRole::ScopedAdministrator { .. }
+        | ConsoleRole::Combined { .. } => None,
     }
 }
 

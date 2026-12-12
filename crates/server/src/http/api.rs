@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
+    ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, QueryTrait, Set,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -799,6 +799,7 @@ pub async fn sysinfo_ver(State(state): State<AppState>) -> Response {
 
 #[derive(Deserialize)]
 pub struct PageQuery {
+    pub accessible: Option<String>,
     #[serde(default)]
     #[serde(alias = "current")]
     pub page: Option<u64>,
@@ -810,6 +811,8 @@ pub struct PageQuery {
     pub group_name: Option<String>,
     #[serde(default)]
     pub status: Option<i32>,
+    pub admin_role_guid: Option<String>,
+    pub control_role_guid: Option<String>,
 }
 
 pub async fn group_users(
@@ -818,6 +821,9 @@ pub async fn group_users(
     user: RustClientUser,
     Query(q): Query<PageQuery>,
 ) -> Response {
+    if let Some(response) = super::pro_roles::directory(&state, &headers, &user, &q).await {
+        return response;
+    }
     let avatar_base_url = request_public_base(&headers, &state);
     let u = &user.user;
     let gr = services::group::info_by_id(&state.db, u.group_id)
@@ -874,6 +880,13 @@ pub async fn group_users(
         .map(|u| {
             let mut payload = UserPayload::from_user_with_avatar_base(u, &avatar_base_url);
             payload.group_name = group_names.get(&u.group_id).cloned().unwrap_or_default();
+            if user.user.is_admin() {
+                payload.note = u.remark.clone();
+            } else if q.accessible.is_some() && u.id != user.user.id {
+                payload.email.clear();
+                payload.info.clear();
+                payload.is_admin = None;
+            }
             payload
         })
         .collect();
@@ -910,7 +923,16 @@ async fn directory_users_with_status(
 ) -> Result<(Vec<user::Model>, i64), DbErr> {
     let mut users = user::Entity::find().filter(user::Column::Status.eq(status));
     if !current.is_admin() {
-        users = if is_share {
+        users = if query.accessible.is_some() {
+            let mut scope = services::connection_rules::directory(db, current).await?;
+            if is_share && current.group_id > 0 {
+                scope.user_groups.insert(current.group_id);
+            }
+            users.filter(user::Column::Status.eq(user::STATUS_ENABLE)).filter(
+                Condition::any().add(user::Column::Id.eq(current.id))
+                    .add(user::Column::GroupId.is_in(scope.user_groups)),
+            )
+        } else if is_share {
             users.filter(user::Column::GroupId.eq(current.group_id))
         } else {
             users.filter(user::Column::Id.eq(current.id))
@@ -945,7 +967,25 @@ pub async fn group_peers(
         .flatten();
     let is_share = gr.map(|g| g.r#type == group::TYPE_SHARE).unwrap_or(false);
 
-    let users = if u.is_admin() {
+    let mut device_groups = Vec::new();
+    let users = if !u.is_admin() && q.accessible.is_some() {
+        let mut scope = match services::connection_rules::directory(&state.db, u).await {
+            Ok(scope) => scope,
+            Err(_) => return resp::error("Directory unavailable"),
+        };
+        if is_share && u.group_id > 0 {
+            scope.user_groups.insert(u.group_id);
+        }
+        device_groups.extend(scope.device_groups);
+        match user::Entity::find().filter(user::Column::Status.eq(user::STATUS_ENABLE))
+            .filter(Condition::any().add(user::Column::Id.eq(u.id))
+                .add(user::Column::GroupId.is_in(scope.user_groups)))
+            .all(&state.db).await
+        {
+            Ok(users) => users,
+            Err(_) => return resp::error("Directory unavailable"),
+        }
+    } else if u.is_admin() {
         match user::Entity::find().all(&state.db).await {
             Ok(users) => users,
             Err(error) => return resp::error(error.to_string()),
@@ -967,9 +1007,9 @@ pub async fn group_peers(
     let dgroup_names: std::collections::HashMap<i32, String> =
         dgroups.iter().map(|g| (g.id, g.name.clone())).collect();
 
-    let (peers, total) = if u.is_admin() || q.status.is_some() {
+    let (peers, total) = if u.is_admin() || q.status.is_some() || q.accessible.is_some() {
         let visible_user_ids = (!u.is_admin()).then_some(user_ids.as_slice());
-        match directory_peers(&state.db, visible_user_ids, &q).await {
+        match directory_peers(&state.db, visible_user_ids, &device_groups, &q).await {
             Ok(result) => result,
             Err(error) => return resp::error(error.to_string()),
         }
@@ -1003,11 +1043,24 @@ pub async fn group_peers(
 async fn directory_peers(
     db: &DatabaseConnection,
     visible_user_ids: Option<&[i32]>,
+    device_groups: &[i32],
     query: &PageQuery,
 ) -> Result<(Vec<peer::Model>, i64), DbErr> {
     let mut peers = peer::Entity::find();
     if let Some(user_ids) = visible_user_ids {
-        peers = peers.filter(peer::Column::UserId.is_in(user_ids.iter().copied()));
+        let mut visible = Condition::any().add(peer::Column::UserId.is_in(user_ids.iter().copied()));
+        if !device_groups.is_empty() {
+            let enabled = user::Entity::find().select_only().column(user::Column::Id)
+                .filter(user::Column::Status.eq(user::STATUS_ENABLE)).into_query();
+            visible = visible.add(Condition::all()
+                .add(peer::Column::GroupId.is_in(device_groups.iter().copied()))
+                .add(Condition::any().add(peer::Column::UserId.eq(0))
+                    .add(peer::Column::UserId.in_subquery(enabled))));
+        }
+        peers = peers.filter(visible);
+        if query.accessible.is_some() {
+            peers = peers.filter(peer::Column::Status.eq(user::STATUS_ENABLE));
+        }
     }
     if let Some(status) = query.status {
         peers = peers.filter(peer::Column::Status.eq(status));
@@ -1029,12 +1082,16 @@ pub async fn device_group_accessible(
     user: RustClientUser,
     Query(query): Query<PageQuery>,
 ) -> Response {
+    let mut dgroups = match services::group::device_group_list_all(&state.db).await {
+        Ok(groups) => groups,
+        Err(_) => return resp::error("Directory unavailable"),
+    };
     if !user.user.is_admin() {
-        return resp::error("Permission denied");
+        let Ok(scope) = services::connection_rules::directory(&state.db, &user.user).await else {
+            return resp::error("Directory unavailable");
+        };
+        dgroups.retain(|group| scope.device_groups.contains(&group.id));
     }
-    let mut dgroups = services::group::device_group_list_all(&state.db)
-        .await
-        .unwrap_or_default();
     let total = dgroups.len() as i64;
     if query.page.is_some() || query.page_size.is_some() {
         let (page, page_size) =
@@ -1046,7 +1103,11 @@ pub async fn device_group_accessible(
             .take(usize::try_from(page_size).unwrap_or(usize::MAX))
             .collect();
     }
-    resp::data_response(total, dgroups)
+    if user.user.is_admin() {
+        resp::data_response(total, dgroups)
+    } else {
+        resp::data_response(total, dgroups.into_iter().map(|g| json!({"name":g.name})).collect::<Vec<_>>())
+    }
 }
 
 // ---------- device deployment / CLI assignment ----------
@@ -2057,13 +2118,14 @@ pub async fn ab_update(
 
 fn parse_guid(guid: &str) -> (i32, i32, i32) {
     let parts: Vec<&str> = guid.split('-').collect();
-    if parts.len() < 2 {
-        return (0, 0, 0);
-    }
-    let cid = if parts.len() == 3 {
-        parts[2].parse().unwrap_or(0)
-    } else {
-        0
+    // A malformed shared collection must not fall back to the personal book.
+    let cid = match parts.as_slice() {
+        [_, _] => 0,
+        [_, _, value] => match value.parse::<i32>() {
+            Ok(id) if id >= 0 => id,
+            _ => return (0, 0, 0),
+        },
+        _ => return (0, 0, 0),
     };
     let gid = parts[0].parse().unwrap_or(0);
     let uid = parts[1].parse().unwrap_or(0);
@@ -2251,9 +2313,9 @@ pub async fn ab_shared_profiles(
 ) -> Response {
     let mut res: Vec<SharedProfilesPayload> = vec![];
     let u = &user.user;
-    let my = services::address_book::collection_list_by_user_id(&state.db, u.id)
-        .await
-        .unwrap_or_default();
+    let Ok(my) = services::address_book::collection_list_by_user_id(&state.db, u.id).await else {
+        return resp::error("Unable to list shared address books");
+    };
     for ab in &my {
         res.push(SharedProfilesPayload {
             guid: compose_guid(u.group_id, u.id, ab.id),
@@ -2264,43 +2326,50 @@ pub async fn ab_shared_profiles(
         });
     }
     // shared-with-me collections
-    let rules = services::address_book::collection_read_rules(&state.db, u.id, u.group_id)
-        .await
-        .unwrap_or_default();
-    let mut max_by_cid: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
-    for r in &rules {
-        let e = max_by_cid.entry(r.collection_id).or_insert(0);
-        if r.rule > *e {
-            *e = r.rule;
-        }
-    }
-    let cids: Vec<i32> = max_by_cid.keys().copied().collect();
-    let collections = services::address_book::collection_list_by_ids(&state.db, &cids)
-        .await
-        .unwrap_or_default();
+    let Ok(rules) =
+        services::address_book::collection_read_rules(&state.db, u.id, u.group_id).await
+    else {
+        return resp::error("Unable to list shared address book permissions");
+    };
+    let cids: Vec<i32> = rules.keys().map(|(_, id)| *id).collect();
+    let Ok(mut collections) =
+        services::address_book::collection_list_by_ids(&state.db, &cids).await
+    else {
+        return resp::error("Unable to list shared address books");
+    };
+    collections.sort_by_key(|book| book.id);
     let owner_ids: Vec<i32> = collections.iter().map(|c| c.user_id).collect();
-    let owners = services::user::list_by_ids(&state.db, &owner_ids)
-        .await
-        .unwrap_or_default();
+    let Ok(owners) = services::user::list_by_ids(&state.db, &owner_ids).await else {
+        return resp::error("Unable to load shared address book owners");
+    };
     let owner_map: std::collections::HashMap<i32, entity::user::Model> =
         owners.into_iter().map(|u| (u.id, u)).collect();
     for c in &collections {
         if c.user_id == u.id {
             continue;
         }
-        if let Some(owner) = owner_map.get(&c.user_id) {
+        if let (Some(owner), Some(&rule)) =
+            (owner_map.get(&c.user_id), rules.get(&(c.user_id, c.id)))
+        {
             res.push(SharedProfilesPayload {
                 guid: compose_guid(owner.group_id, owner.id, c.id),
                 name: c.name.clone(),
                 owner: owner.username.clone(),
                 note: c.note.clone(),
-                rule: *max_by_cid.get(&c.id).unwrap_or(&0),
+                rule,
             });
         }
     }
     let mut res: Vec<SharedProfilesPayload> = res
         .into_iter()
-        .filter(|profile| matches_ab_filter(&profile.name, q.name.as_deref()))
+        .filter(|profile| match q.name.as_deref().map(str::trim) {
+            Some(name)
+                if !user.console && !name.is_empty() && name != "-" && !name.contains('%') =>
+            {
+                profile.name == name
+            }
+            pattern => matches_ab_filter(&profile.name, pattern),
+        })
         .collect();
     let total = res.len() as i64;
     let (page, page_size) = script_page(q.page, q.page_size);
@@ -2322,7 +2391,7 @@ pub async fn ab_shared_profile(
         Ok((uid, cid)) if cid > 0 => (uid, cid),
         _ => return resp::error("ItemNotFound"),
     };
-    let rule = match services::address_book::user_max_rule(
+    let rule = match services::address_book::effective_rule(
         &state.db, user.user.id, user.user.group_id, uid, cid,
     )
     .await
@@ -2356,6 +2425,15 @@ pub struct SharedAbForm {
     pub note: Option<String>,
     #[serde(default)]
     pub owner: String,
+    pub info: Option<Value>,
+}
+
+impl SharedAbForm {
+    fn has_shared_password(&self) -> bool {
+        self.info
+            .as_ref()
+            .is_some_and(|info| info.get("password").is_some())
+    }
 }
 
 pub async fn ab_shared_add(
@@ -2363,6 +2441,9 @@ pub async fn ab_shared_add(
     user: AddressBookUser,
     Json(f): Json<SharedAbForm>,
 ) -> Response {
+    if f.has_shared_password() {
+        return resp::error("Shared address book passwords are not supported");
+    }
     let name = f.name.trim();
     let note = f.note.as_deref().unwrap_or_default().trim();
     if name.is_empty() || name.chars().count() > 120 || note.chars().count() > 255 {
@@ -2381,12 +2462,16 @@ pub async fn ab_shared_add(
 pub async fn ab_shared_update_profile(
     State(state): State<AppState>,
     user: AddressBookUser,
+    audit: super::security_audit::AuditContext,
     Json(f): Json<SharedAbForm>,
 ) -> Response {
     let (owner, collection) = match full_control_collection(&state, &user.user, &f.guid).await {
         Ok(v) => v,
         Err(message) => return resp::error(message),
     };
+    if f.has_shared_password() {
+        return resp::error("Shared address book passwords are not supported");
+    }
     let new_name = if f.name.trim().is_empty() {
         collection.name.clone()
     } else {
@@ -2404,6 +2489,9 @@ pub async fn ab_shared_update_profile(
         }
     };
     let note = f.note.as_deref().map(str::trim);
+    if new_name != collection.name {
+        audit.management("address_book.rename");
+    }
     if new_name.chars().count() > 120 || note.is_some_and(|note| note.chars().count() > 255) {
         return resp::error("ParamsError");
     }
@@ -2424,16 +2512,29 @@ pub async fn ab_shared_delete(
     user: AddressBookUser,
     Json(guids): Json<Vec<String>>,
 ) -> Response {
+    if guids.is_empty() || guids.len() > 250 {
+        return resp::error("ParamsError");
+    }
+    let mut collections = std::collections::BTreeSet::new();
     for guid in guids {
-        let (_, collection) = match full_control_collection(&state, &user.user, &guid).await {
-            Ok(v) => v,
+        match check_guid(&state, &user.user, &guid).await {
+            Ok((owner_id, id)) if id > 0 => {
+                collections.insert((owner_id, id));
+            }
+            Ok(_) => return resp::error("ParamsError"),
             Err(message) => return resp::error(message),
-        };
-        if let Err(e) = services::address_book::delete_collection(&state.db, collection.id).await {
-            return resp::error(e.to_string());
         }
     }
-    "".into_response()
+    match services::address_book::delete_shared_collections(&state.db, user.user.id, &collections)
+        .await
+    {
+        Ok(()) => "".into_response(),
+        Err(DbErr::Custom(message)) => resp::error(message),
+        Err(error) => {
+            tracing::warn!(%error, "Shared address book deletion failed");
+            resp::error("OperationFailed")
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2459,6 +2560,7 @@ pub struct AbPeersQuery {
     pub username: Option<String>,
     pub note: Option<String>,
     pub tag: Option<String>,
+    pub tags: Option<String>,
 }
 
 pub async fn ab_peers(
@@ -2466,6 +2568,16 @@ pub async fn ab_peers(
     user: AddressBookUser,
     Query(q): Query<AbPeersQuery>,
 ) -> Response {
+    let tags = match (q.tag, q.tags) {
+        (Some(_), Some(_)) => return resp::error("Specify tag or tags, not both"),
+        (None, Some(tags)) => match serde_json::from_str::<Vec<String>>(&tags) {
+            Ok(tags) if tags.iter().all(|tag| !tag.trim().is_empty()) => Some(tags),
+            _ => return resp::error("Expected tags as an array of tag names"),
+        },
+        (Some(tag), None) if tag.is_empty() => Some(Vec::new()),
+        (Some(tag), None) => Some(vec![tag]),
+        (None, None) => None,
+    };
     let (uid, cid) = match check_guid(&state, &user.user, &q.ab).await {
         Ok(v) => v,
         Err(message) => return resp::error(message),
@@ -2476,9 +2588,11 @@ pub async fn ab_peers(
         Ok(true) => {}
         _ => return resp::error("NoAccess"),
     }
-    let mut abs = services::address_book::list_by_user_and_collection(&state.db, uid, cid)
-        .await
-        .unwrap_or_default();
+    let Ok(mut abs) =
+        services::address_book::list_by_user_and_collection(&state.db, uid, cid).await
+    else {
+        return resp::error("Unable to list address book peers");
+    };
     abs = dedup_address_book_peers(abs);
     abs.retain(|ab| {
         matches_ab_filter(&ab.id, q.id.as_deref())
@@ -2486,10 +2600,15 @@ pub async fn ab_peers(
             && matches_ab_filter(&ab.hostname, q.hostname.as_deref())
             && matches_ab_filter(&ab.username, q.username.as_deref())
             && matches_ab_filter(&ab.note, q.note.as_deref())
-            && q.tag.as_deref().is_none_or(|name| match ab.tags.as_array() {
-                Some(tags) => tags.iter().any(|tag| tag.as_str() == Some(name)) || tags.is_empty() && name.is_empty(),
-                None => name.is_empty(),
-            })
+            && tags
+                .as_deref()
+                .is_none_or(|names| match ab.tags.as_array() {
+                    Some(tags) if names.is_empty() => tags.is_empty(),
+                    Some(tags) => names
+                        .iter()
+                        .all(|name| tags.iter().any(|tag| tag.as_str() == Some(name))),
+                    None => names.is_empty(),
+                })
     });
     let total = abs.len() as i64;
     let (page, page_size) = script_page(q.page, q.page_size);
@@ -3253,6 +3372,7 @@ pub async fn ab_trash_restore(
 pub async fn ab_trash_purge(
     State(state): State<AppState>,
     user: AddressBookUser,
+    audit: super::security_audit::AuditContext,
     Path(guid): Path<String>,
     Json(form): Json<TrashEntryForm>,
 ) -> Response {
@@ -3263,6 +3383,11 @@ pub async fn ab_trash_purge(
     if form.id.is_some_and(|id| id <= 0) {
         return resp::error("ParamsError");
     }
+    audit.management(if form.id.is_some() {
+        "address_book.trash_delete"
+    } else {
+        "address_book.trash_clear"
+    });
     match services::address_book::purge_trash(&state.db, uid, cid, form.id).await {
         Ok(()) => resp::success(Value::Null),
         Err(_) => resp::error("OperationFailed"),
@@ -3503,6 +3628,8 @@ pub(crate) mod deployment_tests {
         for statement in [
             schema.create_table_from_entity(group::Entity),
             schema.create_table_from_entity(entity::device_group::Entity),
+            schema.create_table_from_entity(entity::connection_grant::Entity),
+            schema.create_table_from_entity(entity::system_setting::Entity),
         ] {
             db.execute(backend.build(&statement)).await.unwrap();
         }
@@ -3784,11 +3911,8 @@ pub(crate) mod deployment_tests {
                 assert_eq!(body["data"].as_array().unwrap().len(), 1);
                 assert_eq!(body["data"][0]["name"], "Servers");
             } else {
-                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-                assert_eq!(
-                    directory_response(response).await["error"],
-                    "Permission denied"
-                );
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(directory_response(response).await, json!({"total":0,"data":[]}));
             }
         }
     }

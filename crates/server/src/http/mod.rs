@@ -20,6 +20,7 @@ pub mod oauth;
 pub mod observability;
 pub mod payloads;
 pub mod pro_api;
+mod pro_roles;
 pub mod response;
 pub mod router;
 mod routing_policy;

@@ -505,66 +505,75 @@ async fn transfer_collection_owner(
 
 // --- share rules / privileges ---
 
+fn matching_rules(user_id: i32, group_id: i32) -> Select<address_book_collection_rule::Entity> {
+    use address_book_collection_rule as r;
+    r::Entity::find()
+        .filter(r::Column::Rule.between(r::RULE_READ, r::RULE_FULL_CONTROL))
+        .filter(
+            Condition::any()
+                .add(
+                    Condition::all()
+                        .add(r::Column::Type.eq(r::RULE_TYPE_PERSONAL))
+                        .add(r::Column::ToId.eq(user_id)),
+                )
+                .add(
+                    Condition::all()
+                        .add(r::Column::Type.eq(r::RULE_TYPE_GROUP))
+                        .add(r::Column::ToId.is_in([group_id, 0])),
+                ),
+        )
+}
+
+// An explicit user grant takes precedence over a group grant, even when the
+// broader grant would allow more actions. Everyone is the final fallback.
+fn rule_priority(rule: &address_book_collection_rule::Model) -> (u8, i32) {
+    let priority = if rule.r#type == address_book_collection_rule::RULE_TYPE_PERSONAL {
+        2
+    } else if rule.to_id != 0 {
+        1
+    } else {
+        0
+    };
+    (priority, rule.rule)
+}
+
 pub async fn collection_read_rules(
     db: &DatabaseConnection,
     user_id: i32,
     group_id: i32,
-) -> Result<Vec<address_book_collection_rule::Model>, DbErr> {
-    use address_book_collection_rule as r;
-    let mut res = r::Entity::find()
-        .filter(r::Column::Type.eq(r::RULE_TYPE_PERSONAL))
-        .filter(r::Column::ToId.eq(user_id))
-        .filter(r::Column::Rule.gt(0))
-        .all(db)
-        .await?;
-    let group = r::Entity::find()
-        .filter(r::Column::Type.eq(r::RULE_TYPE_GROUP))
-        .filter(r::Column::ToId.is_in(vec![group_id, 0]))
-        .filter(r::Column::Rule.gt(0))
-        .all(db)
-        .await?;
-    res.extend(group);
-    Ok(res)
+) -> Result<HashMap<(i32, i32), i32>, DbErr> {
+    let mut by_collection = HashMap::new();
+    for rule in matching_rules(user_id, group_id).all(db).await? {
+        let key = (rule.user_id, rule.collection_id);
+        let effective = by_collection.entry(key).or_insert((0, 0));
+        *effective = (*effective).max(rule_priority(&rule));
+    }
+    Ok(by_collection
+        .into_iter()
+        .map(|(key, (_, level))| (key, level))
+        .collect())
 }
 
-/// Maximum rule level a user has on (owner uid, collection cid).
-pub async fn user_max_rule(
-    db: &DatabaseConnection,
+pub async fn effective_rule(
+    db: &impl ConnectionTrait,
     cur_user_id: i32,
     cur_group_id: i32,
     uid: i32,
     cid: i32,
 ) -> Result<i32, DbErr> {
-    use address_book_collection_rule as r;
     if cur_user_id == uid {
-        return Ok(r::RULE_FULL_CONTROL);
+        return Ok(address_book_collection_rule::RULE_FULL_CONTROL);
     }
-    let mut max = 0;
-    if let Some(p) = r::Entity::find()
-        .filter(r::Column::Type.eq(r::RULE_TYPE_PERSONAL))
-        .filter(r::Column::CollectionId.eq(cid))
-        .filter(r::Column::ToId.eq(cur_user_id))
-        .one(db)
-        .await?
-    {
-        max = p.rule;
-        if max == r::RULE_FULL_CONTROL {
-            return Ok(max);
-        }
-    }
-    if let Some(g) = r::Entity::find()
-        .filter(r::Column::Type.eq(r::RULE_TYPE_GROUP))
-        .filter(r::Column::CollectionId.eq(cid))
-        .filter(r::Column::ToId.is_in(vec![cur_group_id, 0]))
-        .order_by_desc(r::Column::Rule)
-        .one(db)
-        .await?
-    {
-        if g.rule > max {
-            max = g.rule;
-        }
-    }
-    Ok(max)
+    let rules = matching_rules(cur_user_id, cur_group_id)
+        .filter(address_book_collection_rule::Column::UserId.eq(uid))
+        .filter(address_book_collection_rule::Column::CollectionId.eq(cid))
+        .all(db)
+        .await?;
+    Ok(rules
+        .iter()
+        .map(rule_priority)
+        .max()
+        .map_or(0, |(_, level)| level))
 }
 
 pub async fn can_read(
@@ -575,7 +584,7 @@ pub async fn can_read(
     cid: i32,
 ) -> Result<bool, DbErr> {
     Ok(
-        user_max_rule(db, cur_user_id, cur_group_id, uid, cid).await?
+        effective_rule(db, cur_user_id, cur_group_id, uid, cid).await?
             >= address_book_collection_rule::RULE_READ,
     )
 }
@@ -588,7 +597,7 @@ pub async fn can_write(
     cid: i32,
 ) -> Result<bool, DbErr> {
     Ok(
-        user_max_rule(db, cur_user_id, cur_group_id, uid, cid).await?
+        effective_rule(db, cur_user_id, cur_group_id, uid, cid).await?
             >= address_book_collection_rule::RULE_READ_WRITE,
     )
 }
@@ -601,7 +610,7 @@ pub async fn can_full_control(
     cid: i32,
 ) -> Result<bool, DbErr> {
     Ok(
-        user_max_rule(db, cur_user_id, cur_group_id, uid, cid).await?
+        effective_rule(db, cur_user_id, cur_group_id, uid, cid).await?
             >= address_book_collection_rule::RULE_FULL_CONTROL,
     )
 }
@@ -899,23 +908,63 @@ pub async fn update_collection_profile(
 /// Delete a collection and its rules + address books (≈ `DeleteCollection`).
 pub async fn delete_collection(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
     let tx = console_roles::authority_transaction(db).await?;
+    delete_collection_locked(&tx, id).await?;
+    tx.commit().await
+}
+
+pub(crate) async fn delete_shared_collections(
+    db: &DatabaseConnection,
+    actor_id: i32,
+    collections: &std::collections::BTreeSet<(i32, i32)>,
+) -> Result<(), DbErr> {
+    let tx = console_roles::authority_transaction(db).await?;
+    let denied = || DbErr::Custom("NoAccess".into());
+    let actor = super::user::lock_account(&tx, actor_id)
+        .await?
+        .filter(|account| account.is_enabled() && !account.must_change_password)
+        .ok_or_else(denied)?;
+    for &(owner_id, id) in collections {
+        address_book_collection::Entity::find_by_id(id)
+            .filter(address_book_collection::Column::UserId.eq(owner_id))
+            .lock_exclusive()
+            .one(&tx)
+            .await?
+            .ok_or_else(denied)?;
+        if !actor.is_admin()
+            && effective_rule(&tx, actor.id, actor.group_id, owner_id, id).await?
+                != address_book_collection_rule::RULE_FULL_CONTROL
+        {
+            return Err(denied());
+        }
+        delete_collection_locked(&tx, id).await?;
+    }
+    tx.commit().await
+}
+
+async fn delete_collection_locked(tx: &DatabaseTransaction, id: i32) -> Result<(), DbErr> {
+    if id <= 0 {
+        return Err(DbErr::Custom("ParamsError".into()));
+    }
     address_book_collection_rule::Entity::delete_many()
         .filter(address_book_collection_rule::Column::CollectionId.eq(id))
-        .exec(&tx)
+        .exec(tx)
         .await?;
     address_book::Entity::delete_many()
         .filter(address_book::Column::CollectionId.eq(id))
-        .exec(&tx)
+        .exec(tx)
         .await?;
     address_book_trash::Entity::delete_many()
         .filter(address_book_trash::Column::CollectionId.eq(id))
-        .exec(&tx)
+        .exec(tx)
+        .await?;
+    tag::Entity::delete_many()
+        .filter(tag::Column::CollectionId.eq(id))
+        .exec(tx)
         .await?;
     address_book_collection::Entity::delete_by_id(id)
-        .exec(&tx)
+        .exec(tx)
         .await?;
-    console_roles::remove_scope(&tx, RemovedScope::Collection(id)).await?;
-    tx.commit().await
+    console_roles::remove_scope(tx, RemovedScope::Collection(id)).await
 }
 
 // ---- collection rules (admin) ----

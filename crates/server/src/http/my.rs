@@ -644,19 +644,7 @@ pub async fn peer_list(
     user: BackendUser,
     Query(q): Query<PeerQuery>,
 ) -> Response {
-    let f = services::peer::PeerFilters {
-        user_id: Some(user.user.id),
-        time_ago: q.time_ago,
-        id: q.id,
-        exact_id: q.exact_id,
-        hostname: q.hostname,
-        username: q.username,
-        ip: q.ip,
-        alias: q.alias,
-    };
-    match services::peer::list_filtered(&state.db, q.page.unwrap_or(0), q.page_size.unwrap_or(0), f)
-        .await
-    {
+    match q.list(&state.db, Some(user.user.id), None).await {
         Ok(mut r) => {
             let ids: Vec<String> = r
                 .list
@@ -679,7 +667,7 @@ pub async fn peer_list(
                     peer.alias = alias.clone();
                 }
             }
-            list_json(r.list, r.page, r.total, r.page_size)
+            super::admin::peer_list_response(&state.db, r).await
         }
         Err(e) => resp::fail(101, e.to_string()),
     }
