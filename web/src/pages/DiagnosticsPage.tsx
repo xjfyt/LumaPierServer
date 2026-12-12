@@ -9,6 +9,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { cn } from "@cloudflare/kumo/utils";
 import { TableState } from "../components/TableState";
 import { TableScrollRegion } from "../components/TableScrollRegion";
@@ -34,6 +35,44 @@ interface DiagnosticsReport {
     message: string;
     elapsed_ms: number;
   }[];
+}
+
+// The API embeds technical details in the message. Only translate recognized formats.
+const diagnosticFormats: Record<string, [RegExp, string][]> = {
+  "database/ok": [[/^Database connection is healthy$/, "diagDatabaseOk"]],
+  "database/error": [[/^Database ping failed: ([\s\S]+)$/, "diagDatabaseError"]],
+  "api_runtime/ok": [[/^API runtime is available, version (.+)$/, "diagApiVersion"]],
+  "api_runtime/warning": [[/^Missing runtime fields: (.+)$/, "diagApiMissing"]],
+  "webclient_config/ok": [[/^WebClient defaults are complete$/, "diagWebClientOk"]],
+  "webclient_config/warning": [[/^Missing values: (.+)$/, "diagWebClientMissing"]],
+  "tcp/ok": [[/^(\S+:\d+) accepts TCP connections$/, "diagTcpOk"]],
+  "tcp/warning": [[/^Port is not configured$/, "diagTcpMissing"]],
+  "tcp/error": [
+    [/^(\S+:\d+) is not reachable: ([\s\S]+)$/, "diagTcpError"],
+    [/^(\S+:\d+) timed out$/, "diagTcpTimeout"],
+  ],
+  "ready/ok": [[/^HBB[SR] readiness returned (HTTP 200)$/, "diagReadyResponse"]],
+  "ready/error": [
+    [/^HBB[SR] readiness returned (HTTP \d{3})$/, "diagReadyResponse"],
+    [/^(\S+:\d+) readiness check failed or timed out$/, "diagReadyTimeout"],
+    [/^Invalid (HBB[SR]_HEALTH_PORT)$/, "diagReadyInvalid"],
+    [/^Could not initialize readiness check$/, "diagReadyInit"],
+  ],
+};
+
+export function diagnosticMessage(
+  { key, status, message }: Pick<DiagnosticsReport["checks"][number], "key" | "status" | "message">,
+  t: TFunction,
+) {
+  const group = key === "id_command_port" || key === "relay_command_port" ? "tcp"
+    : key === "hbbs_readiness" || key === "hbbr_readiness" ? "ready"
+    : key === "api_runtime" || key === "database" || key === "webclient_config" ? key : undefined;
+  if (!group) return message;
+  for (const [pattern, translation] of diagnosticFormats[`${group}/${status}`] ?? []) {
+    const match = message.match(pattern);
+    if (match) return t(translation, { value: match[1], detail: match[2] });
+  }
+  return message;
 }
 
 export function DiagnosticsPage() {
@@ -101,7 +140,7 @@ export function DiagnosticsPage() {
           </TableState>
         )}
         {data && (
-          <TableScrollRegion label={t("runtimeChecks")} className="rounded-lg border border-kumo-line">
+          <TableScrollRegion label={t("runtimeChecks")} className="directory-table rounded-lg border border-kumo-line">
             <Table>
               <Table.Header>
                 <Table.Row>
@@ -114,19 +153,21 @@ export function DiagnosticsPage() {
               <Table.Body>
                 {data.checks.map((check) => (
                   <Table.Row key={check.key}>
-                    <Table.Cell>
+                    <Table.Cell data-label={t("status")}>
                       <StatusPill status={check.status} />
                     </Table.Cell>
-                    <Table.Cell className="font-medium">
-                      {check.key === "storage_capacity" ? t("capacity") : check.label}
+                    <Table.Cell data-label={t("checkItem")} className="font-medium">
+                      {check.key === "storage_capacity" ? t("capacity")
+                        : t(`diagnostic_${check.key}`, { defaultValue: check.label })}
                     </Table.Cell>
-                    <Table.Cell>
-                      <span className="block min-w-72 max-w-3xl whitespace-normal text-sm">
+                    <Table.Cell data-label={t("message")}>
+                      <span className="block max-w-3xl whitespace-normal text-sm [overflow-wrap:anywhere] lg:min-w-72">
                         {check.key === "storage_capacity" && data.capacity
-                          ? t(`capacity_${capacityStatus(data.capacity)}`) : check.message}
+                          ? t(`capacity_${capacityStatus(data.capacity)}`) : diagnosticMessage(check, t)}
                       </span>
                     </Table.Cell>
-                    <Table.Cell className="font-mono text-xs tabular-nums">
+                    <Table.Cell data-label={t("elapsed")} className="font-mono text-xs tabular-nums">
+                      <span className="font-sans text-kumo-subtle lg:hidden">{t("elapsed")}</span>
                       {check.elapsed_ms}ms
                     </Table.Cell>
                   </Table.Row>
@@ -148,7 +189,7 @@ function StatusPill({ status }: { status: DiagnosticStatus }) {
   return (
     <span
       className={cn(
-        "inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium",
+        "inline-flex min-h-7 items-center justify-self-start gap-1.5 rounded-md border px-2.5 text-xs font-medium",
         status === "ok" &&
           "border-kumo-success/25 bg-kumo-success-tint/60 text-kumo-success",
         status === "warning" &&
