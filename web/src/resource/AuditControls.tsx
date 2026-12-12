@@ -7,7 +7,8 @@ import { DownloadSimple } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { InlineMessage } from "../components/InlineMessage";
 import { GroupSelect } from "../components/GroupSelect";
-import { apiGet } from "../lib/api";
+import { apiGet, http } from "../lib/api";
+import { auditPageIds, isSelectedCsv } from "./auditExport";
 import { auditRange } from "./auditRange";
 import type { FilterDef } from "./types";
 
@@ -16,25 +17,47 @@ export function AuditExport({
   filename,
   params,
   total,
+  rows,
+  idField,
+  page,
+  refresh,
   disabled,
 }: {
   api: string;
   filename: string;
   params: Record<string, string>;
   total: number;
+  rows: Record<string, unknown>[];
+  idField: string;
+  page: number;
+  refresh: () => void;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
+  const ids = auditPageIds(rows, idField);
   const download = useMutation({
-    mutationFn: async () => {
-      const csv = await apiGet<string>(`${api}/export`, params);
+    mutationFn: async (scope: "all" | "page") => {
+      if (scope === "page" && !ids) throw new Error(t("auditInvalidPage"));
+      const csv = scope === "page"
+        ? await http.get<never, string>(`${api}/export`, {
+          params: { ...params, ids },
+          responseType: "text",
+          transformResponse: (body: string, headers) => {
+            const mime = headers["content-type"];
+            if (String(mime).startsWith("application/json")) return JSON.parse(body);
+            // Older servers may ignore ids and send every matching record.
+            if (!isSelectedCsv(mime, headers["x-audit-export-scope"])) throw new Error(t("auditScopeUnavailable"));
+            return body;
+          },
+        })
+        : await apiGet<string>(`${api}/export`, params);
       if (typeof csv !== "string") throw new Error(t("operationFailed"));
       // The browser can strip the BOM when decoding the API response as text.
       const utf8 = csv.startsWith("\uFEFF") ? csv : `\uFEFF${csv}`;
       const data = new Blob([utf8], { type: "text/csv;charset=utf-8" });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(data);
-      link.download = filename;
+      link.download = scope === "page" ? filename.replace(/\.csv$/, `-page-${page}.csv`) : filename;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -49,19 +72,29 @@ export function AuditExport({
         variant="secondary"
         className="min-h-11 sm:min-h-0"
         icon={<DownloadSimple aria-hidden />}
-        loading={download.isPending}
+        loading={download.isPending && download.variables === "all"}
         disabled={download.isPending || disabled || total > 1000}
-        onClick={() => download.mutate()}
+        onClick={() => download.mutate("all")}
         aria-describedby="audit-export-limit"
       >
         {t("auditExportCsv")}
       </Button>
+      <Button type="button" variant="secondary" className="min-h-11 sm:min-h-0" icon={<DownloadSimple aria-hidden />}
+        loading={download.isPending && download.variables === "page"}
+        disabled={download.isPending || disabled || !ids} onClick={() => download.mutate("page")}
+        aria-describedby="audit-export-limit">
+        {t("auditExportPage", { count: rows.length })}
+      </Button>
       <p id="audit-export-limit" className={`text-sm ${total > 1000 ? "text-kumo-warning" : "text-kumo-subtle"}`}>
         {total > 1000 ? t("auditTooLarge", { count: total }) : t("auditExportLimitHint")}
       </p>
-      {download.error && (
-        <div className="w-full">
-          <InlineMessage tone="error">{download.error.message || t("operationFailed")}</InlineMessage>
+      {(download.error || (rows.length > 0 && !ids)) && (
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <InlineMessage tone="error">{download.error
+            ? download.error.message || t("operationFailed")
+            : t("auditInvalidPage")}</InlineMessage>
+          <Button size="sm" variant="secondary" disabled={disabled}
+            onClick={() => { download.reset(); refresh(); }}>{t("refresh")}</Button>
         </div>
       )}
     </div>

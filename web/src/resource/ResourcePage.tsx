@@ -344,7 +344,8 @@ export function ResourcePage({
           showDeviceGroups={cfg.name === "peers" && accessScope === "admin"} />
       )}
       {cfg.csvFilename && (
-        <AuditExport api={cfg.api} filename={cfg.csvFilename} params={activeFilters}
+        <AuditExport key={JSON.stringify([page, pageSize, filters])} api={cfg.api} filename={cfg.csvFilename}
+          rows={rows} page={page} idField={idField} refresh={() => void refetch()} params={activeFilters}
           total={total} disabled={draft !== filters || invalidDates || isLoading || Boolean(error)} />
       )}
 
