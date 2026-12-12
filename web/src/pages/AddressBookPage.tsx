@@ -21,7 +21,9 @@ import { TableScrollRegion } from "../components/TableScrollRegion";
 import { TagPicker } from "../components/TagPicker";
 import { WebClientActions } from "../components/WebClientActions";
 import { apiGet, apiPatch, apiPost, apiPut, http } from "../lib/api";
+import { getAuthSessionId } from "../lib/auth";
 import { formatDateTime } from "../lib/dateFormat";
+import { changePageSelection } from "../lib/pageSelection";
 
 const pageSize = 20;
 const permissionLabels = ["", "ruleRead", "ruleReadWrite", "ruleFull"];
@@ -77,13 +79,14 @@ function remove(path: string, data: unknown) {
   return http.delete(path, { data });
 }
 
-function Pager({ page, total, setPage }: {
+function Pager({ page, total, setPage, size = pageSize }: {
   page: number;
   total: number;
   setPage: (page: number) => void;
+  size?: number;
 }) {
   const { t } = useTranslation();
-  const last = Math.max(1, Math.ceil(total / pageSize));
+  const last = Math.max(1, Math.ceil(total / size));
   return (
     <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 text-sm">
       <span className="mr-1 text-kumo-subtle">{page} / {last}</span>
@@ -549,31 +552,55 @@ function TagDialog({ book, tag, onSaved, onClose }: {
   );
 }
 
+const importPageSize = 50;
+const importLimit = 250;
+type ImportChoice = { id: number; label: string };
+
 function ImportDialog({ book }: { book: Book }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const toasts = useKumoToastManager();
   const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [field, setField] = useState("id");
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number[]>([]);
+  const [selected, setSelected] = useState<ImportChoice[]>([]);
+  const [review, setReview] = useState(false);
   const peers = useQuery({
-    queryKey: [...bookKey, "import-devices", search],
-    enabled: open,
-    queryFn: () => apiGet<{ list: BookPeer[] }>("/api/admin/my/peer/list", { id: search, page_size: 100 }),
+    queryKey: [...bookKey, "import-devices", getAuthSessionId(), field, search.trim(), page],
+    enabled: open && !review,
+    queryFn: ({ signal }) => apiGet<{ list: BookPeer[]; total: number }>("/api/admin/my/peer/list", {
+      page, page_size: importPageSize, [field]: search.trim() || undefined,
+    }, signal),
   });
+  const choices = (peers.data?.list ?? []).map((peer) => ({
+    id: peer.row_id,
+    label: [peer.alias, peer.hostname, peer.id].filter(Boolean).join(" · "),
+  }));
+  const ids = new Set(selected.map((item) => item.id));
+  const unselected = choices.filter((item) => !ids.has(item.id)).length;
+  const pageExceedsLimit = selected.length + unselected > importLimit;
   const save = useMutation({
-    mutationFn: () => apiPost(`/api/ab/peer/import/${encodeURIComponent(book.guid)}`, { peer_ids: selected }),
-    onSuccess: () => {
+    mutationFn: (peer_ids: number[]) =>
+      apiPost<{ added: number }>(`/api/ab/peer/import/${encodeURIComponent(book.guid)}`, { peer_ids }),
+    onSuccess: ({ added }, submitted) => {
       void qc.invalidateQueries({ queryKey: [...bookKey, book.guid] });
       setOpen(false);
-      toasts.add({ title: t("bookImportDone"), variant: "success" });
+      toasts.add({ title: t("bookImportDone", { added, skipped: submitted.length - added }), variant: "success" });
     },
   });
+  function select(rows: ImportChoice[], checked: boolean) {
+    save.reset();
+    setSelected((items) => changePageSelection(items, rows, checked, importLimit));
+  }
   return (
     <LayerDialog open={open} dismissDisabled={save.isPending} onOpenChange={(next) => {
       if (next) {
+        setField("id");
+        setPage(1);
         setSearch("");
         setSelected([]);
+        setReview(false);
         save.reset();
       }
       setOpen(next);
@@ -584,30 +611,61 @@ function ImportDialog({ book }: { book: Book }) {
       <LayerDialog.Content>
         <LayerDialog.Title>{t("bookImport")}</LayerDialog.Title>
         <LayerDialog.Body>
-          <div className="grid gap-4">
-            <Input className="w-full" label={t("deviceId")} value={search} onChange={(event) => setSearch(event.target.value)} />
-            <fieldset className="min-w-0">
-              <legend className="mb-2 text-sm font-medium">{t("devices")}</legend>
-              <p className="mb-2 text-sm text-kumo-subtle" role="status">{t("bookImportSelected", { count: selected.length })}</p>
-              {peers.isPending && <TableState tone="loading">{t("loading")}</TableState>}
-              {peers.data?.list.length === 0 && <TableState tone="empty">{t("noData")}</TableState>}
-              {peers.data?.list.length ? (
-                <div className="grid max-h-64 gap-1 overflow-y-auto rounded-md border border-kumo-line p-2">
-                  {peers.data.list.map((peer) => (
-                    <Checkbox key={peer.row_id} checked={selected.includes(peer.row_id)}
-                      label={<span className="break-all text-sm">{peer.hostname ? `${peer.hostname} · ${peer.id}` : peer.id}</span>}
-                      onCheckedChange={(checked) => setSelected((ids) =>
-                        checked ? [...ids, peer.row_id] : ids.filter((id) => id !== peer.row_id))} />
-                  ))}
-                </div>
-              ) : null}
-            </fieldset>
-            {peers.error && <TableState tone="error">{message(peers.error, t("operationFailed"))}</TableState>}
+          <div className="grid min-w-0 gap-3">
+            <p className="break-all text-sm">{t("myPeers")} → {book.name || t("myAddressBook")}</p>
+            {!review && (
+              <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                <select aria-label={t("bookImportField")} value={field} disabled={save.isPending}
+                  className="min-h-9 w-full min-w-0 rounded-md border border-kumo-line bg-kumo-base px-2 text-sm"
+                  onChange={(event) => { setField(event.target.value); setPage(1); }}>
+                  <option value="id">{t("deviceId")}</option>
+                  <option value="hostname">{t("hostname")}</option>
+                  <option value="alias">{t("bookDeviceAlias")}</option>
+                </select>
+                <Input aria-label={t("search")} placeholder={t("search")} className="w-full min-w-0"
+                  disabled={save.isPending} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <span role="status" className="mr-auto text-sm">{t("bookImportSelected", { count: selected.length, limit: importLimit })}</span>
+              <Button size="sm" variant="secondary" disabled={save.isPending || (!selected.length && !review)}
+                onClick={() => setReview(!review)}>{t(review ? "ruleEditAgain" : "ruleReview")}</Button>
+              {!!selected.length && <Button size="sm" variant="ghost" disabled={save.isPending}
+                onClick={() => { save.reset(); setSelected([]); setReview(false); }}>{t("roleClearSelection")}</Button>}
+            </div>
+            {!review && peers.isPending && <TableState tone="loading">{t("loading")}</TableState>}
+            {!review && peers.error && <TableState tone="error">
+              {message(peers.error, t("operationFailed"))}
+              <Button size="sm" variant="secondary" onClick={() => void peers.refetch()}>{t("refresh")}</Button>
+            </TableState>}
+            {!review && peers.data && !choices.length && <TableState tone="empty">{t(search ? "noMatchingRecords" : "noData")}</TableState>}
+            {!review && choices.length > 0 && (
+              <div className="grid gap-1">
+                <Checkbox checked={!unselected} label={t("bookSelectPage")} disabled={pageExceedsLimit || save.isPending}
+                  onCheckedChange={(checked) => select(choices, checked)} />
+                {pageExceedsLimit && <p className="text-xs text-kumo-subtle">{t("bookPageExceedsLimit", { limit: importLimit })}</p>}
+              </div>
+            )}
+            {(review ? selected : choices).length > 0 && (
+              <div key={review ? "review" : `${field}-${search}-${page}`}
+                className="grid max-h-64 min-w-0 gap-2 overflow-y-auto rounded-md border border-kumo-line p-2">
+                {(review ? selected : choices).map((item) => (
+                  <Checkbox key={item.id} checked={ids.has(item.id)}
+                    disabled={save.isPending || (selected.length >= importLimit && !ids.has(item.id))}
+                    label={<span className="break-all text-sm">{item.label}</span>}
+                    onCheckedChange={(checked) => select([item], checked)} />
+                ))}
+              </div>
+            )}
+            {!review && peers.data && (page > 1 || peers.data.total > importPageSize) && (
+              <Pager page={page} size={importPageSize} total={peers.data.total} setPage={setPage} />
+            )}
             {save.error && <p role="alert" className="text-sm text-kumo-danger">{message(save.error, t("operationFailed"))}</p>}
           </div>
         </LayerDialog.Body>
         <LayerDialog.Actions dismissLabel={t("cancel")}>
-          <LayerDialog.Action disabled={!selected.length} loading={save.isPending} onClick={() => save.mutate()}>
+          <LayerDialog.Action disabled={!selected.length || save.isPending} loading={save.isPending}
+            onClick={() => save.mutate([...ids])}>
             {t("bookImport")}
           </LayerDialog.Action>
         </LayerDialog.Actions>
