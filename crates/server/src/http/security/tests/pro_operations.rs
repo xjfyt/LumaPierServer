@@ -390,6 +390,40 @@ async fn partial_strategy_edits_preserve_effective_options_and_reject_invalid_ma
 }
 
 #[tokio::test]
+async fn incomplete_assignment_forms_never_unassign_an_existing_target() {
+    let state = fixture().await;
+    let schema = Schema::new(DbBackend::Sqlite);
+    state.db.execute(DbBackend::Sqlite.build(&schema.create_table_from_entity(strategy::Entity)))
+        .await.unwrap();
+    let write = |path: &'static str, body| json_request(&state, "POST", path, body, Some("token-3"));
+    let list = || json_request(&state, "GET", "/api/admin/strategy_assignment/list", Value::Null, Some("token-3"));
+    let assign = "/api/admin/strategy/assign";
+    let create = "/api/admin/strategy_assignment/create";
+    let update = "/api/admin/strategy_assignment/update";
+    let delete = "/api/admin/strategy_assignment/delete";
+    let policy = json!({"name":"Paused","status":2});
+    assert_eq!(write("/api/admin/strategy/create", policy).await.1["code"], 0);
+    assert_eq!(write(create, json!({"strategy_id":1,"target_type":"default"})).await.1["code"], 0);
+    assert_eq!(write(create, json!({"strategy_id":1,"target_type":"user","target_id":1})).await.1["code"], 0);
+    let (_, before) = list().await;
+    assert_eq!(before["data"]["total"], 2);
+    let id = before["data"]["list"][0]["id"].clone();
+    for (path, body) in [
+        (assign, json!({"target_type":"default"})),
+        (create, json!({"target_type":"default","strategy_id":0})),
+        (update, json!({"id":id,"target_type":"default","strategy_id":0})),
+        (update, json!({"id":id,"target_type":"default","strategy_id":null})),
+    ] {
+        assert_eq!(write(path, body).await.1["code"], 101);
+        assert_eq!(list().await.1, before);
+    }
+    assert_eq!(write(assign, json!({"target_type":"default","strategy_id":0})).await.1["code"], 0);
+    assert_eq!(list().await.1["data"]["total"], 1);
+    assert_eq!(write(delete, json!({"id":id})).await.1["code"], 0);
+    assert_eq!(write(delete, json!({"id":id})).await.1["code"], 101);
+}
+
+#[tokio::test]
 async fn failed_multi_target_policy_assignments_preserve_existing_inheritance() {
     let state = fixture().await;
     let backend = DbBackend::Sqlite;

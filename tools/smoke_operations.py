@@ -395,7 +395,20 @@ def check_policy_edits(qa, stamp, device, device_uuid, effective):
     qa.admin("strategy/create", {"name": name, "status": 2, "config_options": {key: True},
                                  "extra": json.dumps({"origin": "qa"})})
     policy = qa.find("strategy", "name", name)["id"]
-    qa.admin("strategy/assign", {"strategy_id": policy, "target_type": "peer", "target_id": device})
+    target = {"target_type": "peer", "target_id": device}
+    qa.admin("strategy_assignment/create", dict(target, strategy_id=policy))
+    query = f"strategy_assignment/list?target_type=peer&target_id={device}"
+    selected = qa.admin(query)["list"]
+    check(len(selected) == 1 and selected[0]["strategy_id"] == policy, "Missing device assignment")
+    assignment = selected[0]["id"]
+    for endpoint, payload in [
+        ("strategy/assign", target),
+        ("strategy_assignment/create", dict(target, strategy_id=0)),
+        ("strategy_assignment/update", dict(target, id=assignment, strategy_id=0)),
+    ]:
+        result = qa.request("/api/admin/" + endpoint, payload, admin=True)
+        check(result["code"] == 101 and qa.admin(query)["list"] == selected,
+              "Incomplete strategy form removed the current assignment")
     qa.admin("strategy/update", {"id": policy, "note": "Paused", "config_options": None})
     paused = qa.admin(f"strategy/detail/{policy}")
     check(paused["status"] == 2 and json.loads(paused["config_options"]) == {key: "Y"}
@@ -415,6 +428,9 @@ def check_policy_edits(qa, stamp, device, device_uuid, effective):
     reset = heartbeat(revision)
     check(reset["modified_at"] != revision and reset["strategy"]["config_options"] == {key: ""}
           and not heartbeat(reset["modified_at"])["strategy"]["config_options"], "Policy reset was not acknowledged")
+    qa.admin("strategy/assign", dict(target, strategy_id=0))
+    stale = qa.request("/api/admin/strategy_assignment/delete", {"id": assignment}, admin=True)
+    check(qa.admin(query)["total"] == 0 and stale["code"] == 101, "Assignment removal was ambiguous")
     qa.admin("strategy/delete", {"id": policy})
     check(qa.admin(effective) is None, "Deleted policy still applies to the synthetic device")
     print("PASS  partial policy edits, delivery revision, explicit reset and acknowledgement", flush=True)

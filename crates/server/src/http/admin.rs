@@ -2266,8 +2266,7 @@ pub struct StrategyForm {
 pub struct StrategyAssignForm {
     #[serde(default)]
     pub id: i32,
-    #[serde(default)]
-    pub strategy_id: i32,
+    pub strategy_id: Option<i32>,
     #[serde(default)]
     pub target_type: String,
     #[serde(default)]
@@ -2397,11 +2396,14 @@ async fn save_strategy_assignment(
     previous: Option<i32>,
     f: StrategyAssignForm,
 ) -> Response {
+    let Some(strategy_id) = f.strategy_id else {
+        return resp::fail(101, state.tr(lang, "ParamsError"));
+    };
     let target_id = value_as_string(f.target_id).unwrap_or_default();
     match services::strategy::replace_assignment(
         &state.db,
         previous,
-        f.strategy_id,
+        strategy_id,
         &f.target_type,
         &target_id,
         if f.priority == 0 {
@@ -2454,6 +2456,9 @@ pub async fn strategy_assignment_create(
     user: AdminUser,
     Json(f): Json<StrategyAssignForm>,
 ) -> Response {
+    if f.strategy_id.is_none_or(|id| id <= 0) {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    }
     strategy_assign(State(state), AcceptLang(lang), user, Json(f)).await
 }
 
@@ -2463,7 +2468,7 @@ pub async fn strategy_assignment_update(
     _user: AdminUser,
     Json(f): Json<StrategyAssignForm>,
 ) -> Response {
-    if f.id <= 0 {
+    if f.id <= 0 || f.strategy_id.is_none_or(|id| id <= 0) {
         return resp::fail(101, state.tr(&lang, "ParamsError"));
     }
     save_strategy_assignment(&state, &lang, Some(f.id), f).await

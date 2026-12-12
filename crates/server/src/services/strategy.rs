@@ -445,9 +445,10 @@ pub async fn assignment_by_id(
 }
 
 pub async fn delete_assignment(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
-    strategy_assignment::Entity::delete_by_id(id)
-        .exec(db)
-        .await?;
+    let deleted = strategy_assignment::Entity::delete_by_id(id).exec(db).await?;
+    if deleted.rows_affected != 1 {
+        return Err(DbErr::RecordNotFound("Strategy assignment".into()));
+    }
     Ok(())
 }
 
