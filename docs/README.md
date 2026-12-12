@@ -19,7 +19,7 @@
 | 05 维护 | [日常巡检与容量管理](05-maintenance/02-operations.md) · [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
 | 06 构建 | [从源码构建和配置 Windows 预置包](06-build/01-build.md) |
 | 07 借鉴 | [项目来源与选型记录](07-inspired/00-overview.md) |
-| 08 进度 | [功能验收和限制](08-progress/01-acceptance.md) · [本轮回归清单](08-progress/03-regression.md) · [首轮变更](08-progress/02-changes.md) |
+| 08 进度 | [预发行版下载与升级](08-progress/04-beta9.md) · [功能验收和限制](08-progress/01-acceptance.md) · [本轮回归清单](08-progress/03-regression.md) · [首轮变更](08-progress/02-changes.md) |
 | 09 历史归档 | [实施计划、接口清单、版本对照和验证设计](09-archive/00-overview.md) |
 | 10 接口 | [客户端、官方脚本和后台 API](10-developer-api/01-contract.md) |
 | 11 运行平台 | [各平台验证状态](11-hosts/01-support.md) |
