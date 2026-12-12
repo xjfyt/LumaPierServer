@@ -1,22 +1,10 @@
+import { controlUpdate, emptyControls, validControlRole, type ControlMode, type ControlRestrictions } from "./controlPolicy";
+
 export type RoleKind = "admin" | "control";
 export type AdminScope = "audit" | "devices" | "users";
 export const rolePath = (kind: RoleKind) => `/api/${kind}-roles`;
 export const roleMemberPath = (kind: RoleKind, guid: string) =>
   `${rolePath(kind)}/${encodeURIComponent(guid)}/users`;
-
-export const controlOptions = [
-  ["deny_keyboard", "controlDenyKeyboard"],
-  ["deny_clipboard", "controlDenyClipboard"],
-  ["deny_file", "controlDenyFile"],
-] as const;
-
-export type ControlRestrictions = Record<(typeof controlOptions)[number][0], boolean>;
-
-export interface ControlPolicy {
-  personal: ControlRestrictions;
-  role: { name: string; guid: string; enabled: boolean; info: ControlRestrictions } | null;
-  effective: ControlRestrictions;
-}
 
 export interface NamedRole {
   guid: string;
@@ -63,21 +51,25 @@ export function adminScope(role: NamedRole): AdminScope | "" {
   }) ?? "";
 }
 
-export function draftRole(role?: NamedRole): RoleDraft {
+export function draftRole(role?: NamedRole, mode: ControlMode = "legacy"): RoleDraft {
   const scope = role ? adminScope(role) : "";
   return {
     name: role?.name ?? "",
     note: role?.note ?? "",
     scope,
     groups: (scope === "devices" ? role?.device_groups : role?.user_groups) ?? [],
-    info: role?.info ?? { deny_keyboard: false, deny_clipboard: false, deny_file: false },
+    info: role?.info ?? emptyControls(mode),
   };
 }
 
-export function rolePayload(kind: RoleKind, draft: RoleDraft) {
+export function rolePayload(kind: RoleKind, draft: RoleDraft, mode: ControlMode = "legacy", role?: NamedRole) {
   const common = { name: draft.name.trim(), note: draft.note };
   if (!common.name) return null;
-  if (kind === "control") return { ...common, info: draft.info };
+  if (kind === "control") {
+    if (role && !validControlRole(role, mode)) return null;
+    const update = controlUpdate(mode, draft.info, role?.info);
+    return update && { ...common, ...update };
+  }
   const scope = draft.scope;
   if (!scope) return null;
   const { type, permissions } = adminProfiles[scope];

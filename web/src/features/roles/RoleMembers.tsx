@@ -11,6 +11,8 @@ import { apiGet, apiPost, http } from "../../lib/api";
 import { getAuthSessionId } from "../../lib/auth";
 import { roleMemberPath, roleMembersPayload, type NamedRole, type RoleKind, type RolePage } from "./model";
 import { pageSize, roleError, RolePager, RoleSearch } from "./RoleControls";
+import { checkControlRole } from "./controlApi";
+import { restrictionLabels, validControlRole, type ControlMode } from "./controlPolicy";
 
 interface DirectoryEntry {
   id: number;
@@ -39,9 +41,10 @@ async function candidates(page: number, username: string, signal: AbortSignal): 
   };
 }
 
-export function RoleMembers({ kind, role, onClose }: {
+export function RoleMembers({ kind, role, mode, onClose }: {
   kind: RoleKind;
   role: NamedRole;
+  mode?: ControlMode;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -63,6 +66,7 @@ export function RoleMembers({ kind, role, onClose }: {
 
   const change = useMutation({
     mutationFn: async () => {
+      if (kind === "control") await checkControlRole(role, mode);
       const data = roleMembersPayload(kind, selected.map((member) => member.guid));
       if (assign) await apiPost(path, data);
       else await http.delete(path, { data });
@@ -94,7 +98,7 @@ export function RoleMembers({ kind, role, onClose }: {
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && !change.isPending) onClose(); }}>
       <Dialog className={dialogPanelClass}>
-        <DialogHeader title={t("roleMembers")} description={role.name} />
+        <DialogHeader title={t("roleMembers")} description={<span className="[overflow-wrap:anywhere]">{role.name}</span>} />
         <DialogBody>
           <div className="grid gap-3">
             <div role="group" aria-label={t("roleMembers")} className="flex flex-wrap gap-2">
@@ -104,6 +108,13 @@ export function RoleMembers({ kind, role, onClose }: {
                 onClick={() => { if (!assign) switchMode(true); }}>{t("roleAssign")}</Button>
             </div>
             <p className="text-xs leading-5 text-kumo-subtle">{t(assign ? "roleMembershipHint" : "roleRemoveHint")}</p>
+            {kind === "control" && validControlRole(role, mode) && (
+              <div className="space-y-1 rounded-lg border border-kumo-line p-3 text-xs leading-5 [overflow-wrap:anywhere]">
+                <p className="font-medium">{t(role.status === 1 ? "enabled" : "disabled")} · {restrictionLabels(role.info, t)}</p>
+                <p>{t(role.status === 0 ? "controlInactive" : "controlRolesHint")}</p>
+                {assign && <p>{t("controlUnique")}</p>}
+              </div>
+            )}
             {selected.length > 0 && (
               <div className="min-w-0 space-y-2 rounded-md bg-kumo-recessed p-3 text-sm">
                 <div className="flex items-center justify-between gap-2">
@@ -136,7 +147,7 @@ export function RoleMembers({ kind, role, onClose }: {
             <div hidden={reviewing} className="space-y-3">
               <RoleSearch key={String(assign)} label={t("username")} onSearch={(term) => { setName(term); setPage(1); }} />
               {members.isPending && <TableState tone="loading">{t("loading")}</TableState>}
-              {members.error && <TableState tone="error">{roleError(members.error, t)}</TableState>}
+              {members.error && <TableState tone="error">{roleError(members.error, t, kind)}</TableState>}
               {members.data && (
                 <>
                   {members.data.data.length === 0 && <TableState tone="empty">{t(name ? "noMatchingRecords" : "noData")}</TableState>}
@@ -161,13 +172,13 @@ export function RoleMembers({ kind, role, onClose }: {
             </div>
           </div>
         </DialogBody>
-        <DialogFooter error={roleError(change.error, t)}>
+        <DialogFooter error={roleError(change.error, t, kind)}>
           <span className="mr-auto self-center text-xs text-kumo-subtle">{t("roleSelected", { count: selected.length })}</span>
           <Button variant="secondary" disabled={change.isPending} onClick={() => {
             if (reviewing) { change.reset(); setReviewing(false); }
             else onClose();
           }}>{t(reviewing ? "ruleEditAgain" : "close")}</Button>
-          <Button variant={assign ? "primary" : "destructive"} disabled={!selected.length || members.isError || change.isPending}
+          <Button variant={assign ? "primary" : "destructive"} disabled={!selected.length || members.isError || change.isPending || (kind === "control" && !validControlRole(role, mode))}
             loading={change.isPending} onClick={() => {
               if (selected.length > 1 && !reviewing) setReviewing(true);
               else change.mutate();

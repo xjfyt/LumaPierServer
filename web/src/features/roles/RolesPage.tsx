@@ -11,7 +11,7 @@ import { TableState } from "../../components/TableState";
 import { apiGet, apiPut, http } from "../../lib/api";
 import { getAuthSessionId } from "../../lib/auth";
 import {
-  adminProfiles, adminScope, controlOptions, rolePath,
+  adminProfiles, adminScope, rolePath,
   type NamedRole, type RoleKind, type RolePage,
 } from "./model";
 import { pageSize, roleError, RolePager, RoleSearch } from "./RoleControls";
@@ -19,16 +19,18 @@ import { RoleEditor } from "./RoleEditor";
 import { RoleMembers } from "./RoleMembers";
 import { accessFor, editableRole, scopeNames } from "./adminPermissions";
 import { PermissionSummary } from "./RolePermissions";
+import { checkControlRole, controlMode } from "./controlApi";
+import { restrictionLabels, validControlRole, type ControlMode } from "./controlPolicy";
 
 type Action =
   | { action: "edit"; role?: NamedRole }
   | { action: "members" | "toggle" | "delete"; role: NamedRole };
 
-function RoleSummary({ kind, role }: { kind: RoleKind; role: NamedRole }) {
+function RoleSummary({ kind, role, mode }: { kind: RoleKind; role: NamedRole; mode?: ControlMode }) {
   const { t } = useTranslation();
   if (kind === "control") {
-    const restrictions = controlOptions.filter(([key]) => role.info?.[key]).map(([, label]) => t(label));
-    return <span>{restrictions.join(" · ") || t("roleNoRestrictions")}</span>;
+    if (!validControlRole(role, mode)) return <span className="text-kumo-warning">{t("roleUnsupported")}</span>;
+    return <span className="whitespace-normal">{restrictionLabels(role.info, t)}</span>;
   }
   const scope = adminScope(role);
   if (!scope) {
@@ -79,6 +81,12 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
   const title = t(isAdminRole ? "adminRoles" : "controlRoles");
   const path = rolePath(kind);
   const baseKey = ["named-roles", getAuthSessionId(), kind];
+  const capabilities = useQuery({
+    queryKey: ["control-capabilities", getAuthSessionId()],
+    queryFn: ({ signal }) => controlMode(signal),
+    enabled: !isAdminRole,
+  });
+  const mode = !isAdminRole && capabilities.isSuccess && !capabilities.isFetching ? capabilities.data : undefined;
   const roles = useQuery({
     queryKey: [...baseKey, page, name, filter],
     queryFn: ({ signal }) => apiGet<RolePage<NamedRole>>(path, {
@@ -95,6 +103,7 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
 
   const confirm = useMutation({
     mutationFn: async ({ role, action }: { role: NamedRole; action: "toggle" | "delete" }) => {
+      if (!isAdminRole) await checkControlRole(role, mode);
       const guids = [role.guid];
       if (action === "delete") await http.delete(path, { data: { guids } });
       else await apiPut(`${path}/enable`, { guids, disable: role.status === 1 });
@@ -107,6 +116,8 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
   const pending = current?.action === "delete" || current?.action === "toggle" ? current : undefined;
   const confirmLabel = t(pending?.action === "delete" ? "delete" : pending?.role.status === 1 ? "roleDisable" : "roleEnable");
 
+  const canChange = (role: NamedRole) => isAdminRole || (roles.isSuccess && validControlRole(role, mode));
+  const description = pending && t(pending.action === "delete" ? "roleDeleteHint" : "roleToggleHint", { name: pending.role.name });
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -114,7 +125,7 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
           <h1 className="text-2xl font-semibold">{title}</h1>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-kumo-subtle">{t(isAdminRole ? "adminRolesHint" : "controlRolesHint")}</p>
         </div>
-        <Button variant="primary" icon={<Plus aria-hidden />} onClick={() => setCurrent({ action: "edit" })}>
+        <Button variant="primary" icon={<Plus aria-hidden />} disabled={!isAdminRole && !mode} onClick={() => setCurrent({ action: "edit" })}>
           {t("roleCreate")}
         </Button>
       </header>
@@ -128,11 +139,17 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
           {isAdminRole && <option value="2">{t("roleOwner")}</option>}
           <option value={isAdminRole ? "3" : "0"}>{t(isAdminRole ? "roleGrouped" : "disabled")}</option>
         </select>
-        <Button variant="secondary" disabled={roles.isFetching} className="ml-auto"
-          onClick={() => void roles.refetch()} title={t("refresh")} aria-label={t("refresh")}>
+        <Button variant="secondary" disabled={roles.isFetching || capabilities.isFetching} className="ml-auto"
+          onClick={() => { void roles.refetch(); if (!isAdminRole) void capabilities.refetch(); }} title={t("refresh")} aria-label={t("refresh")}>
           <ArrowClockwise size={16} aria-hidden />
         </Button>
       </div>
+      {!isAdminRole && capabilities.isError && (
+        <TableState tone="error">{roleError(capabilities.error, t, kind)} · {t("controlReadOnly")}</TableState>
+      )}
+      {!isAdminRole && mode && (
+        <p className="max-w-4xl text-xs leading-5 text-kumo-subtle">{t(mode === "extended" ? "controlCompatibility" : "controlLegacy")}</p>
+      )}
       <div className="admin-surface overflow-hidden border border-kumo-line">
         <TableScrollRegion label={title} className="resource-table">
           <Table className="max-sm:[&_thead]:sr-only max-sm:[&_tr]:grid max-sm:[&_tr]:gap-2 max-sm:[&_tr]:p-4 max-sm:[&_td]:max-w-full max-sm:[&_td]:p-0 sm:min-w-[42rem] [&_th]:whitespace-nowrap [&_td]:align-middle">
@@ -151,25 +168,26 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
                     <div className="font-medium">{role.name}</div>
                     {role.note && <p className="mt-1 text-xs leading-5 text-kumo-subtle">{role.note}</p>}
                   </Table.Cell>
-                  <Table.Cell className="max-w-96 [overflow-wrap:anywhere]"><RoleSummary kind={kind} role={role} /></Table.Cell>
+                  <Table.Cell className="max-w-96 [overflow-wrap:anywhere]">{!isAdminRole && capabilities.isFetching
+                    ? t("loading") : <RoleSummary kind={kind} role={role} mode={mode} />}</Table.Cell>
                   {!isAdminRole && (
                     <Table.Cell className={role.status === 1 ? "text-kumo-success" : "text-kumo-subtle"}>
-                      {t(role.status === 1 ? "enabled" : "disabled")}
+                      {role.status === 1 || role.status === 0 ? t(role.status === 1 ? "enabled" : "disabled") : "—"}
                     </Table.Cell>
                   )}
                   <Table.Cell>
                     <div className="flex flex-wrap items-center gap-1">
-                      <Button size="sm" variant="secondary" onClick={() => setCurrent({ action: "members", role })}>
+                      <Button size="sm" variant="secondary" disabled={!canChange(role)} onClick={() => setCurrent({ action: "members", role })}>
                         <Users size={16} aria-hidden />{t("roleMembers")}
                       </Button>
-                      <Button size="sm" variant="ghost" disabled={isAdminRole && !editableRole(role)}
+                      <Button size="sm" variant="ghost" disabled={isAdminRole ? !editableRole(role) : !canChange(role)}
                         onClick={() => setCurrent({ action: "edit", role })}>{t("edit")}</Button>
                       {!isAdminRole && (
-                        <Button size="sm" variant="ghost" onClick={() => { confirm.reset(); setCurrent({ action: "toggle", role }); }}>
+                        <Button size="sm" variant="ghost" disabled={!canChange(role)} onClick={() => { confirm.reset(); setCurrent({ action: "toggle", role }); }}>
                           {t(role.status === 1 ? "roleDisable" : "roleEnable")}
                         </Button>
                       )}
-                      <Button size="sm" variant="secondary-destructive" onClick={() => { confirm.reset(); setCurrent({ action: "delete", role }); }}>
+                      <Button size="sm" variant="secondary-destructive" disabled={!canChange(role)} onClick={() => { confirm.reset(); setCurrent({ action: "delete", role }); }}>
                         {t("delete")}
                       </Button>
                     </div>
@@ -180,7 +198,7 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
           </Table>
         </TableScrollRegion>
         {roles.isPending && <TableState tone="loading">{t("loading")}</TableState>}
-        {roles.error && <TableState tone="error">{roleError(roles.error, t)}</TableState>}
+        {roles.error && <TableState tone="error">{roleError(roles.error, t, kind)}</TableState>}
         {roles.data?.data.length === 0 && <TableState tone="empty">{t(name || filter ? "noMatchingRecords" : "noData")}</TableState>}
         {roles.data && (
           <div className="border-t border-kumo-line px-4 py-3">
@@ -189,13 +207,15 @@ export default function RolesPage({ kind }: { kind: RoleKind }) {
         )}
       </div>
 
-      {current?.action === "edit" && <RoleEditor kind={kind} role={current.role} onClose={() => setCurrent(undefined)} onSaved={saved} />}
-      {current?.action === "members" && <RoleMembers kind={kind} role={current.role} onClose={() => setCurrent(undefined)} />}
+      {current?.action === "edit" && <RoleEditor kind={kind} mode={mode} role={current.role} onClose={() => setCurrent(undefined)} onSaved={saved} />}
+      {current?.action === "members" && <RoleMembers kind={kind} mode={mode} role={current.role} onClose={() => setCurrent(undefined)} />}
       {pending && (
         <ConfirmDialog open title={confirmLabel}
-          description={t(pending.action === "delete" ? "roleDeleteHint" : "roleToggleHint", { name: pending.role.name })}
+          description={!isAdminRole && validControlRole(pending.role, mode)
+            ? [description, restrictionLabels(pending.role.info, t), t("controlRolesHint")].join(" · ")
+            : description ?? ""}
           confirmLabel={confirmLabel} cancelLabel={t("cancel")} destructive={pending.action === "delete"}
-          loading={confirm.isPending} error={roleError(confirm.error, t)}
+          loading={confirm.isPending} error={roleError(confirm.error, t, kind)}
           onOpenChange={(open) => { if (!open && !confirm.isPending) setCurrent(undefined); }}
           onConfirm={() => confirm.mutate({ role: pending.role, action: pending.action === "delete" ? "delete" : "toggle" })} />
       )}

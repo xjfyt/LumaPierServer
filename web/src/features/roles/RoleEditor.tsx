@@ -10,12 +10,15 @@ import { InlineMessage } from "../../components/InlineMessage";
 import { apiGet, apiPost, apiPut } from "../../lib/api";
 import { getAuthSessionId } from "../../lib/auth";
 import {
-  adminProfiles, adminScope, adminScopes, controlOptions, draftRole, roleMemberPath, rolePath, rolePayload,
+  adminProfiles, adminScope, adminScopes, draftRole, roleMemberPath, rolePath, rolePayload,
   type AdminScope, type NamedRole, type RoleKind,
 } from "./model";
 import { pageSize, RolePager, roleError } from "./RoleControls";
 import { accessFor, customize, customPayload, usesScope, type AdminAccess } from "./adminPermissions";
 import { PermissionFields, PermissionReview } from "./RolePermissions";
+import { ControlFields, ControlReview } from "./ControlFields";
+import { checkControlRole, changedControls } from "./controlApi";
+import { controlOptions, validControlRole, type ControlMode } from "./controlPolicy";
 
 function GroupPicker({ devices, names, onChange, optional }: {
   devices: boolean;
@@ -49,48 +52,62 @@ function GroupPicker({ devices, names, onChange, optional }: {
   );
 }
 
-export function RoleEditor({ kind, role, onClose, onSaved }: {
+export function RoleEditor({ kind, role, mode, onClose, onSaved }: {
   kind: RoleKind;
   role?: NamedRole;
+  mode?: ControlMode;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState(() => draftRole(role));
+  const [draft, setDraft] = useState(() => draftRole(role, mode));
   const existingCustom = kind === "admin" && !!role && !adminScope(role);
   const [access, setAccess] = useState<AdminAccess | undefined>(() => existingCustom ? accessFor(role) : undefined);
   const [reviewing, setReviewing] = useState(false);
-  const payload = access ? customPayload(draft, access, role) : rolePayload(kind, draft);
+  const control = kind === "control" && validControlRole(role, mode) ? role : undefined;
+  const needsReview = !!access || !!control;
+  const removesControls = control && controlOptions.some(([key]) => control.info[key] && !draft.info[key]);
+  const payload = access ? customPayload(draft, access, role) : rolePayload(kind, draft, mode, role);
   const memberPath = role ? roleMemberPath(kind, role.guid) : "";
   const affected = useQuery({
     queryKey: ["role-members", getAuthSessionId(), memberPath, "preview"],
     enabled: reviewing && !!memberPath,
-    queryFn: async ({ signal }) => (await apiGet<{ total: number }>(
-      memberPath, { current: 1, pageSize: 1 }, signal,
-    )).total,
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const { total } = await apiGet<{ total: number }>(memberPath, { current: 1, pageSize: 1 }, signal);
+      if (kind === "control" && (!Number.isSafeInteger(total) || total < 0)) throw new Error("controlInvalid");
+      return total;
+    },
   });
   const save = useMutation({
-    mutationFn: (data: NonNullable<typeof payload>) => role
-      ? apiPut<NamedRole>(`${rolePath(kind)}/${encodeURIComponent(role.guid)}`, data)
-      : apiPost<NamedRole>(rolePath(kind), data),
+    mutationFn: async (data: NonNullable<typeof payload>) => {
+      if (kind === "control" && role) await checkControlRole(role, mode);
+      return role
+        ? apiPut<NamedRole>(`${rolePath(kind)}/${encodeURIComponent(role.guid)}`, data)
+        : apiPost<NamedRole>(rolePath(kind), data);
+    },
     onSuccess: onSaved,
   });
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && !save.isPending) onClose(); }}>
-      <Dialog className={access ? resourceFormDialogPanelClass : dialogPanelClass}>
+      <Dialog className={access || mode === "extended" ? resourceFormDialogPanelClass : dialogPanelClass}>
         <DialogHeader title={t(reviewing ? "ruleReview" : role ? "roleEdit" : "roleCreate")}
           description={t(kind === "admin" ? "adminRoles" : "controlRoles")} />
         <DialogBody key={reviewing ? "review" : "edit"}>
-          {reviewing && access ? (
+          {reviewing && needsReview ? (
             <div className="grid gap-3 text-sm [overflow-wrap:anywhere]">
               <p className="font-medium">{draft.name.trim()}</p>
               {draft.note && <p>{draft.note}</p>}
-              <PermissionReview access={access} before={role} count={affected.data} />
+              {access && <PermissionReview access={access} before={role} count={affected.data} />}
+              {control && (
+                <ControlReview before={control.info} value={draft.info} enabled={control.status === 1}
+                  count={affected.isSuccess && !affected.isFetching ? affected.data : undefined} />
+              )}
               {role && affected.isFetching && <p role="status">{t("loading")}</p>}
               {role && affected.error && (
                 <InlineMessage tone="error">
-                  {roleError(affected.error, t)}
+                  {roleError(affected.error, t, kind)}
                   <Button size="sm" variant="secondary" onClick={() => void affected.refetch()}>{t("refresh")}</Button>
                 </InlineMessage>
               )}
@@ -152,30 +169,26 @@ export function RoleEditor({ kind, role, onClose, onSaved }: {
                 )}
               </>
             ) : (
-              <fieldset className="grid gap-3">
-                <legend className="font-medium">{t("roleRestrictions")}</legend>
-                <p className="text-xs leading-5 text-kumo-subtle">{t("roleControlOptions")}</p>
-                {controlOptions.map(([key, label]) => (
-                  <Checkbox key={key} label={t(label)} checked={draft.info[key]}
-                    onCheckedChange={(checked) => setDraft({ ...draft, info: { ...draft.info, [key]: checked } })} />
-                ))}
-              </fieldset>
+              mode ? <ControlFields mode={mode} value={draft.info} disabled={save.isPending}
+                onChange={(info) => setDraft({ ...draft, info })} /> : <InlineMessage tone="error">{t("controlInvalid")}</InlineMessage>
             )}
           </div>
           )}
         </DialogBody>
-        <DialogFooter error={roleError(save.error, t)}>
+        <DialogFooter error={roleError(save.error, t, kind)}>
           <Button variant="secondary" disabled={save.isPending} onClick={() => {
             if (reviewing) { save.reset(); setReviewing(false); }
             else onClose();
           }}>{t(reviewing ? "ruleEditAgain" : "cancel")}</Button>
-          <Button variant={reviewing && !access?.permissions.length ? "destructive" : "primary"} loading={save.isPending}
-            disabled={!payload || save.isPending || (reviewing && !!role && (!affected.isSuccess || affected.isFetching))}
+          <Button variant={reviewing && (access ? !access.permissions.length : removesControls) ? "destructive" : "primary"}
+            loading={save.isPending}
+            disabled={!payload || save.isPending || save.error?.message === changedControls || (kind === "control" && !mode)
+              || (reviewing && !!role && (!affected.isSuccess || affected.isFetching))}
             onClick={() => {
-              if (access && !reviewing) setReviewing(true);
+              if (needsReview && !reviewing) setReviewing(true);
               else if (payload) save.mutate(payload);
             }}>
-            {t(reviewing ? "ruleConfirm" : access ? "ruleReview" : "save")}
+            {t(reviewing ? "ruleConfirm" : needsReview ? "ruleReview" : "save")}
           </Button>
         </DialogFooter>
       </Dialog>

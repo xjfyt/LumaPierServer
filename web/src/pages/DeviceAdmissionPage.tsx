@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Info } from "@phosphor-icons/react";
@@ -15,14 +14,17 @@ import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { TableState } from "../components/TableState";
 import { TableScrollRegion } from "../components/TableScrollRegion";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { DialogBody, DialogFooter, DialogHeader, dialogPanelClass } from "../components/DialogLayout";
+import { DialogBody, DialogFooter, DialogHeader, dialogPanelClass, resourceFormDialogPanelClass } from "../components/DialogLayout";
 import { apiGet, apiPost, apiPut } from "../lib/api";
 import { ConnectionGrantsPanel } from "./ConnectionGrantsPanel";
 import { EnrollmentPanel } from "../features/enrollment/EnrollmentPanel";
 import { formatDateTime } from "../lib/dateFormat";
 import { getAuthSessionId } from "../lib/auth";
 import { ControlSummary } from "../features/roles/ControlSummary";
-import { controlOptions, type ControlPolicy, type ControlRestrictions } from "../features/roles/model";
+import { ControlFields } from "../features/roles/ControlFields";
+import { changedControls, userControls, saveUserControls, type UserControls } from "../features/roles/controlApi";
+import { sameControls, type ControlRestrictions } from "../features/roles/controlPolicy";
+import { roleError } from "../features/roles/RoleControls";
 
 interface AdmissionSettings {
   require_deployment: boolean;
@@ -209,22 +211,11 @@ export function DeviceAdmissionPage() {
   );
 }
 
-async function userControls(url: string, signal: AbortSignal) {
-  try {
-    const policy = await apiGet<ControlPolicy>(`${url}/effective`, undefined, signal);
-    return { personal: policy.personal, policy };
-  } catch (error) {
-    if (!isAxiosError(error) || error.response?.status !== 404) throw error;
-    const personal = await apiGet<ControlRestrictions>(url, undefined, signal);
-    return { personal, policy: undefined };
-  }
-}
-
 export function UserControlRoleAction({ userId, username }: { userId: number; username: string }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<ControlRestrictions>();
+  const [draft, setDraft] = useState<{ current: UserControls; value: ControlRestrictions }>();
   const roleKey = ["control-role", getAuthSessionId(), userId];
   const url = `/api/admin/user/control-role/${userId}`;
   const role = useQuery({
@@ -234,14 +225,21 @@ export function UserControlRoleAction({ userId, username }: { userId: number; us
     gcTime: 0,
   });
   const save = useMutation({
-    mutationFn: (value: ControlRestrictions) => apiPut(url, value),
+    mutationFn: (edit: NonNullable<typeof draft>) => saveUserControls(url, edit.current, edit.value),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: roleKey });
       setOpen(false);
     },
   });
-  const value = draft ?? role.data?.personal;
-  const changed = draft && controlOptions.some(([key]) => draft[key] !== role.data?.personal[key]);
+  const current = role.isSuccess && !role.isFetching ? draft?.current ?? role.data : undefined;
+  const value = draft?.value ?? current?.personal;
+  const changed = draft && !sameControls(draft.value, draft.current.personal);
+  const conflict = save.error?.message === changedControls;
+  const reload = () => {
+    setDraft(undefined);
+    save.reset();
+    void role.refetch();
+  };
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => {
@@ -250,27 +248,30 @@ export function UserControlRoleAction({ userId, username }: { userId: number; us
       if (next) { setDraft(undefined); save.reset(); }
     }}>
       <Button size="sm" variant="ghost" onClick={() => { setDraft(undefined); save.reset(); setOpen(true); }}>{t("controlRole")}</Button>
-      <Dialog size="sm" className={dialogPanelClass}>
-        <DialogHeader title={t("controlRole")} description={username} />
+      <Dialog size="sm" className={current?.mode === "extended" ? resourceFormDialogPanelClass : dialogPanelClass}>
+        <DialogHeader title={t("controlRole")} description={<span className="[overflow-wrap:anywhere]">{username}</span>} />
         <DialogBody>
-          <p className="mb-4 text-sm text-kumo-subtle">{t("controlRoleHint")}</p>
-          {role.isPending && <TableState tone="loading">{t("loading")}</TableState>}
-          {role.error && <TableState tone="error">{role.error.message}</TableState>}
-          {role.data && (role.data.policy
-            ? <ControlSummary policy={role.data.policy} draft={changed ? draft : undefined} />
+          {role.isFetching && <TableState tone="loading">{t("loading")}</TableState>}
+          {role.error && <TableState tone="error">{roleError(role.error, t, "control")}</TableState>}
+          {current && (current.policy
+            ? <ControlSummary policy={current.policy} draft={changed ? value : undefined} />
             : <p className="text-sm text-kumo-warning">{t("controlUnavailable")}</p>)}
-          {value && <div className="mt-4 grid gap-3">
-            <h3 className="text-sm font-medium">{t("controlPersonal")}</h3>
-            {controlOptions.map(([key, label]) => (
-              <Switch key={key} label={t(label)} checked={value[key]} disabled={save.isPending}
-                onCheckedChange={(checked) => setDraft({ ...value, [key]: checked })} />
-            ))}
+          {current && value && <div className="mt-4 grid min-w-0 gap-3">
+            <ControlFields personal value={value} mode={current.mode}
+              inherited={current.policy?.role?.enabled ? current.policy.role.info : undefined}
+              disabled={save.isPending || conflict}
+              onChange={(next) => { save.reset(); setDraft({ current, value: next }); }} />
             <p className="text-xs leading-5 text-kumo-subtle">{t("controlRolesHint")}</p>
           </div>}
         </DialogBody>
-        <DialogFooter error={save.error?.message}>
+        <DialogFooter error={roleError(save.error, t, "control")}>
           <Button variant="secondary" onClick={() => setOpen(false)} disabled={save.isPending}>{t("cancel")}</Button>
-          <Button variant="primary" onClick={() => { if (draft) save.mutate(draft); }} disabled={!changed || save.isPending} loading={save.isPending}>{t("save")}</Button>
+          {role.isError || conflict ? (
+            <Button variant="primary" disabled={role.isFetching} onClick={reload}>{t("refresh")}</Button>
+          ) : (
+            <Button variant="primary" disabled={!current || !changed || save.isPending} loading={save.isPending}
+              onClick={() => { if (draft && current) save.mutate(draft); }}>{t("save")}</Button>
+          )}
         </DialogFooter>
       </Dialog>
     </Dialog.Root>

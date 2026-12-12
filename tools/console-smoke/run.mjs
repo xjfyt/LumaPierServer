@@ -304,8 +304,11 @@ async function roles(browser, page) {
     await go(page, path);
     await button(page, "新建角色").click();
     await field(panel, "名称").fill(name);
-    if (scope === "control") await check(panel, "禁止文件传输").click();
-    else {
+    if (scope === "control") {
+      await check(panel, "禁止文件传输").click();
+      await check(panel, "禁止访问终端").click();
+      assert.equal(await panel.getByRole("checkbox").count(), 13);
+    } else {
       await field(panel, "权限范围").selectOption(scope);
       if (scope !== "audit") await check(panel, scope === "devices" ? devices : team).click();
     }
@@ -322,13 +325,16 @@ async function roles(browser, page) {
   await go(page, "users");
   await button(row(page, member.name), "主控权限").click();
   const current = panel.getByText("当前生效的限制", { exact: true }).locator("..").locator("dd");
-  assert.equal(await current.innerText(), "禁止文件传输");
+  const inherited = "禁止文件传输 · 禁止访问终端";
+  const combined = "禁止剪贴板 · " + inherited;
+  assert.equal(await current.innerText(), inherited);
+  assert.equal(await panel.getByRole("switch").count(), 13);
   await panel.getByRole("switch", { name: "禁止剪贴板" }).click();
-  await panel.getByText("禁止剪贴板 · 禁止文件传输", { exact: true }).waitFor();
-  assert.equal(await current.innerText(), "禁止文件传输");
+  await panel.getByText(combined, { exact: true }).waitFor();
+  assert.equal(await current.innerText(), inherited);
   await finish(page);
   await button(row(page, member.name), "主控权限").click();
-  assert.equal(await current.innerText(), "禁止剪贴板 · 禁止文件传输");
+  assert.equal(await current.innerText(), combined);
   await finish(page, "取消");
   await verifyMember(browser, true);
   await editPermissions(page, roles.find((item) => item.scope === "devices").name);
