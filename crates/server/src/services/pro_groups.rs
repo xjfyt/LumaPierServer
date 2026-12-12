@@ -2,10 +2,12 @@
 
 use entity::{device_group, group, peer, system_setting, user};
 use sea_orm::{
+    sea_query::Expr,
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr,
     EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use super::{
     connection_rules::{self, Rule, Rules, USER_GROUP},
@@ -242,6 +244,137 @@ pub(crate) async fn save(
     .await?;
     tx.commit().await?;
     Ok((id, name))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BatchMove {
+    group_id: i32,
+    members: Vec<Member>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    id: i32,
+    group_id: i32,
+}
+
+pub(crate) async fn movable_users(
+    db: &DatabaseConnection,
+    page: &[user::Model],
+) -> Result<HashSet<i32>, DbErr> {
+    if page.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids = super::delegated_admin::ordinary_users(db.get_database_backend())
+        .select_only()
+        .column(user::Column::Id)
+        .filter(user::Column::Id.is_in(page.iter().map(|row| row.id)))
+        .into_tuple::<i32>()
+        .all(db)
+        .await?;
+    Ok(ids.into_iter().collect())
+}
+
+pub(crate) async fn batch_move(
+    db: &DatabaseConnection,
+    actor: i32,
+    kind: i32,
+    BatchMove {
+        group_id,
+        mut members,
+    }: BatchMove,
+) -> Result<u64, DbErr> {
+    use peer::Column as Device;
+    use user::Column as Account;
+
+    if group_id < 0
+        || !(1..=100).contains(&members.len())
+        || members.iter().any(|m| m.id <= 0 || m.group_id < 0)
+    {
+        return Err(DbErr::Custom("GroupMoveInvalid".into()));
+    }
+    members.sort_unstable_by_key(|m| m.id);
+    if members.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        return Err(DbErr::Custom("GroupMoveInvalid".into()));
+    }
+    let tx = transaction(db, actor).await?;
+    let groups: HashSet<_> = members
+        .iter()
+        .map(|m| m.group_id)
+        .chain([group_id])
+        .filter(|id| *id > 0)
+        .collect();
+    if !groups.is_empty() {
+        let valid = if kind == USER_GROUP {
+            group::Entity::find()
+                .filter(group::Column::Id.is_in(groups.iter().copied()))
+                .count(&tx)
+                .await?
+        } else {
+            device_group::Entity::find()
+                .filter(device_group::Column::Id.is_in(groups.iter().copied()))
+                .count(&tx)
+                .await?
+        };
+        if valid != groups.len() as u64 {
+            return Err(DbErr::Custom("GroupMoveMissing".into()));
+        }
+    }
+    let ids = members.iter().map(|m| m.id);
+    let current = if kind == USER_GROUP {
+        super::delegated_admin::ordinary_users(tx.get_database_backend())
+            .select_only()
+            .columns([Account::Id, Account::GroupId])
+            .filter(Account::Id.is_in(ids))
+            .order_by_asc(Account::Id)
+            .lock_exclusive()
+            .into_tuple::<(i32, i32)>()
+            .all(&tx)
+            .await?
+    } else {
+        peer::Entity::find()
+            .select_only()
+            .columns([Device::RowId, Device::GroupId])
+            .filter(Device::RowId.is_in(ids))
+            .order_by_asc(Device::RowId)
+            .lock_exclusive()
+            .into_tuple::<(i32, i32)>()
+            .all(&tx)
+            .await?
+    };
+    if !current
+        .into_iter()
+        .eq(members.iter().map(|m| (m.id, m.group_id)))
+    {
+        return Err(DbErr::Custom("GroupMoveChanged".into()));
+    }
+    members.retain(|m| m.group_id != group_id);
+    let count = members.len() as u64;
+    if count != 0 {
+        let ids = members.iter().map(|m| m.id);
+        let result = if kind == USER_GROUP {
+            user::Entity::update_many()
+                .col_expr(Account::GroupId, Expr::value(group_id))
+                .col_expr(Account::UpdatedAt, Expr::value(now()))
+                .filter(Account::Id.is_in(ids))
+                .exec(&tx)
+                .await?
+        } else {
+            peer::Entity::update_many()
+                .col_expr(Device::GroupId, Expr::value(group_id))
+                .col_expr(Device::UpdatedAt, Expr::value(now()))
+                .filter(Device::RowId.is_in(ids))
+                .exec(&tx)
+                .await?
+        };
+        if result.rows_affected != count {
+            return Err(DbErr::Custom("GroupMoveChanged".into()));
+        }
+    }
+    tx.commit().await?;
+    Ok(count)
 }
 
 pub(crate) async fn assign_users(

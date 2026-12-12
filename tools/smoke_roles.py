@@ -212,6 +212,42 @@ def verify_roles(console):
     path = f"delegated/groups/{team_id}/users"
     users = actor.admin(path)
     _check(users["total"] == 1 and users["list"][0]["id"] == target_id, "Privileged users entered delegated list")
+    selectable = console.admin(f"user/list?group_id={team_id}")["list"]
+    _check([u["id"] for u in selectable if u["can_batch_group"]] == [target_id], "Protected account selectable")
+    move = {"group_id": 0, "members": [{"id": target_id, "group_id": team_id}]}
+    protected = dict(move, members=move["members"] + [{"id": protected_id, "group_id": team_id}])
+    _check(console.request("/api/admin/user/batch-group", protected, admin=True)["code"] == 101
+           and actor.admin(path)["total"] == 1, "Protected group move did not roll back")
+    _check(actor.request("/api/admin/user/batch-group", move, admin=True)["code"] == 401,
+           "Delegated operator moved accounts")
+    _check(console.admin("user/batch-group", move)["updated"] == 1 and actor.admin(path)["total"] == 0,
+           "Moved account retained delegated scope")
+    console.admin("user/batch-group", {"group_id": team_id, "members": [{"id": target_id, "group_id": 0}]})
+    _check(actor.admin(path)["total"] == 1, "Restored group member missing")
+
+    grant_path = f"connection-grants/{team_id}/{lab_id}"
+    preview = {"username": login["username"], "device_id": device["id"]}
+    console.admin(grant_path, method="PUT")
+    try:
+        _check(console.admin("connection-grants/preview", preview)["allowed"], "Missing initial group grant")
+        change = {"group_id": staging_id, "members": [{"id": row_id, "group_id": lab_id}]}
+        _check(actor.request("/api/admin/peer/batch-group", change, admin=True)["code"] == 401,
+               "Delegated operator used administrator batch route")
+        _check(console.admin("peer/batch-group", change)["updated"] == 1
+               and not console.admin("connection-grants/preview", preview)["allowed"],
+               "Moved device retained group permissions")
+        _check(console.request("/api/admin/peer/batch-group", change, admin=True)["code"] == 101,
+               "Stale device selection was accepted")
+        console.admin("peer/batch-group", {"group_id": lab_id, "members": [{"id": row_id, "group_id": staging_id}]})
+        _check(console.admin("connection-grants/preview", preview)["allowed"]
+               and console.find("peer", "id", device["id"])["user_id"] == target_id, "Device owner or grant changed")
+    finally:
+        console.admin(grant_path, method="DELETE")
+    for action in ("roles.device_group", "roles.user_group"):
+        logs = console.admin("console-audit/list?action=" + action)["list"]
+        _check({"success", "failed"} <= {row["result"] for row in logs}, "Missing group move audit")
+    print("PASS  administrator batch moves, stale selections, protected accounts, effective scope and audit", flush=True)
+
     denied = actor.request("/api/admin/" + path + "/status",
                            {"user_ids": [target_id, protected_id], "enabled": False},
                            method="PUT", admin=True)

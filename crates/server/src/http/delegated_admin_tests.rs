@@ -433,6 +433,104 @@ async fn assign(app: &Router, db: &DatabaseConnection) {
 }
 
 #[tokio::test]
+async fn user_batch_move_checks_roles_original_groups_and_delegated_visibility() {
+    let (db, app) = setup().await;
+    assign(&app, &db).await;
+    let path = "/api/admin/user/batch-group";
+    let (_, result) = request(&app, "GET", "/api/admin/user/list", 1, Value::Null).await;
+    let rows = &result["data"]["list"];
+    assert_eq!(rows[0]["can_batch_group"], false, "{result}");
+    assert_eq!(rows[1]["can_batch_group"], false);
+    assert_eq!(rows[2]["can_batch_group"], true);
+    let move_user = |id, previous| {
+        json!({"group_id":20, "members":[
+            {"id":3, "group_id":10}, {"id":id, "group_id":previous}
+        ]})
+    };
+    let (_, denied) = request(&app, "POST", path, 2, move_user(5, 10)).await;
+    assert_eq!(denied["code"], 401);
+    for invalid in [
+        move_user(1, 10),
+        move_user(2, 10),
+        move_user(3, 10),
+        move_user(4, 10),
+        move_user(900, 10),
+        json!({"group_id":900, "members":[{"id":3,"group_id":10}]}),
+        json!({"group_id":0,"members":[]}),
+        json!({"group_id":0,"members":vec![json!({"id":3,"group_id":10});101]}),
+    ] {
+        let (_, result) = request(&app, "POST", path, 1, invalid).await;
+        assert_eq!(result["code"], 101, "{result}");
+    }
+    let (_, before) = request(&app, "GET", GROUP_USERS, 2, Value::Null).await;
+    assert_eq!(before["data"]["total"], 3, "{before}");
+    let (_, saved) = request(&app, "POST", path, 1, move_user(5, 10)).await;
+    assert_eq!(saved["data"]["updated"], 2, "{saved}");
+    let (_, after) = request(&app, "GET", GROUP_USERS, 2, Value::Null).await;
+    assert_eq!(after["data"]["total"], 1);
+    assert_eq!(after["data"]["list"][0]["id"], 6);
+    let (_, history) = request(
+        &app,
+        "GET",
+        "/api/admin/console-audit/list?action=roles.user_group",
+        1,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(history["data"]["list"][0]["result"], "success");
+    assert_eq!(history["data"]["list"][1]["result"], "failed");
+}
+
+#[tokio::test]
+async fn device_batch_move_preserves_owners_and_rejects_stale_selections() {
+    use entity::{device_group, peer};
+    let (db, app) = setup().await;
+    let schema = Schema::new(DbBackend::Sqlite);
+    db.execute(DbBackend::Sqlite.build(&schema.create_table_from_entity(device_group::Entity)))
+        .await
+        .unwrap();
+    device_group::ActiveModel {
+        id: Set(8),
+        name: Set("Lab".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for (id, group_id) in [(1, 8), (2, 0)] {
+        peer::ActiveModel {
+            row_id: Set(id),
+            id: Set(format!("device-{id}")),
+            group_id: Set(group_id),
+            user_id: Set(5),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    let path = "/api/admin/peer/batch-group";
+    let change = |group, old| {
+        json!({"group_id":group,"members":[
+            {"id":1,"group_id":8},{"id":2,"group_id":old}
+        ]})
+    };
+    let (_, denied) = request(&app, "POST", path, 2, change(8, 0)).await;
+    assert_eq!(denied["code"], 401);
+    for invalid in [change(0, 8), change(99, 0)] {
+        let (_, result) = request(&app, "POST", path, 1, invalid).await;
+        assert_eq!(result["code"], 101);
+    }
+    let (_, moved) = request(&app, "POST", path, 1, change(8, 0)).await;
+    assert_eq!(moved["data"]["updated"], 1, "{moved}");
+    let (_, released) = request(&app, "POST", path, 1, change(0, 8)).await;
+    assert_eq!(released["data"]["updated"], 2, "{released}");
+    let devices = peer::Entity::find().all(&db).await.unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|p| p.group_id == 0 && p.user_id == 5));
+}
+
+#[tokio::test]
 async fn delegated_routes_filter_lists_and_check_every_target_before_status_updates() {
     let (db, app) = setup().await;
     let (_, body) = request(&app, "GET", SCOPES, 3, Value::Null).await;

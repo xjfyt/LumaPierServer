@@ -292,9 +292,9 @@ fn management_action(route: &str, method: &Method) -> Option<&'static str> {
         | (Method::PATCH, "/api/device-groups/:guid") => Some("device_groups.update"),
         (Method::POST, "/api/admin/group/update")
         | (Method::PATCH, "/api/user-groups/:guid") => Some("user_groups.update"),
-        (Method::POST, "/api/device-groups/:guid")
+        (Method::POST, "/api/device-groups/:guid" | "/api/admin/peer/batch-group")
         | (Method::DELETE, "/api/device-groups/:guid/devices") => Some("roles.device_group"),
-        (Method::POST, "/api/user-groups/:guid") => Some("roles.user_group"),
+        (Method::POST, "/api/user-groups/:guid" | "/api/admin/user/batch-group") => Some("roles.user_group"),
         (Method::POST, _) if route.starts_with("/api/admin/user/trusted-login-device/") => {
             Some("login_security.account")
         }

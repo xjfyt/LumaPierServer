@@ -217,6 +217,10 @@ async fn scoped_collection(
 }
 
 pub(super) fn ordinary_group_users(group_id: i32, backend: DbBackend) -> Select<user::Entity> {
+    ordinary_users(backend).filter(user::Column::GroupId.eq(group_id))
+}
+
+pub(super) fn ordinary_users(backend: DbBackend) -> Select<user::Entity> {
     let has_role = |prefix: &'static str| {
         let user_id = Expr::col((user::Entity, user::Column::Id));
         let key: SimpleExpr = if backend == DbBackend::MySql {
@@ -238,7 +242,6 @@ pub(super) fn ordinary_group_users(group_id: i32, backend: DbBackend) -> Select<
         )
         .to_owned();
     user::Entity::find()
-        .filter(user::Column::GroupId.eq(group_id))
         .filter(
             Condition::any()
                 .add(user::Column::IsAdmin.eq(false))

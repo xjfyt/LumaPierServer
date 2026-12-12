@@ -1223,6 +1223,10 @@ pub async fn user_list(
                 Ok(names) => names,
                 Err(_) => return resp::fail(101, "User groups unavailable"),
             };
+            let movable = match services::pro_groups::movable_users(&state.db, &r.list).await {
+                Ok(ids) => ids,
+                Err(_) => return resp::fail(101, "User list unavailable"),
+            };
             let mut list = Vec::with_capacity(r.list.len());
             for row in r.list {
                 let mut value = match serde_json::to_value(&row) {
@@ -1232,6 +1236,10 @@ pub async fn user_list(
                 value.insert(
                     "group_name".to_string(),
                     Value::from(names.get(&row.group_id).map(String::as_str).unwrap_or_default()),
+                );
+                value.insert(
+                    "can_batch_group".to_string(),
+                    Value::from(movable.contains(&row.id)),
                 );
                 value.insert(
                     "trusted_device_count".to_string(),
@@ -1278,6 +1286,55 @@ pub async fn user_list(
             list_json(list, r.page, r.total, r.page_size)
         }
         Err(e) => resp::fail(101, e.to_string()),
+    }
+}
+
+pub(crate) async fn user_batch_group(
+    State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
+    actor: AdminUser,
+    Json(input): Json<services::pro_groups::BatchMove>,
+) -> Response {
+    batch_group(
+        state,
+        lang,
+        actor,
+        services::connection_rules::USER_GROUP,
+        input,
+    )
+    .await
+}
+
+pub(crate) async fn peer_batch_group(
+    State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
+    actor: AdminUser,
+    Json(input): Json<services::pro_groups::BatchMove>,
+) -> Response {
+    batch_group(
+        state,
+        lang,
+        actor,
+        services::connection_rules::DEVICE_GROUP,
+        input,
+    )
+    .await
+}
+
+async fn batch_group(
+    state: AppState,
+    lang: String,
+    actor: AdminUser,
+    kind: i32,
+    input: services::pro_groups::BatchMove,
+) -> Response {
+    match services::pro_groups::batch_move(&state.db, actor.user.id, kind, input).await {
+        Ok(updated) => resp::success(json!({"updated":updated})),
+        Err(sea_orm::DbErr::Custom(key)) => resp::fail(101, state.tr(&lang, &key)),
+        Err(error) => {
+            tracing::warn!(%error, "Unable to move group members");
+            resp::fail(101, state.tr(&lang, "OperationFailed"))
+        }
     }
 }
 

@@ -377,6 +377,7 @@ fn admin_routes() -> Router<AppState> {
         .route("/api/admin/user/create", post(admin::user_create))
         .route("/api/admin/user/invite", post(pro_api::console_invite))
         .route("/api/admin/user/update", post(admin::user_update))
+        .route("/api/admin/user/batch-group", post(admin::user_batch_group))
         .route("/api/admin/user/delete", post(admin::user_delete))
         .route("/api/admin/user/changePwd", post(admin::user_change_pwd))
         .route(
@@ -527,6 +528,7 @@ fn admin_routes() -> Router<AppState> {
         )
         .route("/api/admin/peer/create", post(admin::peer_create))
         .route("/api/admin/peer/update", post(admin::peer_update))
+        .route("/api/admin/peer/batch-group", post(admin::peer_batch_group))
         .route("/api/admin/peer/delete", post(admin::peer_delete))
         .route(
             "/api/admin/peer/batchDelete",
