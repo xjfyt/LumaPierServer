@@ -1,7 +1,9 @@
 import { roleMessages } from "../features/roles/messages";
+import { diagnosticMessages } from "./diagnostics";
 // Keys must match the English dictionary in ../i18n.ts.
 export const ru: Record<string, string> = {
   ...roleMessages.ru,
+  ...diagnosticMessages.ru,
   ldapSettingsTab: "LDAP",
   ldapSettingsTabHint: "Вход через каталог",
   ldapConnection: "Подключение к каталогу",

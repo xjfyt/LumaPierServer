@@ -113,6 +113,34 @@ async function verifyBackup(page, bytes) {
   console.log("PASS  verified PostgreSQL backup shown read-only without paths or credentials");
 }
 
+async function verifyStorage(page) {
+  stage = "PostgreSQL and application storage diagnostics";
+  await go(page, "diagnostics");
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/admin/diagnostics/run"),
+    button(page, "运行诊断").click(),
+  ]);
+  const { data } = await response.json();
+  const { database_bytes, threshold_mib, volumes } = data.capacity;
+  assert.ok(Number.isSafeInteger(database_bytes) && database_bytes > 0 && threshold_mib > 0);
+  assert.deepEqual(volumes.map((v) => v.kind).sort(), ["api", "configuration", "recordings", "runtime", "signal", "uploads"]);
+  for (const v of volumes) {
+    assert.ok(Number.isSafeInteger(v.available_bytes) && v.available_bytes >= 0 && v.total_bytes > 0);
+    assert.equal(v.status, v.available_bytes < threshold_mib * 1048576 ? "low" : "ok");
+  }
+  const low = volumes.some((v) => v.status === "low");
+  assert.equal(data.checks.find((c) => c.key === "storage_capacity")?.status, low ? "warning" : "ok");
+  const section = page.locator("section").filter({ has: page.getByRole("heading", { name: "存储容量", exact: true }) });
+  await section.getByText("PostgreSQL 数据库占用", { exact: true }).waitFor();
+  assert.equal(await section.locator("details[open]").count(), low ? 1 : 0);
+  if (!low) await section.locator("summary").click();
+  assert.equal(await section.locator("li:visible").count(), volumes.length);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await section.evaluate((s) => s.scrollWidth <= s.clientWidth + 2));
+  await page.setViewportSize({ width: 1440, height: 960 });
+  console.log("PASS  PostgreSQL size and storage capacity, six directories, low space:", low);
+}
+
 async function grants(page) {
   stage = "user and groups";
   const panel = dialog(page);
@@ -251,8 +279,25 @@ async function audits(page) {
     assert.ok(lines[0].includes("created_at_utc"));
     if (path === "console-audit" || path === "login_log") assert.ok(lines.length > 1);
     await csv.delete();
+    if (path === "console-audit" || path === "login_log") {
+      const [download, selected] = await Promise.all([
+        page.waitForEvent("download"),
+        page.waitForRequest((req) => new URL(req.url()).pathname === "/api/admin/" + path + "/export"),
+        page.getByRole("button", { name: /^导出本页/ }).click(),
+      ]);
+      const params = new URL(selected.url()).searchParams;
+      assert.ok(params.get("ids"));
+      for (const key of ["from", "to"]) assert.equal(params.get(key), query.get(key));
+      const contents = [];
+      for await (const chunk of await download.createReadStream()) contents.push(chunk);
+      const ids = Buffer.concat(contents).toString("utf8").trim().split(/\r?\n/).slice(1)
+        .map((line) => /^"?(\d+)"?,/.exec(line)?.[1]);
+      assert.deepEqual(ids, params.get("ids").split(","));
+      assert.ok(download.suggestedFilename().endsWith("-page-1.csv"));
+      await download.delete();
+    }
   }
-  console.log("PASS  date-filtered CSV exports for all five audit views");
+  console.log("PASS  five date-filtered CSV exports and exact current-page login and management logs");
 }
 
 async function invite(page) {
@@ -307,7 +352,10 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: chrome });
   const page = await newPage(browser);
   await initialize(page);
-  if (process.env.LUMAPIER_QA_BACKUP_BYTES) await verifyBackup(page, process.env.LUMAPIER_QA_BACKUP_BYTES);
+  if (process.env.LUMAPIER_QA_BACKUP_BYTES) {
+    await verifyBackup(page, process.env.LUMAPIER_QA_BACKUP_BYTES);
+    await verifyStorage(page);
+  }
   await grants(page);
   await verifyMember(browser, false);
   await roles(browser, page);

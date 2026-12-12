@@ -15,11 +15,13 @@ import { TableScrollRegion } from "../components/TableScrollRegion";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { apiPost } from "../lib/api";
 import { formatDateTime } from "../lib/dateFormat";
+import { StorageCapacity, capacityStatus, type Capacity } from "./StorageCapacity";
 
 type DiagnosticStatus = "ok" | "warning" | "error";
 
 interface DiagnosticsReport {
   generated_at: string;
+  capacity?: Capacity;
   summary: {
     ok: number;
     warning: number;
@@ -115,10 +117,13 @@ export function DiagnosticsPage() {
                     <Table.Cell>
                       <StatusPill status={check.status} />
                     </Table.Cell>
-                    <Table.Cell className="font-medium">{check.label}</Table.Cell>
+                    <Table.Cell className="font-medium">
+                      {check.key === "storage_capacity" ? t("capacity") : check.label}
+                    </Table.Cell>
                     <Table.Cell>
                       <span className="block min-w-72 max-w-3xl whitespace-normal text-sm">
-                        {check.message}
+                        {check.key === "storage_capacity" && data.capacity
+                          ? t(`capacity_${capacityStatus(data.capacity)}`) : check.message}
                       </span>
                     </Table.Cell>
                     <Table.Cell className="font-mono text-xs tabular-nums">
@@ -131,6 +136,7 @@ export function DiagnosticsPage() {
           </TableScrollRegion>
         )}
       </section>
+      {data?.capacity && <StorageCapacity capacity={data.capacity} />}
     </div>
   );
 }

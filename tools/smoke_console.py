@@ -97,6 +97,22 @@ class Console:
             check(summary in ({"status": "unconfigured"}, {"status": "missing"}),
                   "Expected a new PostgreSQL database without a completed backup")
             print("PASS  PostgreSQL backup status on an empty deployment", flush=True)
+            report = self.admin("diagnostics/run", {})
+            if "capacity" in report:
+                capacity = report["capacity"]
+                check(capacity["database_bytes"] > 0, "Missing PostgreSQL database size")
+                volumes = capacity["volumes"]
+                check({v["kind"] for v in volumes} ==
+                      {"api", "signal", "configuration", "recordings", "uploads", "runtime"},
+                      "Missing mounted directory")
+                for volume in volumes:
+                    available = volume["available_bytes"]
+                    expected = "low" if available < capacity["threshold_mib"] * 1024 ** 2 else "ok"
+                    check(set(volume) == {"kind", "available_bytes", "total_bytes", "status"}
+                          and 0 <= available <= volume["total_bytes"] and volume["status"] == expected,
+                          "Invalid application capacity report")
+                check(len(report["checks"]) == sum(report["summary"].values()), "Wrong diagnostics count")
+                print("PASS  PostgreSQL database size and free space on six application mounts", flush=True)
         zone = ZoneInfo(self.admin("config/admin")["audit_timezone"])
         before = datetime.now(zone).date()
         activity = self.admin("overview")["activity"]

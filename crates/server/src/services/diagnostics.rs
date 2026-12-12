@@ -11,11 +11,15 @@ use tokio::time::{timeout, Duration};
 use crate::config::Config;
 use crate::support::webclient_config::WebClientConfig;
 
+mod storage;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DiagnosticsReport {
     pub generated_at: String,
     pub summary: DiagnosticsSummary,
     pub checks: Vec<DiagnosticCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capacity: Option<storage::Capacity>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,12 +64,14 @@ pub async fn run(
             "Relay command port", normalize_port(config.admin.relay_server_port)),
     );
     checks.extend([id, relay]);
+    let capacity = storage::inspect(db, &mut checks).await;
 
     let summary = summarize(&checks);
     DiagnosticsReport {
         generated_at: chrono::Utc::now().to_rfc3339(),
         summary,
         checks,
+        capacity,
     }
 }
 

@@ -18,9 +18,11 @@ import { ru } from "./locales/ru";
 import { enrollmentMessages } from "./features/enrollment/messages";
 import { webGuestMessages } from "./features/web-guests/messages";
 import { roleMessages } from "./features/roles/messages";
+import { diagnosticMessages } from "./locales/diagnostics";
 
 const en: Record<string, string> = {
   ...roleMessages.en,
+  ...diagnosticMessages.en,
   ldapSettingsTab: "LDAP",
   ldapSettingsTabHint: "Directory sign-in",
   ldapConnection: "Directory connection",
@@ -1142,6 +1144,7 @@ const en: Record<string, string> = {
 
 const zhCN: Record<string, string> = {
   ...roleMessages["zh-CN"],
+  ...diagnosticMessages["zh-CN"],
   ldapSettingsTab: "LDAP",
   ldapSettingsTabHint: "目录登录",
   ldapConnection: "目录连接",
