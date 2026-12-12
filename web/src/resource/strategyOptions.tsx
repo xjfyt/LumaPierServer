@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@cloudflare/kumo/components/input";
 import { Check, Minus, X } from "@phosphor-icons/react";
+import { parseStrategyOptionsValue } from "./strategyForm";
 
 type StrategyOptionMap = Record<string, string>;
 
@@ -338,38 +339,13 @@ const STRATEGY_OPTION_BY_KEY = new Map(
   ]),
 );
 
-export function parseStrategyOptionsValue(value: unknown): StrategyOptionMap {
-  if (value === null || value === undefined) return {};
-  if (typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .map(([key, raw]) => [key.trim(), valueToString(raw)] as const)
-        .filter(([key, raw]) => key !== "" && raw !== null)
-        .map(([key, raw]) => [key, raw ?? ""]),
-    );
-  }
-  const raw = String(value).trim();
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return parseStrategyOptionsValue(parsed);
-  } catch {
-    return Object.fromEntries(
-      raw
-        .split(",")
-        .map((pair) => pair.split("=", 2))
-        .filter((pair): pair is [string, string] => pair.length === 2)
-        .map(([key, optionValue]) => [key.trim(), optionValue.trim()])
-        .filter(([key]) => key !== ""),
-    );
-  }
-}
-
 export function renderStrategyOptionsSummary(
   value: unknown,
   t: (key: string) => string,
 ): ReactNode {
-  const entries = Object.entries(parseStrategyOptionsValue(value)).filter(
+  const options = parseStrategyOptionsValue(value);
+  if (!options) return <span className="text-kumo-danger">{t("strategyUnreadable")}</span>;
+  const entries = Object.entries(options).filter(
     ([key, optionValue]) => STRATEGY_OPTION_BY_KEY.has(key) && optionValue !== "",
   );
   if (entries.length === 0) return "—";
@@ -420,6 +396,14 @@ export function StrategyOptionsInput({
 }) {
   const { t } = useTranslation();
   const options = parseStrategyOptionsValue(value);
+  if (!options) {
+    return (
+      <div role="alert" className="rounded-lg border border-kumo-line p-3 text-sm">
+        <p className="font-medium">{label}</p>
+        <p className="mt-1 text-kumo-danger">{t("strategyUnreadableHint")}</p>
+      </div>
+    );
+  }
   const configuredCount = Object.entries(options).filter(
     ([key, value]) => STRATEGY_OPTION_BY_KEY.has(key) && value !== "",
   ).length;
@@ -696,15 +680,6 @@ function StrategyOptionControl({
       )}
     </div>
   );
-}
-
-function valueToString(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  return null;
 }
 
 function optionValueLabel(

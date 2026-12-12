@@ -683,7 +683,8 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         name: "strategy_id",
         label: "strategyId",
         type: "relation",
-        relation: STRATEGY_RELATION,
+        relation: { ...STRATEGY_RELATION, includeEmptyOption: false },
+        hint: "strategyAssignmentHint",
         defaultValue: 0,
       },
       {

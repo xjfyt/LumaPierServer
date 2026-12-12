@@ -33,10 +33,8 @@ import {
   formatDateTime,
   formatUnixSeconds,
 } from "../lib/dateFormat";
-import {
-  parseStrategyOptionsValue,
-  StrategyOptionsInput,
-} from "./strategyOptions";
+import { StrategyOptionsInput } from "./strategyOptions";
+import { parseStrategyOptionsValue, strategyChanges } from "./strategyForm";
 import type { FieldDef, ResourceConfig } from "./types";
 import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
@@ -113,9 +111,6 @@ function normalizeFormPayload(cfg: ResourceConfig, source: Record<string, unknow
         ).trim();
         payload[field.name] = tagColorFromName(seed || "tag");
       }
-    }
-    if (field.type === "strategy_options") {
-      payload[field.name] = parseStrategyOptionsValue(payload[field.name]);
     }
     if (field.type === "expiration") {
       payload[field.name] = expirationValueToTimestamp(payload[field.name]);
@@ -234,6 +229,7 @@ export function ResourcePage({
   const [userEditTab, setUserEditTab] = useState<"details" | "password">("details");
   const [savedUserEmail, setSavedUserEmail] = useState("");
   const [form, setForm] = useState<Record<string, unknown>>({});
+  const [originalStrategy, setOriginalStrategy] = useState<Record<string, unknown>>({});
   const [oneTimeSecret, setOneTimeSecret] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(
     null,
@@ -243,6 +239,14 @@ export function ResourcePage({
   const missingScopes = cfg.fields.some((field) =>
     field.type === "scope_tags" && stringArrayValue(form[field.name]).length === 0,
   );
+  const strategyPatch = open && editing && cfg.name === "strategies" ? strategyChanges(originalStrategy, form) : null;
+  const invalidExtra = cfg.name === "strategies" && Object.hasOwn(strategyPatch ?? form, "extra") &&
+    !parseStrategyOptionsValue(form.extra);
+  const incompleteAssignment = cfg.name === "strategy_assignments" &&
+    (!Number.isInteger(form.strategy_id) || Number(form.strategy_id) <= 0 ||
+      (form.target_type !== "default" && !String(form.target_id ?? "").trim()));
+  const saveBlocked = missingScopes || invalidExtra || incompleteAssignment ||
+    (strategyPatch !== null && Object.keys(strategyPatch).length === 0);
 
   const openCreate = () => {
     save.reset();
@@ -260,14 +264,16 @@ export function ResourcePage({
     setUserEditTab("details");
     setSavedUserEmail(typeof row.email === "string" ? row.email.trim() : "");
     setEditingId(row[idField]);
-    setForm({ ...initialForm(cfg, row), [idField]: row[idField] });
+    const initial = { ...initialForm(cfg, row), [idField]: row[idField] };
+    if (cfg.name === "strategies") setOriginalStrategy(initial);
+    setForm(initial);
     setOpen(true);
   };
 
   const save = useMutation({
     mutationFn: async () => {
       const url = editing ? `${cfg.api}/update` : `${cfg.api}/create`;
-      const rawPayload = editing ? { ...form, [idField]: editingId } : form;
+      const rawPayload = editing ? { ...(strategyPatch ?? form), [idField]: editingId } : form;
       const payload = normalizeFormPayload(cfg, rawPayload);
       return await apiPost<Record<string, unknown>>(url, payload);
     },
@@ -512,7 +518,7 @@ export function ResourcePage({
               ) : (
                 <form className="flex min-h-0 flex-col" onSubmit={(event) => {
                   event.preventDefault();
-                  if (!save.isPending && !missingScopes) save.mutate();
+                  if (!save.isPending && !saveBlocked) save.mutate();
                 }}>
                   <DialogBody>
                     <div className="grid gap-4 sm:grid-cols-2">
@@ -561,7 +567,7 @@ export function ResourcePage({
                   </DialogBody>
                   <DialogFooter
                     error={
-                      save.error
+                      invalidExtra ? t("strategyInvalidExtra") : save.error
                         ? (save.error as Error).message || t("operationFailed")
                         : undefined
                     }
@@ -569,7 +575,7 @@ export function ResourcePage({
                     <Button variant="secondary" disabled={save.isPending} onClick={() => setOpen(false)}>
                       {t("cancel")}
                     </Button>
-                    <Button variant="primary" type="submit" loading={save.isPending} disabled={save.isPending || missingScopes}>
+                    <Button variant="primary" type="submit" loading={save.isPending} disabled={save.isPending || saveBlocked}>
                       {t("save")}
                     </Button>
                   </DialogFooter>
