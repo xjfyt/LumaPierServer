@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bootstrap,
-    config::{Config, RecordStorage, DB_TYPE_SQLITE, RECORD_STORAGE_S3, RECORD_STORAGE_WEBDAV},
+    config::{
+        Config, RecordStorage, DB_TYPE_POSTGRESQL, DB_TYPE_SQLITE, RECORD_STORAGE_S3,
+        RECORD_STORAGE_WEBDAV,
+    },
 };
 
 const LOCK: &str = "data/.remote-backup.lock";
@@ -157,12 +160,52 @@ struct Run {
 
 #[derive(Serialize)]
 pub(crate) struct View {
+    database: &'static str,
+    deployment_backup: Option<DeploymentBackup>,
     sqlite: bool,
     interval_hours: u32,
     age_recipient: String,
     running: bool,
     targets: Vec<Delivery>,
     last_run: Option<Run>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum DeploymentBackup {
+    Unconfigured,
+    Missing,
+    Unreadable,
+    Verified { finished_at: DateTime<Utc>, bytes: u64 },
+}
+
+impl DeploymentBackup {
+    fn read(path: &Path) -> Self {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Summary {
+            finished_at: DateTime<Utc>,
+            bytes: u64,
+        }
+
+        let metadata = match path.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::Missing,
+            Err(_) => return Self::Unreadable,
+        };
+        if !metadata.is_file() || metadata.len() > 1024 {
+            return Self::Unreadable;
+        }
+        match fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+        {
+            Some(Summary { finished_at, bytes }) if bytes > 0 => {
+                Self::Verified { finished_at, bytes }
+            }
+            _ => Self::Unreadable,
+        }
+    }
 }
 
 fn lock() -> io::Result<File> {
@@ -217,7 +260,15 @@ fn configured_targets(settings: &Settings) -> Vec<Delivery> {
 }
 
 pub(crate) fn view(config: &Config, settings: &Settings) -> anyhow::Result<View> {
-    let sqlite = bootstrap::database_type(config) == DB_TYPE_SQLITE;
+    let database = bootstrap::database_type(config);
+    let sqlite = database == DB_TYPE_SQLITE;
+    let deployment_backup = (database == DB_TYPE_POSTGRESQL).then(|| {
+        if std::env::var_os("LUMAPIER_DEPLOYMENT_BACKUP").as_deref() == Some("1".as_ref()) {
+            DeploymentBackup::read(Path::new("runtime/deployment-backup.json"))
+        } else {
+            DeploymentBackup::Unconfigured
+        }
+    });
     let (running, mut last_run) = if sqlite {
         let lock = lock()?;
         match fs2::FileExt::try_lock_shared(&lock) {
@@ -244,6 +295,8 @@ pub(crate) fn view(config: &Config, settings: &Settings) -> anyhow::Result<View>
         }
     }
     Ok(View {
+        database,
+        deployment_backup,
         sqlite,
         interval_hours: settings.interval_hours,
         age_recipient: settings.age_recipient.clone(),
@@ -545,6 +598,33 @@ fn checksum(path: &Path) -> anyhow::Result<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_backup_summary_distinguishes_missing_invalid_and_verified() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("deployment-backup.json");
+        let read = || serde_json::to_value(DeploymentBackup::read(&path)).unwrap();
+        assert_eq!(read(), serde_json::json!({"status": "missing"}));
+        for data in [
+            r#"{"finished_at":"invalid","bytes":1}"#,
+            r#"{"finished_at":"2026-12-12T12:00:00Z","bytes":0}"#,
+            r#"{"finished_at":"2026-12-12T12:00:00Z","bytes":1,"path":"private"}"#,
+        ] {
+            fs::write(&path, data).unwrap();
+            assert_eq!(read(), serde_json::json!({"status": "unreadable"}));
+        }
+        fs::write(
+            &path,
+            r#"{"finished_at":"2026-12-12T12:00:00Z","bytes":123}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read(),
+            serde_json::json!({
+                "status":"verified", "finished_at":"2026-12-12T12:00:00Z", "bytes":123
+            })
+        );
+    }
 
     #[test]
     fn remote_archive_requires_public_key_and_can_be_decrypted_with_matching_identity() {

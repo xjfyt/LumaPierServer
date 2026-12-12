@@ -52,6 +52,7 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 - `prepare.sh` 生成随机 JWT、准入共享值、数据库管理和应用口令。应用使用普通 PostgreSQL 角色 `lumapier`，与数据库管理账号分开。已初始化实例直接改环境文件不会更新数据库内密码。
 - `state/conf/config.yaml` 由首次启动复制。环境变量 `RUSTDESK_API_*` 覆盖对应标量。Compose 明确指定 PostgreSQL。直接运行上游二进制和 `docker-compose.legacy.yaml` 保留独立开发用途的 SQLite 默认值。
+- Compose 设置 `LUMAPIER_DEPLOYMENT_BACKUP=1`，由应用读取挂载的运行目录中的[备份摘要](../05-maintenance/01-recovery.md)。此开关不配置调度，归档目录始终在应用挂载范围外。
 - `state/signal` 中的公钥可供管理员分发。私钥、`state/api`、`state/postgres`、备份和 `.env` 一起保护。下载源包放 `client/`，以只读方式挂载，另行保管。
 - 强制登录、加密信令、关闭开放注册和访客是当前部署默认值。旧版设备上报兼容开关适合隔离试用。面对不受信网络时先配置设备部署与审批策略，核对既有客户端可用性，再收紧旧版上报。
 

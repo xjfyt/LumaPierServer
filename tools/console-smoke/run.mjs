@@ -90,6 +90,29 @@ async function initialize(page) {
   console.log("PASS  administrator setup and welcome");
 }
 
+async function verifyBackup(page, bytes) {
+  stage = "PostgreSQL backup status";
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/admin/backups" && r.request().method() === "GET"),
+    go(page, "settings?tab=backups"),
+  ]);
+  const { data } = await response.json();
+  assert.equal(data.database, "postgresql");
+  assert.equal(data.sqlite, false);
+  const summary = data.deployment_backup;
+  assert.deepEqual(Object.keys(summary).sort(), ["bytes", "finished_at", "status"]);
+  assert.equal(summary.status, "verified");
+  assert.equal(summary.bytes, Number(bytes));
+  assert.ok(Number.isFinite(Date.parse(summary.finished_at)));
+  const section = page.locator("#remote-backup");
+  await section.getByText("上次备份已校验", { exact: true }).waitFor();
+  assert.equal(await section.locator("time").getAttribute("datetime"), summary.finished_at);
+  assert.ok((await section.innerText()).includes(new Intl.NumberFormat("zh-CN").format(summary.bytes)));
+  assert.equal(await section.getByRole("button").count(), 1);
+  await button(section, "刷新").waitFor();
+  console.log("PASS  verified PostgreSQL backup shown read-only without paths or credentials");
+}
+
 async function grants(page) {
   stage = "user and groups";
   const panel = dialog(page);
@@ -284,6 +307,7 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: chrome });
   const page = await newPage(browser);
   await initialize(page);
+  if (process.env.LUMAPIER_QA_BACKUP_BYTES) await verifyBackup(page, process.env.LUMAPIER_QA_BACKUP_BYTES);
   await grants(page);
   await verifyMember(browser, false);
   await roles(browser, page);

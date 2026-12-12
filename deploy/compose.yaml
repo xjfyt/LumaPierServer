@@ -40,6 +40,7 @@ services:
         condition: service_healthy
     environment:
       RUSTDESK_API_DB_TYPE: postgresql
+      LUMAPIER_DEPLOYMENT_BACKUP: "1"
       RUSTDESK_API_POSTGRESQL_HOST: postgres
       RUSTDESK_API_POSTGRESQL_PORT: "5432"
       RUSTDESK_API_POSTGRESQL_DBNAME: lumapier

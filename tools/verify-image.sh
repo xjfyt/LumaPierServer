@@ -79,10 +79,32 @@ verify_counts() {
 }
 before=$(verify_counts)
 [[ $before =~ ^[1-9][0-9]*(\|[1-9][0-9]*){4}$ ]]
+mkdir -m 700 -p backups
+(
+    flock -n 9
+    if message=$(bash backup.sh 9<&- 2>&1); then
+        echo "Competing backup was not refused" >&2
+        exit 1
+    fi
+    [[ $message == 'Another backup is running.' ]]
+) 9<backups
+[[ ! -e state/log/deployment-backup.json ]]
 bash backup.sh
 archive=(backups/*.tar.gz)
 [[ ${#archive[@]} == 1 ]]
+python3 - "${archive[0]}" <<'PY'
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+summary = json.loads(Path("state/log/deployment-backup.json").read_text())
+assert set(summary) == {"finished_at", "bytes"}
+assert datetime.fromisoformat(summary["finished_at"]).tzinfo == timezone.utc
+assert summary["bytes"] == Path(sys.argv[1]).stat().st_size > 0
+print('PASS  PostgreSQL backup checksum, completion time and archive size')
+PY
 python3 restore.py "${archive[0]}" "$work/restored"
+[[ ! -e "$work/restored/state/log/deployment-backup.json" ]]
 cmp state/signal/id_ed25519.pub "$work/restored/state/signal/id_ed25519.pub"
 cleanup
 trap - EXIT
@@ -105,7 +127,10 @@ if [[ $arch == amd64 ]]; then
     bash prepare.sh 127.0.0.1 127.0.0.1 331
     trap cleanup EXIT
     docker compose up --pull never -d --wait --wait-timeout 120
+    bash backup.sh
+    backup_bytes=$(stat -c %s backups/*.tar.gz)
     mail=$(docker run -d --rm --network lumapier-331_default --network-alias lumapier-qa-mail \
         --publish 127.0.0.1:38025:8025 "$mailpit")
-    LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node "$repo/tools/console-smoke/run.mjs"
+    LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 LUMAPIER_QA_BACKUP_BYTES="$backup_bytes" \
+        node "$repo/tools/console-smoke/run.mjs"
 fi

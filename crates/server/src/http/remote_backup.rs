@@ -5,11 +5,15 @@ use crate::{services::remote_backup, state::AppState};
 use super::{middleware::AdminUser, response as resp};
 
 pub(crate) async fn status(State(state): State<AppState>, _admin: AdminUser) -> Response {
-    let result = remote_backup::effective_settings(
-        &state.config,
-        state.record_storage_config.profiles_path(),
-    )
-    .and_then(|settings| remote_backup::view(&state.config, &settings));
+    let result = tokio::task::spawn_blocking(move || {
+        let settings = remote_backup::effective_settings(
+            &state.config,
+            state.record_storage_config.profiles_path(),
+        )?;
+        remote_backup::view(&state.config, &settings)
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.into()));
     match result {
         Ok(view) => resp::no_store(resp::success(view)),
         Err(error) => {

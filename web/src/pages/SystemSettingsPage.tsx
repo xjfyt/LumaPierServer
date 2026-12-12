@@ -439,7 +439,7 @@ export function SystemSettingsPage() {
     { value: "email", label: t("settingsTabEmail") },
     { value: "ldap", label: t("ldapSettingsTab") },
     { value: "features", label: t("selfSignedFeatureTab") },
-    { value: "backups", label: t("automaticBackup") },
+    { value: "backups", label: t("databaseBackups") },
   ];
   const activeTab = tabs.find(({ value }) => value === params.get("tab"))?.value ?? "site";
 

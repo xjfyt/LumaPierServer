@@ -1,16 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@cloudflare/kumo/components/badge";
-import { Button, LinkButton } from "@cloudflare/kumo/components/button";
+import { Button } from "@cloudflare/kumo/components/button";
 import { useTranslation } from "react-i18next";
 import { InlineMessage } from "../components/InlineMessage";
 import { apiGet, apiPost } from "../lib/api";
-import { backupStatusKey, storagePath } from "../lib/storageProfiles";
+import { backupStatusKey } from "../lib/storageProfiles";
 import { BackupStorageSelection } from "./BackupStorageSelection";
+import { DeploymentBackupPanel, type DeploymentBackup } from "./DeploymentBackupPanel";
 import { formatDateTime } from "../lib/dateFormat";
 
 type Target = { name: string; kind: "s3" | "webdav"; outcome: "pending" | "uploaded" | "failed" | "interrupted"; detail?: string };
 type Status = {
   sqlite: boolean;
+  database?: "postgresql" | "mysql" | "sqlite";
+  deployment_backup?: DeploymentBackup | null;
   interval_hours: number;
   age_recipient: string;
   running: boolean;
@@ -60,42 +63,56 @@ export function RemoteBackupPanel({ timeZone }: { timeZone?: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey }),
   });
   const data = status.data;
-  const run = data?.last_run;
-  const sameTargets = run && data && data.targets.length === run.targets.length &&
+  if (status.isPending) return <p role="status" className="text-sm text-kumo-subtle">{t("loading")}</p>;
+  if (!data || (status.isError && !data.sqlite)) {
+    return (
+      <div className="space-y-3">
+        <InlineMessage tone="error">{t("backupStatusUnavailable")}</InlineMessage>
+        <Button type="button" variant="secondary" disabled={status.isFetching} onClick={() => void status.refetch()}>
+          {t("retryLoad")}
+        </Button>
+      </div>
+    );
+  }
+  if (data.database === "postgresql") {
+    return (
+      <DeploymentBackupPanel summary={data.deployment_backup} timeZone={timeZone}
+        refreshing={status.isFetching} refresh={() => void status.refetch()} />
+    );
+  }
+  if (!data.sqlite || data.database === "mysql") {
+    return (
+      <section id="remote-backup" className="space-y-2 rounded-lg border border-kumo-line bg-kumo-elevated p-4">
+        <h2 className="text-lg font-semibold">{data.database === "mysql" && "MySQL · "}{t("databaseBackups")}</h2>
+        <p className="text-sm text-kumo-subtle">{t("remoteBackupSqliteOnly")}</p>
+      </section>
+    );
+  }
+  const run = data.last_run;
+  const sameTargets = run && data.targets.length === run.targets.length &&
     data.targets.every((target, index) => target.name === run.targets[index].name && target.kind === run.targets[index].kind);
 
   return (
     <div className="grid gap-4">
-      {data?.sqlite && <BackupStorageSelection interval={data.interval_hours} recipient={data.age_recipient} />}
+      <BackupStorageSelection interval={data.interval_hours} recipient={data.age_recipient} />
       <section id="remote-backup" className="grid min-w-0 gap-4 rounded-lg border border-kumo-line bg-kumo-elevated p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold">{t("remoteBackupTitle")}</h2>
             <p className="mt-1 max-w-3xl text-sm leading-6 text-kumo-subtle">{t("remoteBackupScope")}</p>
           </div>
-          <Button type="button" className="max-sm:min-h-11" loading={start.isPending || data?.running}
-            disabled={!data?.sqlite || !data.age_recipient || !data.targets.length || data.running || start.isPending}
-            onClick={() => start.mutate()}>{t(data?.running ? "remoteBackupRunning" : "remoteBackupRun")}</Button>
+          <Button type="button" className="max-sm:min-h-11" loading={start.isPending || data.running}
+            disabled={!data.age_recipient || !data.targets.length || data.running || start.isPending}
+            onClick={() => start.mutate()}>{t(data.running ? "remoteBackupRunning" : "remoteBackupRun")}</Button>
         </div>
-        {status.isPending && <p role="status" className="text-sm text-kumo-subtle">{t("loading")}</p>}
         {(status.isError || start.isError) && <InlineMessage tone="error">{t("remoteBackupError")}</InlineMessage>}
-        {data && !data.sqlite && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-kumo-subtle">{t("remoteBackupSqliteOnly")}</p>
-            <LinkButton variant="secondary" href={`#${storagePath}`}>{t("storageConfiguration")}</LinkButton>
-          </div>
-        )}
-        {data?.sqlite && !!data.targets.length && !data.age_recipient && (
+        {!!data.targets.length && !data.age_recipient && (
           <p className="text-sm text-kumo-subtle">{t("backupEncryptionRequired")}</p>
         )}
-        {data?.sqlite && (
-          <>
-            <p className="text-sm text-kumo-subtle">
-              {data.targets.length ? t(data.age_recipient && data.interval_hours ? "remoteBackupSchedule" : "remoteBackupManual", { hours: data.interval_hours }) : t("remoteBackupSetup")}
-            </p>
-            {!!data.targets.length && !sameTargets && <TargetList targets={data.targets} />}
-          </>
-        )}
+        <p className="text-sm text-kumo-subtle">
+          {data.targets.length ? t(data.age_recipient && data.interval_hours ? "remoteBackupSchedule" : "remoteBackupManual", { hours: data.interval_hours }) : t("remoteBackupSetup")}
+        </p>
+        {!!data.targets.length && !sameTargets && <TargetList targets={data.targets} />}
         {run && (
           <div className="grid gap-2 border-t border-kumo-line pt-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">

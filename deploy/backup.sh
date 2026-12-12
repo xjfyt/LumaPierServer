@@ -4,21 +4,31 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 [[ -s .env && -s state/signal/id_ed25519 && -s state/conf/config.yaml ]]
+command -v flock >/dev/null || { echo 'Install flock from util-linux before backing up.' >&2; exit 1; }
+mkdir -m 700 -p backups
+exec 9<backups
+flock -n 9 || { echo 'Another backup is running.' >&2; exit 1; }
 id=$(docker compose ps -q lumapier)
 [[ -n $id && $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$id") == "$(realpath state/api)" ]] ||
     { echo 'Select the project running this directory with COMPOSE_PROJECT_NAME.' >&2; exit 1; }
-mkdir -m 700 -p backups
 prefix="lumapier-$(date -u +%Y%m%dT%H%M%SZ)"
 archive="$prefix.tar.gz"
 db=$(docker compose ps -q postgres)
 [[ -n $db && $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$db") == "$(realpath state/postgres)" ]]
 docker compose exec -T postgres test -s /var/lib/postgresql/data/PG_VERSION </dev/null
-[[ ! -e backups/$archive && ! -e backups/$archive.partial ]]
+[[ ! -e backups/$archive && ! -e backups/$archive.partial && ! -e backups/$archive.sha256 ]]
 work=$(mktemp -d backups/.dump-XXXXXXXX)
+report=
+restart=1
 finish() {
-    rm -f -- "$work/postgres.dump" "backups/$archive.partial"
-    rmdir -- "$work"
-    docker compose up -d --no-recreate --wait --wait-timeout 90 || exit 1
+    local result=$?
+    if ((restart)); then
+        docker compose up -d --no-recreate --wait --wait-timeout 90 || result=1
+    fi
+    if [[ -n $report ]]; then rm -f -- "$report" || result=1; fi
+    rm -f -- "$work/postgres.dump" "backups/$archive.partial" || result=1
+    rmdir -- "$work" || result=1
+    exit "$result"
 }
 trap finish EXIT
 docker compose stop lumapier
@@ -26,5 +36,12 @@ docker compose exec -T postgres pg_dump -Fc --no-privileges --no-owner -U lumapi
 docker compose exec -T postgres pg_restore --list <"$work/postgres.dump" >/dev/null
 tar -czf "backups/$archive.partial" .env state/{signal,api,conf,record,uploads} -C "$work" postgres.dump
 mv "backups/$archive.partial" "backups/$archive"
-(cd backups && sha256sum "$archive" > "$archive.sha256")
+if docker compose up -d --no-recreate --wait --wait-timeout 90; then restart=0; fi
+(cd backups && sha256sum "$archive" > "$archive.sha256" && sha256sum --check "$archive.sha256")
 echo "Created backups/$archive. Keep the archive private. It contains credentials."
+report=$(mktemp state/log/.deployment-backup-XXXXXXXX)
+bytes=$(stat -c %s "backups/$archive")
+printf '{"finished_at":"%s","bytes":%s}\n' "$(date -u +%FT%TZ)" "$bytes" >"$report"
+if [[ $EUID == 0 ]]; then chown --reference=state/log "$report"; fi
+mv -fT "$report" state/log/deployment-backup.json
+report=

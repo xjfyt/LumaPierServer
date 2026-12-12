@@ -90,6 +90,13 @@ class Console:
             self.token = self.admin("login", {
                 "type": "tfa_check", "secret": challenge["secret"], "tfaCode": code_for_test_account(secret)
             })["token"]
+        backups = self.admin("backups")
+        if backups["database"] == "postgresql":
+            summary = backups["deployment_backup"]
+            check(not backups["sqlite"] and not backups["running"], "Unexpected SQLite backup status")
+            check(summary in ({"status": "unconfigured"}, {"status": "missing"}),
+                  "Expected a new PostgreSQL database without a completed backup")
+            print("PASS  PostgreSQL backup status on an empty deployment", flush=True)
         zone = ZoneInfo(self.admin("config/admin")["audit_timezone"])
         before = datetime.now(zone).date()
         activity = self.admin("overview")["activity"]

@@ -23,6 +23,7 @@
 | `POST /api/admin/connection-grants/preview` | 传 username、device_id，返回 allowed 和 reason。与运行时共用授权判断 |
 | `POST /api/server/authorize-connection` | 信令对目标 id 复核。返回 allowed，控制限制非空时附 control_permissions |
 | `GET /api/admin/overview` | 活动连接快照、用户和平台总量、近七日 activity。日期与 `/api/admin/config/admin` 的 `audit_timezone` 一致。部署默认为上海，无效或缺失时区按 UTC |
+| `GET /api/admin/backups` | 管理员读取 `database` 和 `deployment_backup`，响应禁止缓存。非 PostgreSQL 返回空摘要，旧字段 `sqlite` 继续保留 |
 | `GET /api/admin/client-bundle/status` 与 `GET /api/admin/client-bundle/windows-x64` | 管理员读取可用状态和公开配置，下载响应带 `X-Checksum-SHA256`，禁止缓存 |
 | `/api/audits/{conn,file,alarm,console}` | 原版脚本的四类审计。控制台还提供登录日志和 CSV |
 
@@ -35,6 +36,27 @@
 3. 控制限制预览的 `personal` 与 `effective` 各有 `deny_keyboard`、`deny_clipboard`、`deny_file`。未分配时 `role` 为 null，已分配时含 `guid`、`name`、`enabled`、`info`。启用角色与个人限制按位合并，停用后只算个人限制。该查询与授予连接权限分开。
 4. 原生用户创建接口省略 `group_id` 时使用默认组 1，若其已删除则回到未分组。明确提交 0 表示未分组。编辑用户和登录验证开关只更新提交的字段，空的变更请求拒绝。用户组与设备组各自校验名称，去除首尾空白后为 1 至 255 个字符，同类中不可重名。
 5. 管理员删除组时，关联用户或设备退回未分组，清理相应规则与策略。操作前确认影响范围。按日检索使用 `from` 和 `to`，格式 `YYYY-MM-DD`，包含结束日。趋势中的桌面连接要求双方标识齐全，日志可能包含其他类型，数量不能直接等同。
+
+### 1、管理表单与状态
+
+| 操作 | 如何处理省略、清空和失败 |
+| --- | --- |
+| `GET /api/admin/user/list` | 可选 `status=1` 启用、`status=2` 停用。先与姓名、分组条件组合，再计算总数和分页。超过 200 条候选时继续请求下一页 |
+| 设备登记与部署 | 默认用户、设备组和策略必须仍然有效。命令行分配需要默认用户。分配失败会回滚本次的额度扣减、策略、设备写入和关联变更 |
+| `POST /api/admin/strategy/update` | 请求含 `id` 和要改的字段。缺失或 null 保留，空备注清除备注，`config_options` 和 `extra` 的空对象或空字符串清除对应集合。非空集合是完整替换。可提交扁平对象、对象 JSON 字符串或逗号分隔的 `key=value`。值有逗号时使用对象。无改动字段、状态非 1 或 2、无效配置均拒绝 |
+| 策略分配 | `POST /api/admin/strategy_assignment/create`、`update` 需要正数 `strategy_id`。明确解除请用 `delete`，或在兼容入口 `POST /api/admin/strategy/assign` 显式传 0。已不存在的分配再次删除会失败 |
+| 文件审计 | `GET /api/admin/audit_file/list` 中 `size_bytes` 使用十进制字符串或 null。已知大小按所有上报条目合计，`size_is_partial` 表示无法确认完整大小。明细及 CSV 的 `reported_files` 最多 10 条，`files_truncated` 只表示服务端截断预览，CSV 的 `size_status` 见[操作说明](../04-modules/01-console.md) |
+| 审计批量删除 | `POST /api/admin/{audit_conn,audit_file,login_log}/batchDelete` 传 `ids` 数组。重复编号去重。空数组、非正数或失效编号返回业务错误 101，整批不删除。普通成员的个人记录接口不受影响 |
+
+### 2、PostgreSQL 备份摘要
+
+`deployment_backup.status` 在当前部署中为 `missing`、`unreadable` 或 `verified`，没有开启部署摘要时为 `unconfigured`。只有校验成功才提供 UTC 完成时间和归档字节数。示例使用合成数据。
+
+```json
+{"status":"verified","finished_at":"2026-12-12T12:00:00Z","bytes":123456}
+```
+
+这里表示最近一次成功备份，不能证明归档仍在、可解密或已恢复。接口不接收路径，禁止通过 `POST /api/admin/backups/run` 操作 PostgreSQL。请在主机按[运维手册](../05-maintenance/01-recovery.md)备份。
 
 ## 三、重现原版脚本联调
 
@@ -59,6 +81,8 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 ```
 
 缺少本地收件器时把 `LUMAPIER_QA_MAILPIT=1` 换成 `LUMAPIER_QA_SKIP_MAIL=1`。此时结果须注明跳过了邀请。仅在容器共享同一隔离测试网络命名空间时使用 `LUMAPIER_QA_PORT=21114`。脚本拒绝已初始化实例，不输出身份信息、原始页面或截图。[镜像验证流程](../../tools/verify-image.sh)提供从空白运行器开始的完整步骤。
+
+若要验证备份页，在第二套新部署初始化管理员之前先按手册运行一次 `bash backup.sh`。确认目录中只有这一份归档，将 `stat -c %s backups/*.tar.gz` 取得的字节数作为 `LUMAPIER_QA_BACKUP_BYTES` 传给浏览器测试。脚本核对接口返回的时间、大小和页面只读状态。
 
 ## 五、证据含义
 
