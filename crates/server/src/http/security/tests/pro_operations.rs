@@ -125,6 +125,49 @@ async fn admin_write(
 }
 
 #[tokio::test]
+async fn login_settings_change_only_submitted_factors() {
+    let state = fixture().await;
+    let path = "/api/admin/user/security";
+    let admin = Some("token-3");
+    for body in [
+        json!({"id":1,"tfa_enforced":true,"email_verification_enabled":true}),
+        json!({"id":1,"login_device_verification_enabled":true}),
+        json!({"id":1,"email_verification_enabled":false}),
+    ] {
+        let (_, result) = json_request(&state, "POST", path, body, admin).await;
+        assert_eq!(result["code"], 0, "{result}");
+    }
+    let (_, empty) = json_request(&state, "POST", path, json!({"id":1}), admin).await;
+    assert_eq!(empty["code"], 101);
+    let account = user::Entity::find_by_id(1)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(account.tfa_enforced && account.login_device_verification_enabled);
+    assert!(!account.email_verification_enabled);
+}
+
+#[tokio::test]
+async fn invalid_smtp_sender_leaves_the_active_configuration_intact() {
+    let state = fixture().await;
+    let backend = DbBackend::Sqlite;
+    let table = Schema::new(backend).create_table_from_entity(entity::smtp_email_config::Entity);
+    state.db.execute(backend.build(&table)).await.unwrap();
+    let path = "/api/admin/config/smtp";
+    let admin = Some("token-3");
+    let mut form = json!({"name":"Mail","host":"smtp.example.test","from":"mail@example.test"});
+    let (_, result) = json_request(&state, "POST", path, form.clone(), admin).await;
+    assert_eq!(result["code"], 0, "{result}");
+    form["id"] = result["data"]["id"].clone();
+    form["from"] = json!("invalid@@example.test");
+    let (_, rejected) = json_request(&state, "POST", path, form, admin).await;
+    assert_eq!(rejected["code"], 101, "{rejected}");
+    let (_, rows) = json_request(&state, "GET", path, Value::Null, admin).await;
+    assert_eq!(rows["data"][0], result["data"]);
+}
+
+#[tokio::test]
 async fn totp_policy_is_explicit_and_atomic_across_users() {
     let state = fixture().await;
     let route = "/api/users/tfa/totp/enforce";

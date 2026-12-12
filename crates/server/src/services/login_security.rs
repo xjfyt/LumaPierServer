@@ -313,31 +313,29 @@ pub async fn save_smtp_email_config(
     .normalized();
     let name = update.name.trim().to_string();
 
+    let tx = super::console_roles::authority_transaction(db).await?;
     let row = if let Some(id) = id.filter(|id| *id > 0) {
         let row = smtp_email_config::Entity::find_by_id(id)
-            .one(db)
+            .one(&tx)
             .await?
             .ok_or_else(|| DbErr::RecordNotFound(format!("smtp_email_config {id}")))?;
-        let current_password = row.password.clone();
         let mut am: smtp_email_config::ActiveModel = row.into();
         am.name = Set(name);
         am.host = Set(settings.host);
         am.port = Set(i32::from(settings.port));
         am.username = Set(settings.username);
-        am.password = Set(if update.clear_password {
-            String::new()
-        } else if settings.password.is_empty() {
-            current_password
-        } else {
-            settings.password
-        });
+        if update.clear_password {
+            am.password = Set(String::new());
+        } else if !settings.password.is_empty() {
+            am.password = Set(settings.password);
+        }
         am.from_address = Set(settings.from);
         am.from_name = Set(settings.from_name);
         am.tls = Set(settings.tls);
         am.updated_at = Set(now());
-        am.update(db).await?
+        am.update(&tx).await?
     } else {
-        let enabled = smtp_email_config::Entity::find().count(db).await? == 0;
+        let enabled = smtp_email_config::Entity::find().count(&tx).await? == 0;
         smtp_email_config::ActiveModel {
             name: Set(name),
             host: Set(settings.host),
@@ -352,9 +350,10 @@ pub async fn save_smtp_email_config(
             updated_at: Set(now()),
             ..Default::default()
         }
-        .insert(db)
+        .insert(&tx)
         .await?
     };
+    tx.commit().await?;
     Ok(SmtpEmailConfigView::from_model(&row))
 }
 
@@ -362,57 +361,54 @@ pub async fn enable_smtp_email_config(
     db: &DatabaseConnection,
     id: i32,
 ) -> Result<SmtpEmailConfigView, DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
     let row = smtp_email_config::Entity::find_by_id(id)
-        .one(db)
+        .one(&tx)
         .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("smtp_email_config {id}")))?;
-    let enabled_rows = smtp_email_config::Entity::find()
+    smtp_email_config::Entity::update_many()
+        .col_expr(smtp_email_config::Column::Enabled, Expr::value(false))
+        .col_expr(smtp_email_config::Column::UpdatedAt, Expr::value(now()))
         .filter(smtp_email_config::Column::Enabled.eq(true))
-        .all(db)
+        .filter(smtp_email_config::Column::Id.ne(id))
+        .exec(&tx)
         .await?;
-    for enabled in enabled_rows {
-        if enabled.id == id {
-            continue;
-        }
-        let mut am: smtp_email_config::ActiveModel = enabled.into();
-        am.enabled = Set(false);
-        am.updated_at = Set(now());
-        am.update(db).await?;
-    }
     let mut am: smtp_email_config::ActiveModel = row.into();
     am.enabled = Set(true);
     am.updated_at = Set(now());
-    let row = am.update(db).await?;
+    let row = am.update(&tx).await?;
+    tx.commit().await?;
     Ok(SmtpEmailConfigView::from_model(&row))
 }
 
 pub async fn delete_smtp_email_config(db: &DatabaseConnection, id: i32) -> Result<(), DbErr> {
+    let tx = super::console_roles::authority_transaction(db).await?;
     let row = smtp_email_config::Entity::find_by_id(id)
-        .one(db)
+        .one(&tx)
         .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("smtp_email_config {id}")))?;
     let was_enabled = row.enabled;
-    smtp_email_config::Entity::delete_by_id(id).exec(db).await?;
+    smtp_email_config::Entity::delete_by_id(id).exec(&tx).await?;
     if was_enabled {
         let has_enabled = smtp_email_config::Entity::find()
             .filter(smtp_email_config::Column::Enabled.eq(true))
-            .one(db)
+            .one(&tx)
             .await?
             .is_some();
         if !has_enabled {
             if let Some(next) = smtp_email_config::Entity::find()
                 .order_by_asc(smtp_email_config::Column::Id)
-                .one(db)
+                .one(&tx)
                 .await?
             {
                 let mut am: smtp_email_config::ActiveModel = next.into();
                 am.enabled = Set(true);
                 am.updated_at = Set(now());
-                am.update(db).await?;
+                am.update(&tx).await?;
             }
         }
     }
-    Ok(())
+    tx.commit().await
 }
 
 async fn email_settings(db: &DatabaseConnection) -> Result<EmailSettings, DbErr> {
@@ -1291,16 +1287,25 @@ async fn clear_totp(transaction: &sea_orm::DatabaseTransaction, account: user::M
 
 pub async fn update_user_login_security(
     db: &DatabaseConnection,
-    u: &user::Model,
-    tfa_enforced: bool,
-    email_verification_enabled: bool,
-    login_device_verification_enabled: bool,
+    id: i32,
+    tfa_enforced: Option<bool>,
+    email_verification_enabled: Option<bool>,
+    login_device_verification_enabled: Option<bool>,
 ) -> Result<(), String> {
-    let mut am: user::ActiveModel = u.clone().into();
-    am.tfa_enforced = Set(tfa_enforced);
-    am.email_verification_enabled = Set(email_verification_enabled);
-    am.login_device_verification_enabled = Set(login_device_verification_enabled);
-    am.updated_at = Set(now());
+    let mut am = user::ActiveModel {
+        id: Set(id),
+        updated_at: Set(now()),
+        ..Default::default()
+    };
+    if let Some(value) = tfa_enforced {
+        am.tfa_enforced = Set(value);
+    }
+    if let Some(value) = email_verification_enabled {
+        am.email_verification_enabled = Set(value);
+    }
+    if let Some(value) = login_device_verification_enabled {
+        am.login_device_verification_enabled = Set(value);
+    }
     am.update(db).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -1963,6 +1968,10 @@ mod tests {
     #[tokio::test]
     async fn smtp_configs_enable_switch_and_delete_fallback() {
         let db = smtp_test_db().await;
+        let backend = db.get_database_backend();
+        db.execute(backend.build(&Schema::new(backend).create_table_from_entity(system_setting::Entity)))
+            .await
+            .unwrap();
         let first = save_smtp_email_config(
             &db,
             None,
@@ -2003,6 +2012,20 @@ mod tests {
         .unwrap();
         assert!(!second.enabled);
         assert_eq!(second.from_name, "Backup Console");
+
+        db.execute_unprepared(
+            "CREATE TRIGGER fail_enable BEFORE UPDATE OF enabled ON smtp_email_configs
+             WHEN NEW.enabled = 1 BEGIN SELECT RAISE(FAIL, 'unable to enable'); END",
+        )
+        .await
+        .unwrap();
+        assert!(enable_smtp_email_config(&db, second.id).await.is_err());
+        assert!(delete_smtp_email_config(&db, first.id).await.is_err());
+        let rows = list_smtp_email_configs(&db).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, first.id);
+        assert!(rows[0].enabled && !rows[1].enabled);
+        db.execute_unprepared("DROP TRIGGER fail_enable").await.unwrap();
 
         enable_smtp_email_config(&db, second.id).await.unwrap();
         let rows = list_smtp_email_configs(&db).await.unwrap();

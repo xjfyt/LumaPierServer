@@ -762,7 +762,7 @@ fn validate_smtp_form(lang: &str, state: &AppState, f: &SmtpEmailConfigForm) -> 
         || f.password.chars().count() > 500
         || from.is_empty()
         || from.chars().count() > 255
-        || !from.contains('@')
+        || from.parse::<lettre::Address>().is_err()
         || from_name.chars().count() > 120
         || from_name.chars().any(char::is_control)
     {
@@ -1655,11 +1655,11 @@ pub struct UserSecurityForm {
     #[serde(default)]
     pub id: i32,
     #[serde(default)]
-    pub tfa_enforced: bool,
+    pub tfa_enforced: Option<bool>,
     #[serde(default)]
-    pub email_verification_enabled: bool,
+    pub email_verification_enabled: Option<bool>,
     #[serde(default)]
-    pub login_device_verification_enabled: bool,
+    pub login_device_verification_enabled: Option<bool>,
 }
 
 pub async fn user_security_update(
@@ -1670,13 +1670,19 @@ pub async fn user_security_update(
     Json(f): Json<UserSecurityForm>,
 ) -> Response {
     audit.subject(f.id);
+    if f.tfa_enforced.is_none()
+        && f.email_verification_enabled.is_none()
+        && f.login_device_verification_enabled.is_none()
+    {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    }
     let target = match services::user::info_by_id(&state.db, f.id).await {
         Ok(Some(user)) => user,
         _ => return resp::fail(101, state.tr(&lang, "ItemNotFound")),
     };
     match services::login_security::update_user_login_security(
         &state.db,
-        &target,
+        target.id,
         f.tfa_enforced,
         f.email_verification_enabled,
         f.login_device_verification_enabled,
