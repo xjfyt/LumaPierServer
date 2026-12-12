@@ -42,7 +42,7 @@ mailpit=axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a38
 mail=$(docker run -d --rm --network lumapier-321_default --network-alias lumapier-qa-mail "$mailpit")
 python3 -B "$repo/tools/smoke_console.py" --empty-qa-port 32114 --rustdesk-res "$scripts" --qa-mail-sink
 python3 - <<'PY'
-import json, os, re, urllib.request
+import gzip, json, os, re, urllib.request
 def get(path):
     with urllib.request.urlopen('http://127.0.0.1:32114'+path, timeout=10) as response:
         return response.read()
@@ -53,6 +53,23 @@ assert re.search(rb'^rustdesk_console_uptime_seconds [1-9]\d*$', get('/metrics')
 assert b'main.dart.js' in get('/webclient/')
 assert len(get('/webclient/main.dart.js')) > 100000
 print('PASS  image revision, uptime, metrics, embedded browser client')
+root = 'http://127.0.0.1:32114/_admin/'
+with urllib.request.urlopen(root, timeout=10) as page:
+    assert 'no-cache' in page.headers.get('Cache-Control', '')
+    paths = re.findall(r'(?:src|href)="/_admin/(assets/[^"]+\.(?:js|css))"', page.read().decode())
+assert all(any(p.endswith(ext) for p in paths) for ext in ('.js', '.css'))
+for path in paths:
+    def load(encoding):
+        request = urllib.request.Request(root + path, headers={'Accept-Encoding': encoding})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            assert 'immutable' in response.headers.get('Cache-Control', '')
+            assert 'accept-encoding' in ','.join(response.headers.get_all('Vary', [])).lower()
+            return response.headers.get('Content-Encoding'), response.read()
+    kind, original = load('gzip;q=0, identity')
+    assert not kind
+    kind, packed = load('br, gzip')
+    assert kind == 'gzip' and gzip.decompress(packed) == original and len(packed) < len(original)
+print('PASS  cache policy and byte-identical gzip delivery of console JS and CSS')
 PY
 verify_counts() {
     docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U lumapier -d lumapier -Atc \

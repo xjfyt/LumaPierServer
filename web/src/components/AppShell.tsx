@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -644,7 +644,11 @@ export function AppShell({
               />
             )}
             <div className="admin-page min-w-0">
-              <Outlet context={isAdmin} />
+              <Suspense fallback={
+                <div role="status" className="py-6 text-center text-sm text-kumo-subtle">{t("loading")}</div>
+              }>
+                <Outlet context={isAdmin} />
+              </Suspense>
             </div>
           </div>
         </main>

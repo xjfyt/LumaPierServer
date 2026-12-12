@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -6,7 +9,24 @@ import tailwindcss from "@tailwindcss/vite";
 // into the Rust binary via rust-embed (resources/admin).
 export default defineConfig({
   base: "/_admin/",
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "lumapier-compressed-assets",
+      apply: "build",
+      enforce: "post",
+      writeBundle({ dir }, bundle) {
+        // Vite resolves preload references after generateBundle. Compress only the final bytes.
+        if (!dir) return;
+        for (const name of Object.keys(bundle)) {
+          if (!/^assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(js|css)$/.test(name)) continue;
+          const file = join(dir, name);
+          writeFileSync(file + ".gz", gzipSync(readFileSync(file), { level: 9 }));
+        }
+      },
+    },
+  ],
   build: {
     outDir: "../resources/admin",
     emptyOutDir: true,

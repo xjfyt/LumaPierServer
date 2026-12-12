@@ -1,30 +1,21 @@
 import { lazy } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@cloudflare/kumo/components/button";
+import { Toasty } from "@cloudflare/kumo/components/toast";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { AppShell } from "./components/AppShell";
 import { ConsoleAuditRetention } from "./pages/ConsoleAuditRetention";
-import { AddressBookPage } from "./pages/AddressBookPage";
-import { BlocklistPage } from "./pages/BlocklistPage";
 import { DeviceAdmissionPage } from "./pages/DeviceAdmissionPage";
 import { DelegatedAdminPage } from "./pages/DelegatedAdminPage";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
-import { GeoRoutingPage } from "./pages/GeoRoutingPage";
-import { MessageCenterPage } from "./pages/MessageCenterPage";
 import { EnrollTotpPage } from "./pages/EnrollTotpPage";
 import { MyProfilePage } from "./pages/MyProfilePage";
-import { NotificationRoutingPage } from "./pages/NotificationRoutingPage";
 import { OAuthActionPage } from "./pages/OAuthActionPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ServerCommandsPage } from "./pages/ServerCommandsPage";
-import { StorageSettingsPage } from "./pages/StorageSettingsPage";
 import { RecordingStorageSelection } from "./pages/RecordingStorageSelection";
 import { storagePath } from "./lib/storageProfiles";
-import { SystemSettingsPage } from "./pages/SystemSettingsPage";
-import { WebClientSettingsPage } from "./pages/WebClientSettingsPage";
-import { SelfSignedClientPage } from "./features/self-signed-client/SelfSignedClientPage";
-import { DeveloperPage } from "./features/developer/DeveloperPage";
 import { ResourcePage } from "./resource/ResourcePage";
 import { PeerInfoDrawer } from "./components/PeerInfoDrawer";
 import type { ResourceConfig } from "./resource/types";
@@ -39,6 +30,17 @@ import {
   type RestrictedConsoleRole,
 } from "./lib/access";
 
+// Keep every role's landing page available without a second route request.
+const AddressBookPage = lazy(() => import("./pages/AddressBookPage").then((m) => ({ default: m.AddressBookPage })));
+const BlocklistPage = lazy(() => import("./pages/BlocklistPage").then((m) => ({ default: m.BlocklistPage })));
+const GeoRoutingPage = lazy(() => import("./pages/GeoRoutingPage").then((m) => ({ default: m.GeoRoutingPage })));
+const MessageCenterPage = lazy(() => import("./pages/MessageCenterPage").then((m) => ({ default: m.MessageCenterPage })));
+const NotificationRoutingPage = lazy(() => import("./pages/NotificationRoutingPage").then((m) => ({ default: m.NotificationRoutingPage })));
+const StorageSettingsPage = lazy(() => import("./pages/StorageSettingsPage").then((m) => ({ default: m.StorageSettingsPage })));
+const SystemSettingsPage = lazy(() => import("./pages/SystemSettingsPage").then((m) => ({ default: m.SystemSettingsPage })));
+const WebClientSettingsPage = lazy(() => import("./pages/WebClientSettingsPage").then((m) => ({ default: m.WebClientSettingsPage })));
+const SelfSignedClientPage = lazy(() => import("./features/self-signed-client/SelfSignedClientPage").then((m) => ({ default: m.SelfSignedClientPage })));
+const DeveloperPage = lazy(() => import("./features/developer/DeveloperPage").then((m) => ({ default: m.DeveloperPage })));
 const RolesPage = lazy(() => import("./features/roles/RolesPage"));
 
 interface CurrentUserAccess {
@@ -76,6 +78,14 @@ function resourceForRole(resource: ResourceConfig, role?: RestrictedConsoleRole,
 }
 
 export default function AuthenticatedApp() {
+  return (
+    <Toasty container={document.getElementById("console-toast-layer") ?? undefined}>
+      <AuthenticatedRoutes />
+    </Toasty>
+  );
+}
+
+function AuthenticatedRoutes() {
   const { t } = useTranslation();
   const location = useLocation();
   const currentUser = useQuery({

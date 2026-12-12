@@ -3,9 +3,11 @@
 
 use std::path::{Component, Path as FsPath, PathBuf};
 
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rustdesk_uri::WebClientVersion;
 use serde_json::json;
@@ -657,13 +659,13 @@ fn webclient_v2_unavailable() -> Response {
 async fn admin_asset(path: &str) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     if let Some(f) = AdminAssets::get(path) {
-        return respond(f.data.into_owned(), path);
+        return admin_document(f.data.into_owned(), path);
     }
     if path.starts_with("assets/") || FsPath::new(path).extension().is_some() {
         return (StatusCode::NOT_FOUND, "Admin asset not found").into_response();
     }
     if let Some(f) = AdminAssets::get("index.html") {
-        return respond(f.data.into_owned(), "index.html");
+        return admin_document(f.data.into_owned(), "index.html");
     }
     (
         StatusCode::NOT_FOUND,
@@ -673,11 +675,51 @@ async fn admin_asset(path: &str) -> Response {
         .into_response()
 }
 
+fn admin_document(bytes: Vec<u8>, path: &str) -> Response {
+    let mut response = respond(bytes, path);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT_ENCODING).iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|list| list.split(','))
+        .any(|coding| {
+            let (name, weight) = coding.split_once(';').unwrap_or((coding, "q=1"));
+            name.trim().eq_ignore_ascii_case("gzip")
+                && weight.trim().split_once('=').is_some_and(|(parameter, value)| {
+                    parameter.trim().eq_ignore_ascii_case("q")
+                        && value.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+                })
+        })
+}
+
 pub async fn admin_index() -> Response {
     admin_asset("").await
 }
 
-pub async fn admin_path(Path(path): Path<String>) -> Response {
+pub async fn admin_path(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    // Vite emits gzip siblings only for content-hashed administration JS and CSS.
+    if path.starts_with("assets/") && (path.ends_with(".js") || path.ends_with(".css")) {
+        if let Some(compressed) = AdminAssets::get(&format!("{path}.gz")) {
+            let mut response = if accepts_gzip(&headers) {
+                let mut response = respond(compressed.data.into_owned(), &path);
+                response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                response
+            } else if let Some(original) = AdminAssets::get(&path) {
+                respond(original.data.into_owned(), &path)
+            } else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=31536000, immutable"),
+            );
+            return response;
+        }
+    }
     admin_asset(&path).await
 }
 
