@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from zipfile import ZipFile
 
 REPO = "xjfyt/lumapier-server"
@@ -77,7 +78,8 @@ def validate_sources(runs):
     require(runs["checks"]["commit"] == rev, "The workspace and images must use one commit")
     subprocess.run(["git", "diff", "--quiet", rev, "HEAD", "--", "Cargo.toml", "Cargo.lock", "Dockerfile",
                     ".dockerignore", "conf", "crates", "deploy", "resources", "vendor", "web", "LICENSE",
-                    ".github/workflows/lumapier-images.yml", "tools/verify-image.sh", "tools/console-smoke",
+                    ".github/workflows/lumapier.yml", ".github/workflows/lumapier-images.yml",
+                    "tools/verify-image.sh", "tools/verify-proxy.py", "tools/console-smoke",
                     "tools/smoke_*.py", "docs/02-getting-started/02-offline.md", "docs/03-config",
                     "docs/05-maintenance", "docs/assets/backup*.png", "docs/self-signed-client.*.md"], check=True)
 
@@ -107,6 +109,9 @@ def stage(work, plan):
     (output / "BUILDINFO.json").write_text(json.dumps(build, indent=2, sort_keys=True) + "\n", encoding="utf8")
     notes = NOTES.read_text(encoding="utf8")
     require(plan["version"] in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
+    prefix = f"https://github.com/{REPO}/releases/download/{plan['version']}/"
+    links = set(re.findall(r"\]\(" + re.escape(prefix) + r"([^\s)]+)\)", notes))
+    require(links == {*files, "BUILDINFO.json", "SHA256SUMS"}, "Check the download links in the release notes")
     (output / "RELEASE.zh-CN.md").write_text(notes, encoding="utf8")
     lines = [f"{digest(p)}  {p.name}\n" for p in sorted(output.iterdir())]
     (output / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
@@ -122,11 +127,29 @@ def publish(output, tag):
     title = f"{TITLE} {tag} · 预发行版"
     notes = files["RELEASE.zh-CN.md"]
     gh = ["gh", "release"]
-    existing = [r for r in api("/releases?per_page=100") if r["tag_name"] == tag]
+
+    def matches():
+        return [r for r in api("/releases?per_page=100") if r["tag_name"] == tag]
+
+    existing = matches()
     if not existing:
-        subprocess.run([*gh, "create", tag, "--verify-tag", "--draft", "--prerelease", "--latest=false",
-                        "--title", title, "--notes-file", notes], check=True)
-        existing = [r for r in api("/releases?per_page=100") if r["tag_name"] == tag]
+        require(subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"],
+                                        text=True).strip() == os.environ["GITHUB_SHA"], "Tag changed")
+        request = {"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": title,
+                   "body": notes.read_text(encoding="utf8"), "draft": True, "prerelease": True,
+                   "make_latest": "false"}
+        draft = json.loads(subprocess.check_output(
+            ["gh", "api", "--method", "POST", f"repos/{REPO}/releases", "--input", "-"],
+            input=json.dumps(request).encode()))
+        require(draft["tag_name"] == tag and draft["draft"] and draft["prerelease"], "Unexpected draft")
+        # GitHub may return the new draft before the list used by gh release upload can see it.
+        for delay in (1, 2, 4, 8, 15):
+            time.sleep(delay)
+            existing = matches()
+            if existing:
+                break
+        require(len(existing) == 1 and existing[0]["id"] == draft["id"],
+                "New draft not visible yet or ID changed. Verify the existing draft before retrying.")
     require(len(existing) == 1, "Cannot identify the release")
     release = existing[0]
     require(release["prerelease"] and release["name"] == title

@@ -32,6 +32,8 @@
 | 客户端 | Windows x64 启动器打包、签名来源与 107 个文件核验通过 | [49013166548](https://github.com/xjfyt/lumapier/actions/runs/49013166548) |
 | 客户端 | 原生多平台构建及独立复验按架构列入[客户端构建记录](https://github.com/xjfyt/lumapier/blob/v0.1.0-beta.9/docs/06-build/02-source.md) | [49011212867](https://github.com/xjfyt/lumapier/actions/runs/49011212867) |
 
+服务端标签指向 `b391d365acc0`。[发布预检](https://github.com/xjfyt/lumapier-server/actions/runs/49017199832)和[提交复测](https://github.com/xjfyt/lumapier-server/actions/runs/49017199824)均通过。首次创建草稿后列表尚未显示该版本，[重跑发布作业](https://github.com/xjfyt/lumapier-server/actions/runs/49017831917)复用原草稿完成发布。重新从[公开下载页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)取回的 7 份附件共 371,754,357 字节，两份离线包及各自校验文件均与待发文件一致。另核对了中文说明、构建记录和总清单。
+
 ## 二、beta.9 联调与边界复核
 
 ### 1、PostgreSQL 与管理业务
