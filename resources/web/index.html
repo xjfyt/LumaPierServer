@@ -24,18 +24,22 @@
     <!-- iOS meta tags & icons -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black">
-    <meta name="apple-mobile-web-app-title" content="RustDesk">
+    <meta name="apple-mobile-web-app-title" content="LumaPier">
     <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
 
-    <title>RustDesk</title>
+    <title>LumaPier Web Client</title>
     <link rel="manifest" href="manifest.json">
     <script src="/webclient-config/index.js"></script>
     <script src="ogvjs-1.8.6/ogv.js"></script>
     <script type="module" crossorigin src="js/dist/index.js"></script>
     <script>
+        window.flutterConfiguration = {
+            ...window.flutterConfiguration,
+            canvasKitBaseUrl: new URL("vendor/canvaskit-0.37.1/", document.baseURI).href
+        };
     </script>
     <link rel="modulepreload" href="js/dist/vendor.js">
     <script src="yuv-canvas-1.2.6.js"></script>
@@ -98,8 +102,9 @@
      application. For more information, see:
      https://developers.google.com/web/fundamentals/primers/service-workers -->
 <script>
-    var serviceWorkerVersion = '1200232272';
+    var serviceWorkerVersion = 'lumapier-0.1.0-1';
     var scriptLoaded = false;
+    window.addEventListener("flutter-first-frame", () => document.querySelector(".loading")?.remove(), { once: true });
 
     function loadMainDartJs() {
         if (scriptLoaded) {
@@ -121,6 +126,10 @@
             var serviceWorkerUrl = 'flutter_service_worker.js?v=' + serviceWorkerVersion;
             navigator.serviceWorker.register(serviceWorkerUrl)
                 .then((reg) => {
+                    if (!reg || (!reg.active && !reg.installing && !reg.waiting)) {
+                        loadMainDartJs();
+                        return;
+                    }
                     function waitForActivation(serviceWorker) {
                         serviceWorker.addEventListener('statechange', () => {
                             if (serviceWorker.state == 'activated') {
@@ -138,13 +147,19 @@
                         // When the app updates the serviceWorkerVersion changes, so we
                         // need to ask the service worker to update.
                         console.log('New service worker available.');
-                        reg.update();
-                        waitForActivation(reg.installing);
+                        return reg.update().then(() => {
+                            if (reg.installing) waitForActivation(reg.installing);
+                            else loadMainDartJs();
+                        });
                     } else {
                         // Existing service worker is still good.
                         console.log('Loading app from service worker.');
                         loadMainDartJs();
                     }
+                })
+                .catch((error) => {
+                    console.warn("Service worker unavailable. Starting directly.", error);
+                    loadMainDartJs();
                 });
 
             // If service worker doesn't succeed in a reasonable amount of time,
@@ -162,27 +177,6 @@
         // Service workers not supported. Just drop the <script> tag.
         loadMainDartJs();
     }
-</script>
-<script src="libs/firebase-app.js?8.10.1"></script>
-<script src="libs/firebase-analytics.js?8.10.1"></script>
-
-<script>
-    // Your web app's Firebase configuration
-    // For Firebase JS SDK v7.20.0 and later, measurementId is optional
-    const firebaseConfig = {
-        apiKey: "AIzaSyCgehIZk1aFP0E7wZtYRRqrfvNiNAF39-A",
-        authDomain: "rustdesk.firebaseapp.com",
-        databaseURL: "https://rustdesk.firebaseio.com",
-        projectId: "rustdesk",
-        storageBucket: "rustdesk.appspot.com",
-        messagingSenderId: "768133699366",
-        appId: "1:768133699366:web:d50faf0792cb208d7993e7",
-        measurementId: "G-9PEH85N6ZQ"
-    };
-
-    // Initialize Firebase
-    firebase.initializeApp(firebaseConfig);
-    firebase.analytics();
 </script>
 </body>
 

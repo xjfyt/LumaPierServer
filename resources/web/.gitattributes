@@ -1,0 +1,6 @@
+vendor/canvaskit-0.37.1/*.js text eol=lf
+vendor/canvaskit-0.37.1/LICENSE text eol=lf
+vendor/canvaskit-0.37.1/*.wasm binary
+assets/fonts/*-LICENSE.txt text eol=lf
+assets/fonts/Roboto-Regular.ttf binary
+assets/fonts/NotoSansSC-Regular.otf binary

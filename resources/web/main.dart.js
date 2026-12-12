@@ -227,6 +227,8 @@ else if(p!==-1)return r.$1(p)
 else return null},
 aYD(){var s,r,q,p,o,n,m,l=t.Te,k=A.w(l,t.Gs)
 for(s=$.u_(),r=0;r<141;++r){q=s[r]
+if(q.a!=="Noto Sans SC")continue
+q.b="assets/fonts/NotoSansSC-Regular.otf"
 for(p=q.alL(),o=p.length,n=0;n<p.length;p.length===o||(0,A.R)(p),++n){m=p[n]
 J.hP(k.c4(0,q,new A.abJ()),m)}}return A.aZh(k,l)},
 aJ5(a){var s=0,r=A.H(t.H),q,p,o,n,m,l,k,j,i,h,g,f
@@ -24283,17 +24285,14 @@ aEw:function aEw(a,b,c){this.a=a
 this.b=b
 this.c=c},
 ahw:function ahw(){},
-K7(){var s=0,r=A.H(t.P),q,p,o
+K7(){var s=0,r=A.H(t.P),q,o
 var $async$K7=A.I(function(a,b){if(a===1)return A.E(b,r)
 while(true)switch(s){case 0:if($.z==null)A.aI9()
 $.z.toString
 q=$.cj().AY()
-p=A.abi(A.aLT("AIzaSyCgehIZk1aFP0E7wZtYRRqrfvNiNAF39-A","1:768133699366:web:d50faf0792cb208d7993e7","rustdesk.firebaseapp.com","https://rustdesk.firebaseio.com","G-9PEH85N6ZQ","768133699366","rustdesk","rustdesk.appspot.com"))
 s=2
 return A.L(q,$async$K7)
-case 2:s=3
-return A.L(p,$async$K7)
-case 3:A.aEG()
+case 2:A.aEG()
 A.b86()
 if($.z==null)A.aI9()
 o=$.z
@@ -31010,7 +31009,7 @@ for(k=t.a,h=J.fd(j,k),g=A.l(h),h=new A.b8(h,h.gq(h),g.i("b8<X.E>")),f=t.j,g=g.i(
 if(e==null)e=g.a(e)
 d=J.ag(e)
 c=A.bH(d.h(e,"family"))
-for(e=J.aJ(f.a(d.h(e,"fonts")));e.A();)n.Oe(i,a3.Ct(A.bH(J.aW(k.a(e.gN(e)),"asset"))),c)}if(!n.a.v(0,"Roboto"))n.Oe(i,"https://fonts.gstatic.com/s/roboto/v20/KFOmCnqEu92Fr1Me5WZLCzYlKw.ttf","Roboto")
+for(e=J.aJ(f.a(d.h(e,"fonts")));e.A();)n.Oe(i,a3.Ct(A.bH(J.aW(k.a(e.gN(e)),"asset"))),c)}if(!n.a.v(0,"Roboto"))n.Oe(i,"assets/fonts/Roboto-Regular.ttf","Roboto")
 a0=B.c
 a1=n.b
 a2=J
@@ -32472,7 +32471,7 @@ wv(a){return A.qx(new A.xE("Paste is not implemented for this browser."),null,t.
 A.abt.prototype={
 gTK(){var s=this.b
 s=s==null?null:s.canvasKitBaseUrl
-return s==null?"https://unpkg.com/canvaskit-wasm@0.37.1/bin/":s},
+return s==null?"vendor/canvaskit-0.37.1/":s},
 gTL(){var s=this.b
 s=s==null?null:s.canvasKitForceCpuOnly
 return s===!0},
@@ -86960,15 +86959,13 @@ $.ahv=null
 $.aN8=""},
 $S:0}
 A.KE.prototype={
-I(a){var s,r,q,p,o,n=null,m=$.Bk,l=(m==null?$.Bk=$.aFy():m).Hd(0,"[DEFAULT]")
-A.wg(l,$.ze(),!1)
-s=A.aYi(new A.nQ(l))
+I(a){var r,q,p,o,n=null,m
 m=A.a([A.Ab(n,$.cj(),t._e),A.Ab(n,$.Ke(),t.yF),A.Ab(n,$.ek(),t.Xe),A.Ab(n,$.ej(),t.AM)],t.Ds)
 r=$.ne()
 q=A.aOi(n,B.jM,n,A.aOG())
 p=A.aWL()
-o=A.a([new A.Bh(s,A.w(t.Vk,t.Qd)),$.aSH()],t.tc)
-return A.aZW(new A.Cz(r,new A.Uw(p,n),o,A.aYy(n),"RustDesk",q,!1,n),m)}}
+o=A.a([$.aSH()],t.tc)
+return A.aZW(new A.Cz(r,new A.Uw(p,n),o,A.aYy(n),"LumaPier Web Client",q,!1,n),m)}}
 A.oh.prototype={}
 A.q0.prototype={
 gkd(){var s,r=this,q=r.b
@@ -88539,7 +88536,7 @@ if(s==null)return!1
 else return s!==a}}
 A.Uw.prototype={
 I(a){var s=null,r=this.c
-return A.Sl(A.aG9(r.e,!0,s,A.aq("RustDesk"+($.aEg?" (Beta) ":""),s,s,s,s,s,s,s)),B.c6,r,s,s,s,s)}}
+return A.Sl(A.aG9(r.e,!0,s,A.aq("LumaPier"+($.aEg?" (Beta) ":""),s,s,s,s,s,s,s)),B.c6,r,s,s,s,s)}}
 A.rs.prototype={
 ac(){var s=null
 return new A.HU(!$.nb,A.lN(!0,s,!0,!0,s,s,!1),A.lN(!0,s,!0,!0,s,s,!1),new A.j(0,0),B.i)}}
@@ -99955,11 +99952,6 @@ return A.K7()},
 $S:36}
 A.aEn.prototype={
 $0(){var s,r,q,p,o,n,m=$.aV6()
-A.aYk("analytics")
-s=$.a2Z()
-r=new A.Ob(null,s)
-A.wg(r,s,!1)
-$.aGN=r
 r=$.aJE()
 s=new A.ab9(r)
 A.wg(s,r,!1)
