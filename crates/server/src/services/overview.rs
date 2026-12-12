@@ -13,8 +13,9 @@ use serde::Serialize;
 use entity::{address_book, audit_conn, audit_file, login_log, peer, share_record, user};
 
 use super::active_connection;
+mod activity;
 
-const ONLINE_WINDOW_SECONDS: i64 = 90;
+pub(super) const ONLINE_WINDOW_SECONDS: i64 = 90;
 const RECENT_LIMIT: u64 = 6;
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +26,7 @@ pub struct Overview {
     pub uptime_seconds: i64,
     pub totals: OverviewTotals,
     pub platforms: Vec<NameCount>,
+    pub activity: Vec<activity::DailyActivity>,
     pub recent_logins: Vec<LoginSummary>,
     pub recent_connections: Vec<ConnectionSummary>,
 }
@@ -135,6 +137,7 @@ pub async fn load(
             audit_files: audit_file::Entity::find().count(db).await?,
         },
         platforms: fleet.platforms,
+        activity: activity::week(db, Utc::now().naive_utc()).await?,
         recent_logins,
         recent_connections,
     })

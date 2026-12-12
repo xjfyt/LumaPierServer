@@ -14,7 +14,7 @@ app:
   disable-pwd-login: false #禁用密码登录
 
 admin:
-  title: "RustDesk API Admin"
+  title: "LumaPier Console"
   username: "admin" # 首次初始化管理员用户名，可用 RUSTDESK_API_ADMIN_USERNAME 覆盖
   password: "" # 首次初始化管理员密码；为空时通过 Web 初始化向导创建，可用 RUSTDESK_API_ADMIN_PASSWORD 覆盖
   force-change-password: false # 首次初始化管理员登录后是否必须修改密码，可用 RUSTDESK_API_ADMIN_FORCE_CHANGE_PASSWORD 覆盖
@@ -49,8 +49,8 @@ postgresql:
   time-zone: "Asia/Shanghai" # Time zone for PostgreSQL connection
 
 rustdesk:
-  id-server: "192.168.1.66:21116"
-  relay-server: "192.168.1.66:21117"
+  id-server: "127.0.0.1:21116"
+  relay-server: "127.0.0.1:21117"
   api-server: "http://127.0.0.1:21114"
   key: ""
   key-file: "/data/id_ed25519.pub"
