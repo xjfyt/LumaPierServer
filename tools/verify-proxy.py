@@ -36,7 +36,9 @@ def check_site(context, port):
                     return response.read()
 
     assert b"/_admin/assets/" in request("/_admin/")
-    assert b"/webclient-config/index.js" in request("/webclient/")
+    assert b"/webclient/ui/assets/" in request("/webclient/")
+    for entry in ("/webclient/viewer.html", "/webclient/index.html"):
+        assert b"/webclient-config/index.js" in request(entry)
     settings = request("/webclient-config/index.js").decode("utf-8")
     assert f"https://{HOST}" in settings
     for path in ["/ws/id", "/ws/relay"]:
