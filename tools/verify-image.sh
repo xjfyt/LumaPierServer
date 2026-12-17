@@ -63,6 +63,8 @@ wait_for_stack() {
     container=$(docker compose ps --all --quiet lumapier) || return 1
     if [[ -n $container ]]; then
         docker inspect --format 'application: {{.State.Status}}, exit={{.State.ExitCode}}, restarts={{.RestartCount}}{{with .State.Health}}, health={{.Status}}{{range .Log}}{{printf "\nprobe %d: %s" .ExitCode .Output}}{{end}}{{end}}' "$container" >&2 || true
+        docker logs --tail 80 "$container" 2>&1 |
+            grep -Ex 'ID server exited before writing its identity, status [0-9]+\.|(ID server|Relay server|API|A supervised process) exited with status [0-9]+\.|[a-z-]+: error while loading shared libraries: [a-zA-Z0-9_.+-]+: cannot open shared object file: No such file or directory' >&2 || true
     fi
     return 1
 }

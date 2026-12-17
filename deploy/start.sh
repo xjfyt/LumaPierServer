@@ -33,7 +33,12 @@ trap 'exit 0' INT TERM
 children+=("$!")
 for attempt in {1..60}; do
     [[ -s /data/id_ed25519.pub && -s /data/id_ed25519 ]] && break
-    kill -0 "${children[0]}" || exit 1
+    if ! kill -0 "${children[0]}" 2>/dev/null; then
+        status=0
+        wait "${children[0]}" || status=$?
+        printf 'ID server exited before writing its identity, status %d.\n' "$status" >&2
+        exit "$((status == 0 ? 1 : status))"
+    fi
     sleep 0.5
 done
 [[ -s /data/id_ed25519.pub && -s /data/id_ed25519 ]] || exit 1
@@ -41,5 +46,13 @@ done
 children+=("$!")
 ./rustdesk-console -c ./conf/config.yaml &
 children+=("$!")
-wait -n "${children[@]}" || exit $?
-exit 1
+status=0
+wait -n -p stopped "${children[@]}" || status=$?
+case ${stopped:-} in
+    "${children[0]}") name='ID server' ;;
+    "${children[1]}") name='Relay server' ;;
+    "${children[2]}") name='API' ;;
+    *) name='A supervised process' ;;
+esac
+printf '%s exited with status %d.\n' "$name" "$status" >&2
+exit "$((status == 0 ? 1 : status))"

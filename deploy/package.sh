@@ -61,4 +61,12 @@ chmod 644 "$stage/conf/config.yaml" "$stage/conf/admin/hello.html"
 docker build --platform "$platform" --build-arg BUILD_REVISION="$revision" \
     --build-arg ROUTING_SHA256="$routing_sha" -t "$image" "$stage"
 [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == "$platform" ]]
+docker run --rm --network none --platform "$platform" --entrypoint /bin/bash "$image" -euc '
+    for executable in /usr/local/bin/hbbs /usr/local/bin/hbbr /app/rustdesk-console; do
+        if ! "$executable" --version; then
+            echo "Unable to start ${executable##*/} in the packaged image." >&2
+            exit 1
+        fi
+    done
+'
 echo "Built $image for $platform at $revision."

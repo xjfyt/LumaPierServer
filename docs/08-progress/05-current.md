@@ -140,7 +140,7 @@
 
 独立 Nginx 代理实测通过 HTTPS 与两条 WSS 升级。新版会话页在隔离 Linux 桌面上经人工批准，随后浏览器解码 1440 × 900 画面。断开后可见最近连接并能正常注销。
 
-[首次双架构离线验证](https://github.com/xjfyt/lumapier-server/actions/runs/49032891731)中，amd64 完成离线安装与恢复。arm64 构建完成，在空库首次启动应用时报告容器不健康。 `deploy/health.sh` 增加 API 和信令端口的失败说明，`tools/verify-image.sh` 在清理临时容器前记录健康探针结果和重启次数。
+[双架构离线复验](https://github.com/xjfyt/lumapier-server/actions/runs/50004814747)中，amd64 完成离线安装与恢复。arm64 构建完成，PostgreSQL 已就绪，应用容器在探针执行前反复重启。 `deploy/health.sh` 区分 API 和信令端口的探针失败。 `deploy/package.sh` 在最终镜像内检查三个服务进程的版本命令。 `deploy/start.sh` 记录退出的进程和状态码，`tools/verify-image.sh` 在清理临时容器前只保留启动诊断。
 
 本轮还在独立 PostgreSQL 实例完成了新版网页登录、已分配设备、窄屏深色视图、撤权刷新与退出测试。使用含两个合成用户与一个控制角色的 294 备份，先恢复至空目录再升级到 295。再次备份并在另一空目录恢复，核对 55 张表、用户、角色、设备、会话审计的数量与信令公钥一致。
 
