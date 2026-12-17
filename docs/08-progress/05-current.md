@@ -142,6 +142,8 @@
 
 [双架构离线复验](https://github.com/xjfyt/lumapier-server/actions/runs/50004814747)中，amd64 完成离线安装与恢复。arm64 构建完成，PostgreSQL 已就绪，应用容器在探针执行前反复重启。 `deploy/health.sh` 区分 API 和信令端口的探针失败。 `deploy/package.sh` 在最终镜像内检查三个服务进程的版本命令。 `deploy/start.sh` 记录退出的进程和状态码，`tools/verify-image.sh` 在清理临时容器前只保留启动诊断。
 
+[镜像内启动检查](https://github.com/xjfyt/lumapier-server/actions/runs/50007470647)发现 arm64 的 `hbbs` 缺少 `libssl.so.3`。 `deploy/Dockerfile` 在运行镜像中安装 `libssl3`，已有启动检查继续用于两种架构。
+
 本轮还在独立 PostgreSQL 实例完成了新版网页登录、已分配设备、窄屏深色视图、撤权刷新与退出测试。使用含两个合成用户与一个控制角色的 294 备份，先恢复至空目录再升级到 295。再次备份并在另一空目录恢复，核对 55 张表、用户、角色、设备、会话审计的数量与信令公钥一致。
 
 以下项目需用本次最终提交和对应运行环境另行验收。

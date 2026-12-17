@@ -38,6 +38,8 @@ bash deploy/offline.sh
 
 `package.sh` 从 Docker 的 builder 阶段取得管理后台。按 Docker 平台选择 [v0.2.68 信令包](https://github.com/dockers-x/rustdesk-server/releases/tag/v0.2.68)的 amd64 或 arm64v8 归档，核对固定的 SHA-256 后提取 `hbbr` 和 `rustdesk-utils`。另用[信令构建脚本](../../deploy/signal/Dockerfile)检出固定版本的源码和子模块，应用[权限限制补丁](../../deploy/signal/denials.patch)，核对路由授权代码摘要，运行授权测试并编译 `hbbs`。打包前核对四份 ELF 文件的架构。
 
+应用镜像在构建时安装 [Debian Bookworm 的 OpenSSL 运行库](https://packages.debian.org/bookworm/arm64/libssl3/filelist)。打包脚本在最终镜像内、禁用网络的情况下分别执行 `hbbs`、`hbbr` 和后台程序的版本命令，检查运行库是否齐全。离线部署直接加载打包后的镜像。
+
 可以传入与源码版本匹配的 `LP_BINARY`、`LP_SIGNAL_ARCHIVE` 和 `BUILD_REVISION`。即使提供前两个文件，仍需单独编译 `hbbs`。未设置 `LP_IMAGE` 时镜像名为 `lumapier-server:local`。仓库根的 Compose 转发至 `deploy/`，使用 `docker compose --env-file deploy/.env up -d --wait` 或直接在部署目录运行。
 
 `offline.sh` 要求应用镜像的完整提交号与当前检出一致，只从该提交提取部署脚本、许可证和安装文档，再导出对应平台应用及数据库镜像。不同提交使用不同的应用标签。部署端按[离线手册](../02-getting-started/02-offline.md)校验，不要把运行目录或用户数据当作分发包。

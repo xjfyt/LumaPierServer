@@ -5,6 +5,9 @@ ARG ROUTING_SHA256
 LABEL org.opencontainers.image.source="https://github.com/xjfyt/lumapier-server" \
       io.lumapier.hbbs.routing-sha256="$ROUTING_SHA256" \
       org.opencontainers.image.revision="$BUILD_REVISION"
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libssl3 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=files /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=files /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --chmod=755 hbbs hbbr rustdesk-utils /usr/local/bin/
