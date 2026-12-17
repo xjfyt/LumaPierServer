@@ -1,4 +1,4 @@
-# 光渡服务端开发约定
+# LumaPier 服务端开发约定
 
 默认在主分支 `main` 工作，先核对远端、分支和工作区，保留已有改动。以[文档中心](docs/README.md)及[文档约定](docs/00-doc-rules.md)为入口。若仓库已有 `.codegraph/`，理解代码前优先使用 CodeGraph。
 

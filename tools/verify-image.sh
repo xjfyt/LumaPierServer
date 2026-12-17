@@ -54,8 +54,20 @@ cleanup() {
     if [[ -n $mail ]]; then docker stop --timeout 5 "$mail" >/dev/null || true; fi
     docker compose down --timeout 20
 }
+wait_for_stack() {
+    if docker compose up --pull never -d --wait --wait-timeout 120; then
+        return
+    fi
+    docker compose ps --all --format 'table {{.Service}}\t{{.Status}}' >&2 || true
+    local container
+    container=$(docker compose ps --all --quiet lumapier) || return 1
+    if [[ -n $container ]]; then
+        docker inspect --format 'application: {{.State.Status}}, exit={{.State.ExitCode}}, restarts={{.RestartCount}}{{with .State.Health}}, health={{.Status}}{{range .Log}}{{printf "\nprobe %d: %s" .ExitCode .Output}}{{end}}{{end}}' "$container" >&2 || true
+    fi
+    return 1
+}
 trap cleanup EXIT
-docker compose up --pull never -d --wait --wait-timeout 120
+wait_for_stack
 [[ $(docker inspect --format '{{.Config.User}}' "$(docker compose ps -q lumapier)") == "$(id -u):$(id -g)" ]]
 [[ $(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(docker compose ps -q postgres)") == 0 ]]
 mailpit=axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
@@ -152,7 +164,7 @@ mail=
 notify=
 cd "$work/restored"
 trap cleanup EXIT
-docker compose up --pull never -d --wait --wait-timeout 120
+wait_for_stack
 [[ $(verify_counts) == "$before" ]]
 [[ $(strategy_digest) == "$delivery_before" ]]
 echo "PASS  restored strategy delivery keys, revisions and timestamps"
@@ -169,7 +181,7 @@ if [[ $arch == amd64 ]]; then
     cd "$work/browser/$name/deploy"
     bash prepare.sh 127.0.0.1 127.0.0.1 331
     trap cleanup EXIT
-    docker compose up --pull never -d --wait --wait-timeout 120
+    wait_for_stack
     bash backup.sh
     backup_bytes=$(stat -c %s backups/*.tar.gz)
     # A failed archiver must leave the last verified summary and the service available.
@@ -197,5 +209,5 @@ tar -C "$work/soak" -xzf "$repo/release-packages/$name.tar.gz" "$name/deploy"
 cd "$work/soak/$name/deploy"
 bash prepare.sh 127.0.0.1 127.0.0.1 341
 trap cleanup EXIT
-docker compose up --pull never -d --wait --wait-timeout 120
+wait_for_stack
 LUMAPIER_SOAK_QA=isolated-postgresql python3 -B "$repo/tools/smoke_soak.py" --empty-qa-port 34114 --seconds 36
