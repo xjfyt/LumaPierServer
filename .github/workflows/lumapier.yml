@@ -99,6 +99,16 @@ jobs:
         shell: bash
         run: |
           for script in deploy/*.sh tools/verify-image.sh; do bash -n "$script"; done
+          (
+            cp -R deploy "$RUNNER_TEMP/single-core"
+            cd "$RUNNER_TEMP/single-core"
+            nproc() { echo 1; }
+            export -f nproc
+            bash prepare.sh
+            grep -Fxq 'LP_APP_CPUS=1' .env
+            grep -Fxq 'LP_DB_CPUS=1' .env
+            docker compose config --quiet
+          )
           cp -R deploy "$RUNNER_TEMP/deploy"
           cd "$RUNNER_TEMP/deploy"
           for args in 'https://example.org' 'bad..example.org' 'example.org 256.0.0.1' 'example.org 127.0.0.1 0'; do

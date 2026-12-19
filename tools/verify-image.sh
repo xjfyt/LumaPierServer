@@ -46,6 +46,7 @@ done
 
 cd deploy
 bash prepare.sh 127.0.0.1 127.0.0.1 321
+export LP_APP_CPUS=1.5 LP_DB_CPUS=0.75 LP_APP_MEMORY=320m LP_DB_MEMORY=256m
 docker compose config --quiet
 mail=
 notify=
@@ -70,6 +71,9 @@ wait_for_stack() {
 }
 trap cleanup EXIT
 wait_for_stack
+[[ $(docker inspect --format '{{.HostConfig.NanoCpus}}/{{.HostConfig.Memory}}' "$(docker compose ps -q lumapier)") == '1500000000/335544320' ]]
+[[ $(docker inspect --format '{{.HostConfig.NanoCpus}}/{{.HostConfig.Memory}}' "$(docker compose ps -q postgres)") == '750000000/268435456' ]]
+echo 'PASS  small host CPU and memory limits'
 [[ $(docker inspect --format '{{.Config.User}}' "$(docker compose ps -q lumapier)") == "$(id -u):$(id -g)" ]]
 [[ $(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(docker compose ps -q postgres)") == 0 ]]
 mailpit=axllent/mailpit@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec

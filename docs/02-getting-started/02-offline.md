@@ -3,13 +3,15 @@
 > **状态** — CURRENT · 全新安装<br>
 > **对应代码** — `deploy/offline.sh`、`deploy/prepare.sh`、`deploy/compose.yaml`、`tools/verify-image.sh`<br>
 > **维护提示** — 更换架构、数据库、信令包、容器账号或版本标记后重新执行安装与恢复演练。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19
 
 ## 一、选包与准备
 
-联网电脑可以从[LumaPier 服务端预发布页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)直接下载对应的 `.tar.gz` 和 `.tar.gz.sha256`。另取 `BUILDINFO.json` 与 `SHA256SUMS` 核对来源及摘要。`runs.images.commit` 指向镜像构建提交，等于包内 `REVISION`。`revision` 指向发布标签，可能比镜像提交多出校验清单、发布程序和说明。请勿把 GitHub 自动生成的源码归档当作离线镜像。
+已有部署请先看[升级和回退](../05-maintenance/01-recovery.md)。切换前结束现有会话并备份，先升服务，再分发新版被控端。
 
-复核开发版可打开 [GitHub 镜像构建](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml)。确认源码提交、平台作业和恢复验证都通过。在运行页的 Artifacts 区下载对应目标并解开外层 ZIP。把其中的 `.tar.gz` 及同名 `.sha256` 一起带到目标机器，校验文件应来自可信渠道。
+联网电脑可以从[LumaPierServer预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10)直接下载对应的 `.tar.gz` 和 `.tar.gz.sha256`。另取 `BUILDINFO.json` 与 `SHA256SUMS` 核对来源及摘要。`runs.images.commit` 指向镜像构建提交，等于包内 `REVISION`。`revision` 指向发布标签，可能比镜像提交多出校验清单、发布程序和说明。请勿把 GitHub 自动生成的源码归档当作离线镜像。
+
+复核开发版可打开 [GitHub 镜像构建](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier-images.yml)。确认源码提交、平台作业和恢复验证都通过。在运行页的 Artifacts 区下载对应目标并解开外层 ZIP。把其中的 `.tar.gz` 及同名 `.sha256` 一起带到目标机器，校验文件应来自可信渠道。
 
 | 目标平台 | Docker 架构 | 离线包名 |
 | --- | --- | --- |
@@ -40,6 +42,15 @@ docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$(cat deploy/
 核对返回的两个平台都与目标主机一致。归档包含管理后台、网页客户端、hbbs、hbbr 和 PostgreSQL 镜像。Windows 基础包单独保管。此包不含任何部署实例的用户、地址簿、信令身份和数据库口令。
 
 ## 三、首次启动
+
+首次运行 `prepare.sh` 会根据本机可用 CPU 数下调过高的默认上限。小主机可在准备完成后、首次启动前编辑 `.env`，并检查 Docker 引擎实际可用资源。以下为低负载试用的限额示例。请为宿主机、代理和其他容器保留余量，不要重复定义已有字段。
+
+| 配置项 | 默认上限 | 双核主机试用示例 |
+| --- | --- | --- |
+| `LP_APP_CPUS`、`LP_DB_CPUS` | 4、2 核，准备时不超过本机核数 | 1.5、0.75 |
+| `LP_APP_MEMORY`、`LP_DB_MEMORY` | 2g、1g | 320m、256m |
+
+限额按容器分别生效。用 `docker stats --no-stream` 观察运行负载，检查重启次数和内存余量后再扩大并发。恢复到另一台机器时核对备份中的限额，旧版没有这些字段，可手工补充。已有部署不要再次执行 `prepare.sh`。
 
 ```bash
 cd deploy

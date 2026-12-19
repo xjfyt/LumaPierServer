@@ -42,6 +42,9 @@ pg_admin=$(openssl rand -hex 32)
 pg_password=$(openssl rand -hex 32)
 uid=$(id -u)
 gid=$(id -g)
+# Docker refuses a per-container quota above the host CPU count.
+cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '1')
+[[ $cores =~ ^[1-9][0-9]*$ ]] || cores=1
 mkdir -m 700 -p client state/{signal,api,conf,record,uploads,log,postgres}
 chmod 644 init-db.sql
 (
@@ -50,6 +53,8 @@ chmod 644 init-db.sql
         "$host" "$bind" "$prefix" "$jwt" "$admission" >.env
     printf 'COMPOSE_PROJECT_NAME=lumapier-%s\n' "$prefix" >>.env
     printf 'LP_UID=%s\nLP_GID=%s\n' "$uid" "$gid" >>.env
+    if ((cores < 4)); then printf 'LP_APP_CPUS=%s\n' "$cores" >>.env; fi
+    if ((cores < 2)); then printf 'LP_DB_CPUS=%s\n' "$cores" >>.env; fi
     printf 'LP_PG_ADMIN=%s\nLP_PG_PASSWORD=%s\n' "$pg_admin" "$pg_password" >>.env
     if [[ -n $image ]]; then printf 'LP_IMAGE=%s\n' "$image" >>.env; fi
 )
