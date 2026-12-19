@@ -222,6 +222,19 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
     assert_eq!(body["data"]["total"], 2, "{body}");
     assert_eq!(body["data"]["list"][0]["id"], "device-2");
     assert_eq!(body["data"]["list"][0]["group_name"], "Lab");
+    assert!(body["data"]["as_of"].as_i64().is_some_and(|at| at > 0));
+    let shown = body["data"]["list"][0]["row_id"].as_i64().unwrap();
+    let hidden = peer::Entity::find().filter(peer::Column::Id.eq("device-4"))
+        .one(&state.db).await.unwrap().unwrap().row_id;
+    let (_, pinned) = json_request(&state, "GET",
+        &format!("{path}?row_ids={shown},{hidden},{shown}"), Value::Null, Some("token-1")).await;
+    assert_eq!(pinned["data"]["total"], 1, "{pinned}");
+    assert_eq!(pinned["data"]["list"][0]["id"], "device-2");
+    for value in ["", "0", "-1", "1,,2", "x", &vec!["1"; 101].join(",")] {
+        let (_, invalid) = json_request(&state, "GET", &format!("{path}?row_ids={value}"),
+            Value::Null, Some("token-3")).await;
+        assert_eq!(invalid["code"], 101, "{invalid}");
+    }
     for (filter, total) in [
         ("group_id=2", 0),
         ("group_id=0", 0),

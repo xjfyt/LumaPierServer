@@ -1024,6 +1024,7 @@ pub async fn group_peers(
         )
         .await
         .unwrap_or(services::peer::PeerListResult {
+            as_of: Utc::now().timestamp(),
             list: vec![],
             page: 1,
             page_size: 10,

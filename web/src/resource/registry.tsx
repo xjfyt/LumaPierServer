@@ -1368,7 +1368,7 @@ export const MY_RESOURCES: ResourceConfig[] = [
         ? { ...field, options: field.options?.filter(({ value }) => value !== "updated_at") } : field),
     columns: [
       { key: "id", label: "deviceId", render: (row) => <span className="font-mono tabular-nums">{String(row.id)}</span> },
-      { key: "presence", label: "devicePresence", render: (row, t) => t(devicePresence(row.last_online_time)) },
+      { key: "presence", label: "devicePresence", render: (row, t) => t(devicePresence(row.last_online_time, row.as_of)) },
       ...deviceSummaryColumns.filter(({ key }) => key !== "username"),
       { key: "last_online_time", label: "lastHeartbeatAt" },
     ],

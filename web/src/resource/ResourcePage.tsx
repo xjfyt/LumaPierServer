@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,6 +13,8 @@ import { UserPasswordResetForm } from "../components/UserPasswordResetForm";
 import { AvatarPreview } from "../components/AvatarPreview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeviceStatusWall } from "../components/DeviceStatusWall";
+import { useDeviceWatch } from "../components/DeviceWatch";
+import { deviceWatchParams } from "../lib/deviceWatch";
 import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
@@ -36,14 +38,15 @@ import {
 import { StrategyOptionsInput } from "./strategyOptions";
 import { parseStrategyOptionsValue, strategyChanges } from "./strategyForm";
 import type { FieldDef, ResourceConfig } from "./types";
-import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour, Star } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
 import { useGroupMove } from "./GroupMoveControls";
 import { invalidAuditRange } from "./auditRange";
-import { linkedFilters, validDeploymentTokenId } from "./linkedFilters";
+import { editFilter, linkedFilters, validDeploymentTokenId } from "./linkedFilters";
 
 interface ListResult {
   list: Record<string, unknown>[];
+  as_of?: number;
   total: number;
   page: number;
   page_size: number;
@@ -145,10 +148,12 @@ export function ResourcePage({
   cfg,
   beforeTable,
   accessScope,
+  watchAccount,
 }: {
   cfg: ResourceConfig;
   beforeTable?: ReactNode;
   accessScope: string;
+  watchAccount?: string;
 }) {
   const { t } = useTranslation();
   const toasts = useKumoToastManager();
@@ -182,9 +187,7 @@ export function ResourcePage({
     return () => window.clearTimeout(timer);
   }, [draft, filters]);
   const setFilter = (name: string, value: string) => {
-    const next = { ...draft };
-    if (value) next[name] = value;
-    else delete next[name];
+    const next = editFilter(draft, name, value);
     setDraft(next);
     const type = cfg.filters?.find((field) => field.name === name)?.type;
     if (!value || type === "select" || type === "date" || type === "device_group" || type === "user_group") {
@@ -206,26 +209,37 @@ export function ResourcePage({
   };
 
   const sessionId = getAuthSessionId();
-  const queryKey = useMemo(
-    () => [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
-    [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize],
-  );
   const tracksPresence = ["peers", "my_peer", "accessible_peer"].includes(cfg.name);
-  const [showWall, setShowWall] = useState(tracksPresence &&
-    (searchParams.get("view") === "wall" || (cfg.name === "accessible_peer" && !searchParams.has("view"))));
+  const watch = useDeviceWatch(watchAccount);
+  const [deviceView, setDeviceView] = useState<"table" | "wall" | "watch">(tracksPresence &&
+    (searchParams.get("view") === "wall" || (cfg.name === "accessible_peer" && !searchParams.has("view"))) ? "wall" : "table");
+  const showWall = deviceView !== "table";
+  const watching = deviceView === "watch";
+  const watchParams = watching && watch ? deviceWatchParams(watch.ids) : undefined;
+  const emptyWatch = watching && !watchParams;
   const { data, error, isLoading, refetch, dataUpdatedAt } = useQuery({
-    queryKey,
-    enabled: !invalidDates && !invalidTokenId,
+    // The empty watch needs a different cache key from the unfiltered table.
+    queryKey: [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize, watching ? watch?.ids : null],
+    enabled: !invalidDates && !invalidTokenId && !emptyWatch,
+    gcTime: watching ? 0 : undefined,
     refetchInterval: tracksPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
+    refetchOnWindowFocus: tracksPresence,
     // Unchanged heartbeats still need to age out on each successful poll.
     notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "dataUpdatedAt"] : undefined,
-    queryFn: ({ signal }) =>
-      apiGet<ListResult>(`${cfg.api}/list`, {
+    queryFn: async ({ signal }) => {
+      const result = await apiGet<ListResult>(`${cfg.api}/list`, {
         page,
         page_size: pageSize,
         exact_id: exactDeviceId || undefined,
         ...activeFilters,
-      }, signal),
+        ...watchParams,
+      }, signal);
+      // Older servers can ignore row_ids and return an unrelated page.
+      if (watching && (!result.as_of || result.list.some((row) => !watch?.ids.includes(Number(row.row_id))))) {
+        throw new Error(t("deviceWatchUnsupported"));
+      }
+      return result;
+    },
   });
 
   const [open, setOpen] = useState(false);
@@ -296,14 +310,16 @@ export function ResourcePage({
     onSuccess: () => void qc.invalidateQueries({ queryKey: [cfg.name] }),
   });
 
-  const rows = data?.list ?? [];
+  const rows = tracksPresence && data?.as_of
+    ? data.list.map((row): Record<string, unknown> => ({ ...row, as_of: data.as_of }))
+    : data?.list ?? [];
   const move = useGroupMove(accessScope === "admin" && !showWall ? cfg.name : "", rows,
     draft !== filters || isLoading || Boolean(error));
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   useEffect(() => {
-    if (data && page > totalPages) setPage(totalPages);
-  }, [data, page, totalPages]);
+    if (!watching && data && page > totalPages) setPage(totalPages);
+  }, [data, page, totalPages, watching]);
   const showActions =
     cfg.rowActions || cfg.canEdit !== false || cfg.canDelete !== false;
   const compactRows = deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
@@ -344,17 +360,23 @@ export function ResourcePage({
         )}
         {tracksPresence && (
           <div role="group" aria-label={t("deviceView")} className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
-              <Button variant="ghost" aria-pressed={!showWall} onClick={() => setShowWall(false)}
+            <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
+              <Button variant="ghost" aria-pressed={!showWall} onClick={() => setDeviceView("table")}
                 className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                 <Rows size={16} aria-hidden />{t("deviceTable")}
               </Button>
-              <Button variant="ghost" aria-pressed={showWall} onClick={() => setShowWall(true)}
+              <Button variant="ghost" aria-pressed={deviceView === "wall"} onClick={() => setDeviceView("wall")}
                 className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                 <SquaresFour size={16} aria-hidden />{t("deviceWall")}
               </Button>
+              {watch && (
+                <Button variant="ghost" aria-pressed={watching} onClick={() => setDeviceView("watch")}
+                  className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
+                  <Star size={16} aria-hidden />{t("deviceWatchWall")}
+                </Button>
+              )}
             </div>
-            <Button variant="secondary" disabled={isLoading} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
+            <Button variant="secondary" disabled={isLoading || emptyWatch} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
               <ArrowClockwise size={16} aria-hidden />
             </Button>
           </div>
@@ -373,6 +395,7 @@ export function ResourcePage({
       )}
 
       {move?.controls}
+      {watching && watch?.controls}
       {beforeTable}
 
       {oneTimeSecret && (
@@ -397,8 +420,8 @@ export function ResourcePage({
       <div className="admin-surface overflow-hidden rounded-xl border border-kumo-line">
         {showWall ? (
           !error && rows.length > 0 && (
-            <DeviceStatusWall rows={rows} updatedAt={dataUpdatedAt} timeZone={displayTimeZone}
-              renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
+            <DeviceStatusWall rows={rows} updatedAt={data?.as_of ? data.as_of * 1000 : dataUpdatedAt} timeZone={displayTimeZone}
+              renderWatch={watch?.button} renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
           )
         ) : (
         <TableScrollRegion label={t(cfg.titleKey)} className={stackedOnMobile ? "resource-table directory-table" : "resource-table"}>
@@ -433,6 +456,7 @@ export function ResourcePage({
                   {showActions && (
                     <Table.Cell sticky={actionColumnPin} data-actions="" data-label={stackedOnMobile ? t("actions") : undefined}>
                       <div className={cfg.name === "users" ? "flex max-w-72 flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
+                        {watch?.button(row)}
                         {cfg.rowActions?.(row, t, {
                           openDelete: (target) => {
                             remove.reset();
@@ -471,6 +495,7 @@ export function ResourcePage({
         </TableScrollRegion>
         )}
         {isLoading && <TableState tone="loading">{t("loading")}</TableState>}
+        {emptyWatch && <TableState tone="empty">{t("deviceWatchEmpty")}</TableState>}
         {invalidDates && <TableState tone="error">{t("auditInvalidRange")}</TableState>}
         {invalidTokenId && <TableState tone="error">{t("deploymentInvalidId")}</TableState>}
         {error && (
@@ -481,10 +506,10 @@ export function ResourcePage({
         )}
         {data && !error && rows.length === 0 && (
           <TableState tone="empty">
-            {Object.keys(activeFilters).length ? t("noMatchingRecords") : t("noData")}
+            {watching || Object.keys(activeFilters).length ? t("noMatchingRecords") : t("noData")}
           </TableState>
         )}
-        {data && (
+        {data && !watching && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-line px-4 py-2.5 text-sm tabular-nums">
             <span role="status" className="text-kumo-subtle">{t("recordTotal", { count: total })}</span>
             <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"

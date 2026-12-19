@@ -2739,6 +2739,7 @@ pub async fn tag_delete(
 
 #[derive(Deserialize, Default)]
 pub struct PeerQuery {
+    pub row_ids: Option<String>,
     #[serde(default)]
     pub page: Option<u64>,
     #[serde(default)]
@@ -2785,6 +2786,7 @@ impl PeerQuery {
         let page = self.page.unwrap_or(0);
         let size = self.page_size.unwrap_or(0);
         if scope.is_none()
+            && self.row_ids.is_none()
             && self.group_id.is_none()
             && self.online.is_none()
             && self.version.is_none()
@@ -2811,7 +2813,26 @@ impl PeerQuery {
                 ))
             }
         };
+        let row_ids = if let Some(raw) = self.row_ids {
+            if user_id.is_some() || matches!(&scope, Some(services::peer::DirectoryScope::Accessible(_))) {
+                return Err(sea_orm::DbErr::Custom("Unsupported device row filter".into()));
+            }
+            let mut ids = Vec::new();
+            for value in raw.split(',') {
+                let Some(id) = value.parse::<i32>().ok().filter(|id| *id > 0) else {
+                    return Err(sea_orm::DbErr::Custom("Invalid device row ID".into()));
+                };
+                if ids.len() == 100 {
+                    return Err(sea_orm::DbErr::Custom("At most 100 device row IDs".into()));
+                }
+                ids.push(id);
+            }
+            Some(ids)
+        } else {
+            None
+        };
         let directory = services::peer::DirectoryFilter {
+            row_ids,
             scope,
             group_id: self.group_id,
             online: self.online,
@@ -2835,7 +2856,7 @@ pub(super) async fn peer_list_response(
             return resp::fail(101, "Unable to load device group names");
         }
     };
-    let rows = result
+    let rows: Vec<Value> = result
         .list
         .into_iter()
         .map(|peer| {
@@ -2847,7 +2868,10 @@ pub(super) async fn peer_list_response(
             row
         })
         .collect();
-    list_json(rows, result.page, result.total, result.page_size)
+    resp::success(json!({
+        "list": rows, "page": result.page, "total": result.total,
+        "page_size": result.page_size, "as_of": result.as_of,
+    }))
 }
 
 pub async fn peer_list(

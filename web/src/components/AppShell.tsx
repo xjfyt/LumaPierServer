@@ -633,7 +633,7 @@ export function AppShell({
           <div className="mx-auto w-full max-w-[96rem]">
             {showTotpReminder && skippedTotpSession !== authSession && (
               <Banner
-                className="mb-4"
+                className="mb-4 [&>div]:flex-wrap [&>div>div:last-child]:max-w-full [&>div>div:last-child]:flex-wrap max-md:[&_button]:min-h-11"
                 variant="alert"
                 icon={<ShieldCheck size={18} />}
                 title={t("adminTotpReminder")}

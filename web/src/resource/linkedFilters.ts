@@ -15,7 +15,7 @@ export function validDeploymentTokenId(value: string) {
   return /^\d{1,10}$/.test(value) && Number(value) <= 2147483647;
 }
 
-// Only accept the fields exposed by links in the console. The list always owns paging and exact matching.
+// Accept exact matching only alongside a device field exposed by this resource.
 export function linkedFilters(resource: string, params: URLSearchParams) {
   const filters: Record<string, string> = {};
   for (const name of links[resource] ?? []) {
@@ -29,6 +29,17 @@ export function linkedFilters(resource: string, params: URLSearchParams) {
       if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) continue;
     }
     filters[name] = value;
+    if (["peer_id", "from_peer", "device"].includes(name) && params.get(`exact_${name}`) === "true") {
+      filters[`exact_${name}`] = "true";
+    }
   }
   return filters;
+}
+
+export function editFilter(filters: Record<string, string>, name: string, value: string) {
+  const next = { ...filters };
+  delete next[`exact_${name}`];
+  if (value) next[name] = value;
+  else delete next[name];
+  return next;
 }

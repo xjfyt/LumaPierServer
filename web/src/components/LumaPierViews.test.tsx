@@ -119,3 +119,23 @@ it("counts only the displayed devices and preserves the role-specific detail ren
   expect(wall).toContain("online=1 offline=1 unknown=2");
   for (const value of ["Desk A", "Desk B", "Design", ">324<", "groupUnassigned", "details-a", "details-d", "noHeartbeat"]) expect(wall).toContain(value);
 });
+
+it("uses the server cutoff despite browser clock skew and separates heartbeat from access", () => {
+  vi.useFakeTimers();
+  const as_of = 1_800_000_000;
+  for (const offset of [-120, 120]) {
+    vi.setSystemTime((as_of + offset) * 1000);
+    const wall = renderToStaticMarkup(
+      <DeviceStatusWall rows={[
+        { id: "a", row_id: 12, status: 2, as_of, last_online_time: as_of - 90 },
+        { id: "b", row_id: 14, status: 1, as_of, last_online_time: as_of - 91 },
+      ]} updatedAt={as_of * 1000} timeZone="UTC"
+        renderWatch={(row) => <button>{`watch-${row.row_id}`}</button>} />,
+    );
+    expect(wall).toContain("online=1 offline=1 unknown=0");
+    expect(wall).toContain("watch-12");
+    expect(wall).toContain("watch-14");
+    expect(wall).toContain(">disabled<");
+    expect(wall).toContain(">enabled<");
+  }
+});

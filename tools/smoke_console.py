@@ -239,6 +239,10 @@ class Console:
         policy_path = f"peer/effective-strategy/{row_id}"
         check(self.admin(policy_path)["source"] == "peer", "Wrong high-priority policy")
         first = beat()
+        check(first.get("max_idle_seconds") == 45, "Missing idle heartbeat cap")
+        watched = self.admin(f"peer/list?row_ids={row_id},{row_id}&online=true")
+        check(watched.get("as_of", 0) > 0 and watched["total"] == 1
+              and watched["list"][0]["row_id"] == row_id, "Unexpected watch list snapshot")
         check(first["strategy"]["config_options"]["enable-clipboard"] == "N", "Missing policy payload")
         rev = first["modified_at"]
         check(not beat(rev)["strategy"]["config_options"], "Unchanged policy repeated")
@@ -254,10 +258,19 @@ class Console:
         self.request("/api/audit/conn", dict(conn, action="new", session_id=0, ip="192.0.2.1"))
         self.request("/api/audit/conn", dict(conn, peer=["test", "operator"], session_id=session_id, type=0))
         beat(conns=[connection_id])
+        active_path = f"active_connection/list?peer_id={device['id']}&exact_peer_id=true"
+        initial = self.admin(active_path)["list"][0]
+        beat(conns=[connection_id, connection_id])
+        repeated = self.admin(active_path)
+        check(repeated["total"] == 1 and repeated["list"][0]["id"] == initial["id"]
+              and repeated["list"][0]["created_at"] == initial["created_at"],
+              "Repeated heartbeat replaced the active connection")
         self.admin("peer/disconnect", {"row_id": row_id, "conn_ids": [connection_id]})
         check(beat(conns=[connection_id]).get("disconnect") == [connection_id], "Disconnect not delivered")
         self.request("/api/audit/conn", dict(conn, action="close", session_id=session_id))
         check(not beat().get("disconnect"), "Closed session still pending")
+        check(self.admin(active_path)["total"] == 0, "Omitted conns did not clear the snapshot")
+        print("PASS  watch scope, heartbeat cap and stable active connection identity", flush=True)
         self.request("/api/audit/file", dict(conn, peer_id="test", type=1, path="/tmp/fixture.txt", is_file=True,
                      info=json.dumps({"ip": "192.0.2.1", "name": "QA", "num": 1, "files": [["fixture.txt", 7]]})))
         self.request("/api/audit/alarm", dict(conn, typ=1, info="{}"))
@@ -270,6 +283,23 @@ class Console:
         verify_roles(self)
         if qa_notification_sink:
             verify_notifications(self)
+
+        # A controller can reconnect with the same session after a host restart.
+        # Keep the legacy row above and distinguish two new connection lifetimes.
+        audit_path = f"audit_conn/list?peer_id={device['id']}&exact_peer_id=true"
+        before = self.admin(audit_path)["total"]
+        for label in ("first", "second"):
+            instance = dict(conn, audit_instance=str(uuid.uuid4()))
+            for fields in (dict(action="new", session_id=0),
+                           dict(peer=[label, "operator"], session_id=session_id, type=0),
+                           dict(action="close", session_id=session_id)):
+                self.request("/api/audit/conn", dict(instance, nonce=str(uuid.uuid4()), **fields))
+        after = self.admin(audit_path)
+        latest = after["list"][:2]
+        check(after["total"] == before + 2 and {item["from_peer"] for item in latest} == {"first", "second"}
+              and all(item["close_time"] > 0 and "audit_instance" not in item for item in latest),
+              "Same-number reconnects did not produce distinct closed sessions")
+        print("PASS  independent audit records for reused connection and session numbers", flush=True)
 
 
 if __name__ == "__main__":

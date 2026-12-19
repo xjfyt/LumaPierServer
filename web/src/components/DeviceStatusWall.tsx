@@ -8,9 +8,10 @@ import { devicePresence, type DevicePresence } from "../lib/devicePresence";
 import { formatDateTime, formatUnixSeconds } from "../lib/dateFormat";
 import type { ColumnDef } from "../resource/types";
 
-export function DeviceStatusWall({ rows, renderIdentity, updatedAt, timeZone }: {
+export function DeviceStatusWall({ rows, renderIdentity, renderWatch, updatedAt, timeZone }: {
   rows: Record<string, unknown>[];
   renderIdentity?: ColumnDef["render"];
+  renderWatch?: ColumnDef["render"];
   updatedAt: number;
   timeZone?: string;
 }) {
@@ -20,10 +21,9 @@ export function DeviceStatusWall({ rows, renderIdentity, updatedAt, timeZone }: 
     const copied = await copyToClipboard(id);
     toast.add({ title: t(copied ? "copied" : "manualCopy"), variant: copied ? "success" : "error" });
   };
-  const now = Date.now() / 1000;
   const counts: Record<DevicePresence, number> = { online: 0, offline: 0, noHeartbeat: 0 };
   const devices = rows.map((row) => {
-    const presence = devicePresence(row.last_online_time, now);
+    const presence = devicePresence(row.last_online_time, row.as_of);
     counts[presence]++;
     return { row, presence };
   });
@@ -60,7 +60,7 @@ export function DeviceStatusWall({ rows, renderIdentity, updatedAt, timeZone }: 
                   {t(presence)}
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-1">
+              <div className="mt-1 flex flex-wrap items-center gap-1">
                 {renderIdentity?.(row, t) ?? String(row.id ?? "—")}
                 {Boolean(row.id) && (
                   <Button variant="ghost" size="sm" onClick={() => void copy(String(row.id))}
@@ -68,9 +68,12 @@ export function DeviceStatusWall({ rows, renderIdentity, updatedAt, timeZone }: 
                     <CopySimple size={15} aria-hidden />
                   </Button>
                 )}
+                {renderWatch?.(row, t)}
               </div>
               <dl className="mt-2 space-y-1 border-t border-kumo-line pt-3 text-xs leading-5">
                 {[
+                  ...(row.status === 1 || row.status === 2
+                    ? [[t("deviceAccessState"), t(row.status === 1 ? "enabled" : "disabled")]] : []),
                   [t("os"), String(row.os || "—")],
                   [t("version"), String(row.version || "—")],
                   [t("targetDeviceGroup"), deviceGroupName(row, t)],

@@ -122,19 +122,24 @@ export function PeerInfoDrawer({
   const peerId = String(row.id ?? "");
   const rowId = numberValue(row.row_id);
   const uuid = String(row.uuid ?? "");
-  const presence = devicePresence(row.last_online_time);
+  const presence = devicePresence(row.last_online_time, row.as_of);
   const authSessionId = getAuthSessionId();
 
   const activeConnections = useQuery({
     queryKey: ["peer-info-active-connections", authSessionId, peerId, uuid],
+    subscribed: open,
+    gcTime: 0,
     enabled: open && scope === "admin" && Boolean(peerId || uuid),
-    queryFn: () =>
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
+    queryFn: ({ signal }) =>
       apiGet<ListResult<ActiveConnection>>("/api/admin/active_connection/list", {
         page: 1,
         page_size: ACTIVE_CONNECTION_PAGE_SIZE,
         peer_id: peerId,
+        exact_peer_id: true,
         uuid,
-      }),
+      }, signal),
   });
 
   const effectiveStrategy = useQuery({
@@ -158,7 +163,7 @@ export function PeerInfoDrawer({
     () => formatUnixSeconds(row.last_online_time, displayTimeZone),
     [displayTimeZone, row.last_online_time],
   );
-  const sysinfoTime = useMemo(
+  const recordTime = useMemo(
     () => formatDateTime(row.updated_at, displayTimeZone),
     [displayTimeZone, row.updated_at],
   );
@@ -247,7 +252,8 @@ export function PeerInfoDrawer({
                       ["audit_file", "peer_id", "auditFile"],
                       ["audit_alarm", "device", "auditAlarm"],
                     ].map(([path, field, label]) => (
-                      <Link key={label} className="hover:underline" to={`/${path}?${field}=${encodeURIComponent(peerId)}`}>
+                      <Link key={label} className="hover:underline"
+                        to={`/${path}?${field}=${encodeURIComponent(peerId)}&exact_${field}=true`}>
                         {t(label)}
                       </Link>
                     ))}
@@ -267,8 +273,8 @@ export function PeerInfoDrawer({
                     value={timestampValue(heartbeatTime)}
                   />
                   <DetailItem
-                    label={t("sysinfoUpdatedAt")}
-                    value={timestampValue(sysinfoTime)}
+                    label={t("deviceRecordUpdatedAt")}
+                    value={timestampValue(recordTime)}
                   />
                   <DetailItem
                     label={t("createdAt")}
@@ -341,10 +347,10 @@ export function PeerInfoDrawer({
                 <section className="mt-5 grid gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">{t("activeConnections")}</h3>
-                    <span className="text-xs text-kumo-subtle">
-                      {t("activeConnectionCount", {
-                        count: activeConnections.data?.total ?? 0,
-                      })}
+                    <span role="status" className="text-xs text-kumo-subtle">
+                      {activeConnections.isSuccess
+                        ? t("activeConnectionCount", { count: activeConnections.data.total })
+                        : "—"}
                     </span>
                   </div>
                   <div className="overflow-x-auto rounded-lg border border-kumo-line">
@@ -357,7 +363,7 @@ export function PeerInfoDrawer({
                         </Table.Row>
                       </Table.Header>
                       <Table.Body>
-                        {(activeConnections.data?.list ?? []).map((conn) => (
+                        {activeConnections.isSuccess && activeConnections.data.list.map((conn) => (
                           <Table.Row key={conn.id}>
                             <Table.Cell>
                               <span className="font-mono text-xs tabular-nums">
@@ -383,6 +389,8 @@ export function PeerInfoDrawer({
                       <TableState tone="error">
                         {(activeConnections.error as Error).message ||
                           t("operationFailed")}
+                        <Button size="sm" variant="secondary" disabled={activeConnections.isFetching}
+                          onClick={() => void activeConnections.refetch()}>{t("retryLoad")}</Button>
                       </TableState>
                     )}
                     {!activeConnections.isLoading &&

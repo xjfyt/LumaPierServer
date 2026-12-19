@@ -659,7 +659,7 @@ pub(super) async fn accessible_peers(
         Ok(groups) => groups,
         Err(_) => return resp::fail(101, "Unable to load device group names"),
     };
-    let rows = result.list.into_iter().map(|peer| {
+    let rows: Vec<_> = result.list.into_iter().map(|peer| {
         json!({
             "id": peer.id, "alias": peer.alias, "hostname": peer.hostname,
             "os": peer.os, "version": peer.version, "group_id": peer.group_id,
@@ -667,7 +667,10 @@ pub(super) async fn accessible_peers(
             "last_online_time": peer.last_online_time,
         })
     }).collect();
-    resp::no_store(list_json(rows, result.page, result.total, result.page_size))
+    resp::no_store(resp::success(json!({
+        "list": rows, "page": result.page, "total": result.total,
+        "page_size": result.page_size, "as_of": result.as_of,
+    })))
 }
 
 pub async fn peer_list(

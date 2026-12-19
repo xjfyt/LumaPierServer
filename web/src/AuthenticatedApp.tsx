@@ -174,7 +174,8 @@ function AuthenticatedRoutes() {
             path={resourcePath(resource)}
             element={
               <ResourcePage
-                key={`${resource.name}${location.search}`}
+                key={JSON.stringify([resource.name, location.search, currentUser.data.username])}
+                watchAccount={resource.name === "peers" ? currentUser.data.username : undefined}
                 cfg={resourceForRole(resource, role, currentUser.data.device_groups)}
                 accessScope={isAdmin ? "admin" : role ?? "member"}
                 beforeTable={isAdmin && (

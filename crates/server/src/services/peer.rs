@@ -41,6 +41,7 @@ pub async fn erase_user_id(db: &DatabaseTransaction, user_id: i32) -> Result<(),
 }
 
 pub struct PeerListResult {
+    pub as_of: i64,
     pub list: Vec<peer::Model>,
     pub page: i64,
     pub page_size: i64,
@@ -63,6 +64,7 @@ pub async fn list_by_user_ids(
         .all(db)
         .await?;
     Ok(PeerListResult {
+        as_of: chrono::Utc::now().timestamp(),
         list,
         page: page as i64,
         page_size: page_size as i64,
@@ -89,6 +91,7 @@ pub async fn list(
         .all(db)
         .await?;
     Ok(PeerListResult {
+        as_of: chrono::Utc::now().timestamp(),
         list,
         page: page as i64,
         page_size: page_size as i64,
@@ -307,6 +310,7 @@ async fn accessible_devices(
 }
 
 pub(crate) struct DirectoryFilter<'a> {
+    pub row_ids: Option<Vec<i32>>,
     pub scope: Option<DirectoryScope<'a>>,
     pub group_id: Option<i32>,
     pub online: Option<bool>,
@@ -352,7 +356,11 @@ pub(crate) async fn list_filtered_in_groups(
 ) -> Result<PeerListResult, DbErr> {
     let (page, page_size) = paginate(page, page_size);
     let mut q = peer::Entity::find();
+    let as_of = chrono::Utc::now().timestamp();
     let (sort, order) = if let Some(filters) = directory {
+        if let Some(ids) = filters.row_ids {
+            q = q.filter(peer::Column::RowId.is_in(ids));
+        }
         if let Some(scope) = filters.scope {
             q = q.filter(match scope {
                 DirectoryScope::DeviceGroups(ids) => Condition::all()
@@ -364,7 +372,7 @@ pub(crate) async fn list_filtered_in_groups(
             q = q.filter(peer::Column::GroupId.eq(id));
         }
         if let Some(online) = filters.online {
-            let cutoff = chrono::Utc::now().timestamp() - super::overview::ONLINE_WINDOW_SECONDS;
+            let cutoff = as_of - super::overview::ONLINE_WINDOW_SECONDS;
             q = q.filter(if online {
                 peer::Column::LastOnlineTime.gte(cutoff)
             } else {
@@ -385,10 +393,10 @@ pub(crate) async fn list_filtered_in_groups(
         q = q.filter(peer::Column::UserId.eq(uid));
     }
     if f.time_ago > 0 {
-        let lt = chrono::Utc::now().timestamp() - f.time_ago;
+        let lt = as_of - f.time_ago;
         q = q.filter(peer::Column::LastOnlineTime.lt(lt));
     } else if f.time_ago < 0 {
-        let gt = chrono::Utc::now().timestamp() + f.time_ago;
+        let gt = as_of + f.time_ago;
         q = q.filter(peer::Column::LastOnlineTime.gt(gt));
     }
     if let Some(v) = f.id.filter(|s| !s.is_empty()) {
@@ -429,6 +437,7 @@ pub(crate) async fn list_filtered_in_groups(
         .all(db)
         .await?;
     Ok(PeerListResult {
+        as_of,
         list,
         page: page as i64,
         page_size: page_size as i64,

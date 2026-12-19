@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -109,6 +109,17 @@
 - 只发送要改的可写字段。例如 `{"ws_host":null}` 清除通用代理，未提供的字段保持原值。显式空字符串同样清空。
 - 旧表单回传与当前值相同的托管字段时允许保存。对托管字段做实际修改会返回业务错误 101，整批不生效，部署值不会写入 YAML。
 - 服务端按启动时实际加载的来源判断托管关系。浏览器本地覆盖不调用该更新接口。部署变量对应关系和操作步骤见[配置说明](../03-config/01-network.md)。
+
+### 7、管理库 296 配套接口
+
+| 入口 | 兼容行为和验证要点 |
+|---|---|
+| `POST /api/heartbeat` | 成功响应加 `max_idle_seconds=45`，单位为秒。自编非 iOS 端取本地设置与上限的较小值。仍支持省略 `conns` 清空活跃快照。旧端可以忽略上限，空闲间隔超过 90 秒仍可能导致误离线 |
+| `POST /api/audit/conn` | 可选 `audit_instance` 为每次被控连接生成的非零 UUID，建立、补报和关闭共用，单条事件重试仍使用原 nonce。无效值会报错。旧记录保留空值，旧端同号且会话号也复用时难以区分重连与迟到事件。该字段不作为授权依据，不进入列表和 CSV |
+| `GET /api/admin/peer/list` | `row_ids` 可传 1 至 100 个逗号分隔的正 32 位行号，与设备组范围和现有筛选取交集，非法列表返回业务码 101。个人和可连接列表不接受该筛选。三类列表在 data 中返回与 list 同级的 UTC 秒数 `as_of` |
+| 活跃、连接、文件、告警列表及对应审计导出 | `exact_peer_id=true` 限定当前设备，连接与文件还可传 `exact_from_peer=true`，告警使用 `exact_device=true`。未传保留原模糊检索 |
+| `PATCH /api/admin/rustdesk/relayServers` | 完整管理员可随 value 提交 `report_sync=true`，返回 `sync_status` 为 sent、failed 或 skipped，并可查看 sync_error。已保存但下发失败时以相同值和 `retry_saved=true` 重试，值已变化会拒绝。未选择分项结果的旧请求保留原错误语义。下发成功仍须核对运行配置 |
+| `GET /api/admin/console-audit/preview` 与 `POST /api/admin/console-audit/cleanup` | 完整管理员预览、确认执行后分别查看 `receipts`。回执沿用所属日志保留设置，详见[清理说明](../04-modules/01-console.md)。旧记录缺少该计数时不猜测历史清理量 |
 
 ## 三、重现原版脚本联调
 

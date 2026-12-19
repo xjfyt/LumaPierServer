@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { linkedFilters } from "./linkedFilters";
+import { editFilter, linkedFilters } from "./linkedFilters";
 
 it("opens the requested group, including group zero, without accepting hidden list parameters", () => {
   const params = new URLSearchParams("group_id=0&online=false&view=wall&page_size=10000&exact_id=true&admin=true");
@@ -22,6 +22,24 @@ it("preserves the existing device and strategy links", () => {
   expect(linkedFilters("address_book", params)).toEqual({ id: "100" });
   expect(linkedFilters("peers", params)).toEqual({ id: "100" });
   expect(linkedFilters("strategy_assignments", params)).toEqual({ target_type: "user", target_id: "42" });
+});
+
+it("preserves exact drawer filters for lists and exports until the linked field is edited", () => {
+  const params = new URLSearchParams("peer_id=Lab%2B1&exact_peer_id=true&from_peer=East&exact_from_peer=true");
+  const peer = { peer_id: "Lab+1", exact_peer_id: "true" };
+  expect(linkedFilters("active_connection", params)).toEqual(peer);
+  for (const resource of ["audit_conn", "audit_file"]) {
+    const filters = linkedFilters(resource, params);
+    expect(filters).toEqual({ ...peer, from_peer: "East", exact_from_peer: "true" });
+    expect(editFilter(filters, "from_peer", "E")).toEqual({ ...peer, from_peer: "E" });
+    expect(editFilter(filters, "from_peer", "")).toEqual(peer);
+    expect(editFilter(filters, "from", "2026-10-01")).toEqual({ ...filters, from: "2026-10-01" });
+  }
+  const alarm = linkedFilters("audit_alarm", new URLSearchParams("device=Lab&exact_device=true"));
+  expect(alarm).toEqual({ device: "Lab", exact_device: "true" });
+  expect(editFilter(alarm, "device", "Lab")).toEqual({ device: "Lab" });
+  expect(linkedFilters("audit_conn", new URLSearchParams("exact_peer_id=true&from_peer=E&exact_from_peer=1")))
+    .toEqual({ from_peer: "E" });
 });
 
 it("links deployment history by numeric token ID alone, including the unassociated filter", () => {
