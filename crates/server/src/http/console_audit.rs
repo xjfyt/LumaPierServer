@@ -199,6 +199,20 @@ mod tests {
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
+    async fn remove_test_db(path: &std::path::Path) {
+        // On Windows a SQLite worker can release its handle just after pool.close().
+        // Retry only sharing violations and keep any persistent cleanup error visible.
+        for attempt in 0..=10 {
+            match tokio::fs::remove_file(path).await {
+                Ok(()) => return,
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) && attempt < 10 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(error) => panic!("Cannot remove test database: {error}"),
+            }
+        }
+    }
+
     async fn schema(db: &DatabaseConnection) {
         let schema = Schema::new(DbBackend::Sqlite);
         for statement in [
@@ -566,7 +580,7 @@ mod tests {
         disabled.status = 0;
         assert!(crate::services::user::update(&db, &disabled).await.is_err());
         db.close().await.unwrap();
-        std::fs::remove_file(path).unwrap();
+        remove_test_db(&path).await;
     }
 
     #[tokio::test]
@@ -1071,7 +1085,7 @@ mod tests {
         );
         other_db.close().await.unwrap();
         db.close().await.unwrap();
-        std::fs::remove_file(path).unwrap();
+        remove_test_db(&path).await;
     }
 
     #[tokio::test]
