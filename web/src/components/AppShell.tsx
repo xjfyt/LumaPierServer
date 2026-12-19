@@ -7,7 +7,7 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { cn } from "@cloudflare/kumo/utils";
 import {
   BookBookmark,
-  House,
+  SquaresFour,
   ClockCounterClockwise,
   Desktop,
   FileText,
@@ -56,13 +56,15 @@ import {
   resourcePath,
 } from "../resource/registry";
 import { LanguageSelect } from "./LanguageSelect";
+import { ConsoleSearch } from "./ConsoleSearch";
+import { useUnreadMessages } from "../lib/unreadMessages";
 
 type IconType = ComponentType<{ size?: number; weight?: "regular" | "fill" }>;
 
 /// Sidebar icon per nav key (titleKey). Every configured route should have
 /// a real icon so collapsed navigation remains recognizable.
 const NAV_ICONS: Record<string, IconType> = {
-  overview: House,
+  overview: SquaresFour,
   deviceAccess: Desktop,
   auditRecords: ClockCounterClockwise,
   orgAccounts: UsersThree,
@@ -239,6 +241,24 @@ const isItemActive = (pathname: string, item: NavItem) => {
 const MOBILE_QUERY = "(max-width: 767px)";
 const TOTP_REMINDER_SKIP_KEY = "admin-totp-reminder-skip-session";
 
+function MessageShortcut() {
+  const { t } = useTranslation();
+  const inbox = useUnreadMessages();
+  const count = inbox.isError ? undefined : inbox.data?.unread;
+  const label = count == null ? t("messageCenter") : `${t("messageCenter")} · ${t("messageUnreadCount", { count })}`;
+  return (
+    <Link to="/messages" aria-label={label} title={label}
+      className="relative grid size-11 place-items-center rounded-lg md:size-9">
+      <Bell size={19} aria-hidden />
+      {count != null && count > 0 && (
+        <span aria-hidden className="absolute right-0 top-0.5 min-w-4 rounded-full border-2 border-kumo-base bg-rose-600 px-1 text-center text-[10px] font-bold leading-4 text-white">
+          {count > 99 ? "99+" : count}
+        </span>
+      )}
+    </Link>
+  );
+}
+
 export function AppShell({
   isAdmin,
   routeNames,
@@ -264,7 +284,7 @@ export function AppShell({
     localStorage.setItem(TOTP_REMINDER_SKIP_KEY, authSession);
     setSkippedTotpSession(authSession);
   };
-  const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const [desktopCollapsed, setDesktopCollapsed] = useState(() => localStorage.getItem("lumapier:sidebar") === "compact");
   const [isMobile, setIsMobile] = useState(
     () =>
       typeof window !== "undefined" &&
@@ -328,7 +348,7 @@ export function AppShell({
 
   useEffect(() => {
     if (!location.hash) workspaceRef.current?.scrollTo(0, 0);
-  }, [location.pathname, location.hash]);
+  }, [location.key, location.hash]);
 
   useEffect(() => {
     if (!isMobile) {
@@ -444,8 +464,8 @@ export function AppShell({
           width: isMobile
             ? "min(280px, calc(100vw - 48px))"
             : navCompact
-              ? 64
-              : 240,
+              ? 68
+              : 232,
         }}
         aria-label={isMobile && mobileNavOpen ? t("mainNavigation") : undefined}
         aria-modal={isMobile && mobileNavOpen ? true : undefined}
@@ -454,7 +474,7 @@ export function AppShell({
       >
         <div
           className={cn(
-            "console-topbar flex h-15 shrink-0 items-center gap-2.5 px-5 text-[17px] font-semibold",
+            "console-brand flex h-16 shrink-0 items-center gap-3 px-5 text-[18px] font-semibold",
             navCompact && "justify-center px-0",
           )}
         >
@@ -471,7 +491,7 @@ export function AppShell({
           )}
         </div>
         <nav
-          className="flex-1 overflow-y-auto border-r border-kumo-line px-2.5 py-4"
+          className="flex-1 overflow-y-auto px-3 py-4"
           aria-label={t("mainNavigation")}
         >
           {visibleNavSections.map((section) => {
@@ -485,8 +505,8 @@ export function AppShell({
                   <button
                     type="button"
                     className={cn(
-                      "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-kumo-tint/70 max-md:min-h-11",
-                      sectionActive ? "font-semibold text-kumo-link" : "text-kumo-default",
+                      "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium transition-colors max-md:min-h-11",
+                      sectionActive && "nav-section-active",
                     )}
                     aria-expanded={openSections[section.key] ?? true}
                     onClick={() =>
@@ -522,12 +542,10 @@ export function AppShell({
                       }}
                       className={({ isActive }) =>
                         cn(
-                          "admin-nav-link relative flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
-                          navCompact ? "justify-center" : section.key !== "workspace" && "min-h-9 pl-8",
+                          "admin-nav-link relative my-0.5 flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
+                          navCompact ? "justify-center" : section.key !== "workspace" && "nav-child min-h-9 pl-8",
                           item.indent && !navCompact && "pl-7",
-                          isActive
-                            ? "font-semibold"
-                            : "text-kumo-subtle hover:bg-kumo-tint/70 hover:text-kumo-default",
+                          isActive && "font-semibold",
                         )
                       }
                     >
@@ -557,13 +575,27 @@ export function AppShell({
             );
           })}
         </nav>
+        {accountName && canAccessConsolePath("/my", isAdmin, restrictedConsoleRole(routeNames)) && (
+          <Link to="/my" className="nav-account" title={accountName} aria-label={`${t("myInfo")} · ${accountName}`} onClick={closeMobileNav}>
+            <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-300/15 text-sm font-semibold text-sky-100">
+              {Array.from(accountName.trim())[0]?.toUpperCase() || <User size={17} />}
+            </span>
+            {!navCompact && <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-white">{accountName}</span>
+                <span className="text-xs text-slate-300">{t("myInfo")}</span>
+              </span>
+              <CaretRight size={14} aria-hidden />
+            </>}
+          </Link>
+        )}
       </div>
 
       <div
         className="flex min-w-0 flex-1 flex-col"
         inert={isMobile && mobileNavOpen}
       >
-        <header className="console-topbar flex h-15 shrink-0 items-center justify-between gap-2 px-2 sm:px-5">
+        <header className="console-topbar flex h-16 shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
           <Button
             ref={mobileNavToggleRef}
@@ -572,7 +604,10 @@ export function AppShell({
             className="min-h-11 min-w-11 justify-center md:min-h-0 md:min-w-0"
             onClick={() => {
               if (isMobile) setMobileNavOpen((open) => !open);
-              else setDesktopCollapsed((collapsed) => !collapsed);
+              else {
+                setDesktopCollapsed(!desktopCollapsed);
+                localStorage.setItem("lumapier:sidebar", desktopCollapsed ? "full" : "compact");
+              }
             }}
             aria-expanded={navExpanded}
             aria-controls="console-navigation"
@@ -583,27 +618,23 @@ export function AppShell({
           >
             <List size={18} />
           </Button>
-          {isMobile && <span className="truncate text-sm font-semibold">{appTitle}</span>}
+          {isMobile && (
+            <>
+              <img className="size-6 shrink-0 min-[380px]:hidden" src={logoUrl} alt={appTitle} />
+              <span className="truncate text-sm font-semibold max-[379px]:hidden">{appTitle}</span>
+            </>
+          )}
           {activeSection && activeTitle && (
             <div className="hidden min-w-0 items-center gap-2 text-sm md:flex">
-              <span className="truncate text-slate-300">{t(activeSection.key)}</span>
+              <span className="truncate text-kumo-subtle">{t(activeSection.key)}</span>
               <CaretRight size={13} className="shrink-0 text-slate-400" aria-hidden />
               <span className="truncate font-medium" title={activeTitle}>{activeTitle}</span>
             </div>
           )}
           </div>
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {accountName && canAccessConsolePath("/my", isAdmin, restrictedConsoleRole(routeNames)) && (
-              <>
-                <Link to="/my" className="hidden min-h-8 items-center gap-2 rounded-md px-2 text-sm lg:flex" title={t("myInfo")}>
-                  <span className="grid size-7 place-items-center rounded-full bg-sky-300/15 text-sky-200">
-                    <User size={16} aria-hidden />
-                  </span>
-                  <span className="max-w-36 truncate">{accountName}</span>
-                </Link>
-                <span className="hidden h-5 w-px bg-white/20 lg:block" aria-hidden />
-              </>
-            )}
+          <div className="flex shrink-0 items-center sm:gap-1.5">
+            <ConsoleSearch sections={visibleNavSections} disabled={mobileNavOpen} />
+            {visibleNavSections.some((section) => section.items.some((item) => item.to === "/messages")) && <MessageShortcut />}
             <LanguageSelect />
             <Button
               variant="ghost"
@@ -613,7 +644,7 @@ export function AppShell({
               aria-label={t("theme")}
               aria-pressed={dark}
             >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+              {dark ? <Sun size={18} aria-hidden /> : <Moon size={18} aria-hidden />}
             </Button>
             <Button
               variant="ghost"
@@ -623,7 +654,7 @@ export function AppShell({
               title={t("logout")}
             >
               <SignOut size={18} />
-              <span className="sr-only sm:not-sr-only">
+              <span className="sr-only xl:not-sr-only">
                 {t("logout")}
               </span>
             </Button>

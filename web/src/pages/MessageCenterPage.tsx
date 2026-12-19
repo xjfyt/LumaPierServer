@@ -23,7 +23,8 @@ import {
 import { InlineMessage } from "../components/InlineMessage";
 import { TableState } from "../components/TableState";
 import { apiGet, apiPost, ApiError } from "../lib/api";
-import { currentUserQueryKey } from "../lib/auth";
+import { currentUserQueryKey, getAuthSessionId } from "../lib/auth";
+import { useUnreadMessages } from "../lib/unreadMessages";
 import { usePublicAdminConfig } from "../lib/adminTitle";
 import { formatDateTime } from "../lib/dateFormat";
 
@@ -100,7 +101,7 @@ export function MessageCenterPage() {
   const effectiveFolder = !isAdmin && folder === "management" ? "inbox" : folder;
 
   const messages = useQuery({
-    queryKey: ["messages", effectiveFolder, page],
+    queryKey: ["messages", getAuthSessionId(), effectiveFolder, page],
     queryFn: () => {
       if (effectiveFolder === "management") {
         return apiGet<ListResult<Message>>("/api/admin/message/list", {
@@ -117,7 +118,7 @@ export function MessageCenterPage() {
   });
 
   const users = useQuery({
-    queryKey: ["message-users", recipientSearch],
+    queryKey: ["message-users", getAuthSessionId(), recipientSearch],
     enabled: composeOpen && compose.kind === "private",
     queryFn: () =>
       apiGet<ListResult<MessageUser>>("/api/admin/my/message/users", {
@@ -127,10 +128,7 @@ export function MessageCenterPage() {
       }),
   });
 
-  const unread = useQuery({
-    queryKey: ["message-unread"],
-    queryFn: () => apiGet<{ unread: number }>("/api/admin/my/message/unread"),
-  });
+  const unread = useUnreadMessages();
 
   const folders = useMemo(() => {
     const base: { key: MessageFolder; label: string }[] = [
@@ -211,9 +209,9 @@ export function MessageCenterPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge>
-            {t("messageUnreadCount", { count: unread.data?.unread ?? 0 })}
-          </Badge>
+          {unread.data && !unread.isError && (
+            <Badge>{t("messageUnreadCount", { count: unread.data.unread })}</Badge>
+          )}
           <Button variant="primary" onClick={openCompose}>
             <PaperPlaneTilt size={16} />
             {t("messageCompose")}

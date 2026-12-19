@@ -51,27 +51,27 @@
   --text-sm--line-height: 1.45;
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.45;
-  --console-canvas: light-dark(#f3f6fb, #0d1625);
-  --console-panel: light-dark(#fff, #162235);
-  --console-edge: light-dark(#dfe6ef, #2b3b52);
+  --console-canvas: light-dark(#f4f6fa, #0d1422);
+  --console-panel: light-dark(#fff, #162134);
+  --console-edge: light-dark(#dee5ef, #2b3a51);
   --console-accent: light-dark(#e7f1ff, #203d60);
   --console-mute: light-dark(#f7f9fc, #1b2a40);
-  --shadow-panel: 0 2px 4px rgb(25 55 96 / 3%), 0 1px 2px rgb(25 55 96 / 2%);
+  --shadow-panel: 0 3px 9px -4px rgb(25 55 96 / 6%), 0 1px 2px rgb(25 55 96 / 3%);
   --shadow-popover: 0 2px 5px rgb(16 24 40 / 10%), 0 10px 28px -8px rgb(16 24 40 / 22%);
   --shadow-dialog: 0 3px 8px rgb(0 0 0 / 12%), 0 24px 72px -16px rgb(0 0 0 / 32%);
 }
 
 [data-mode] {
-  --text-color-kumo-default: light-dark(#172a43, #e1eaf6);
-  --text-color-kumo-subtle: light-dark(#536780, #abbbd2);
-  --text-color-kumo-link: light-dark(#105cbd, #8cc3ff);
+  --text-color-kumo-default: light-dark(#16243c, #e1eaf6);
+  --text-color-kumo-subtle: light-dark(#586982, #abbbd2);
+  --text-color-kumo-link: light-dark(#175bd3, #8cc3ff);
   --text-color-kumo-brand: var(--text-color-kumo-link);
   --color-kumo-base: var(--console-panel);
   --color-kumo-elevated: var(--console-mute);
   --color-kumo-recessed: var(--console-canvas);
   --color-kumo-tint: light-dark(#edf3fb, #253852);
   --color-kumo-control: light-dark(#fff, #131e30);
-  --color-kumo-brand: light-dark(#145dc9, #206add);
+  --color-kumo-brand: light-dark(#215fe3, #206add);
   --color-kumo-focus: light-dark(#196be1, #83bcff);
   --color-kumo-line: var(--console-edge);
   --color-kumo-hairline: light-dark(#a2b1c5, #657995);
@@ -134,22 +134,17 @@ body {
 }
 
 .console-topbar {
-  color: #f2f7ff;
-  background: light-dark(#0d2544, #0b1b32);
-  border-bottom: 1px solid #ffffff12;
+  background: var(--console-panel);
+  border-bottom: 1px solid var(--console-edge);
 }
 
-.console-topbar :is(button, select, label svg) {
-  color: inherit;
+.console-topbar :is(button, select, label svg, a) {
+  color: var(--text-color-kumo-subtle);
 }
 
 .console-topbar :is(button, select, a):hover {
-  color: white;
-  background: #ffffff14;
-}
-
-.console-topbar :is(button, select, a):focus-visible {
-  outline-color: #83cbff;
+  color: var(--text-color-kumo-default);
+  background: var(--color-kumo-tint);
 }
 
 .console-topbar select option {
@@ -157,21 +152,75 @@ body {
   background: Canvas;
 }
 
+.admin-mobile-nav {
+  background: linear-gradient(166deg, #14294a, #0f203b 42%, #0d1b32);
+  color: #d7e4f7;
+  --scrollbar-thumb: #ffffff30;
+  --scrollbar-thumb-hover: #ffffff60;
+  --scrollbar-track: transparent;
+}
+
+.console-brand {
+  color: white;
+  border-bottom: 1px solid #ffffff14;
+  letter-spacing: -0.02em;
+}
+
+.admin-mobile-nav :is(a, button) {
+  color: inherit;
+}
+
 .admin-mobile-nav nav :is(a, button) {
   border-radius: 0.55rem;
+}
+
+.admin-mobile-nav .nav-child {
+  color: #bccde5;
+}
+
+.admin-mobile-nav :is(a, button):hover {
+  color: white;
+  background: #ffffff10;
+}
+
+.admin-mobile-nav .nav-section-active {
+  color: #fff;
+  font-weight: 600;
+}
+
+.admin-mobile-nav .nav-section-active > svg:first-child {
+  color: #74bafe;
 }
 
 .admin-mobile-nav nav svg {
   flex-shrink: 0;
 }
 
-.admin-nav-link[aria-current="page"] {
-  color: var(--text-color-kumo-brand);
-  background: var(--console-accent);
+.admin-mobile-nav .admin-nav-link[aria-current="page"] {
+  color: white;
+  background-color: #2563df;
+  box-shadow: inset 0 1px 0 #ffffff1c, 0 2px 6px #071a3933;
+}
+
+.nav-account {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  border-top: 1px solid #ffffff1c;
+  padding: 1rem 1.125rem max(1rem, env(safe-area-inset-bottom));
+  font-size: var(--text-sm);
 }
 
 .admin-mobile-nav :is(button, a):focus-visible {
+  outline-color: #a7d8ff;
   outline-offset: -3px;
+}
+
+@media (forced-colors: active) {
+  .admin-mobile-nav .admin-nav-link[aria-current="page"] {
+    border-inline-start: 4px solid Highlight;
+  }
 }
 
 .admin-surface,
@@ -179,7 +228,7 @@ body {
 .admin-page :where(section.rounded-lg.border, [data-kumo-component="Surface"]) {
   background-color: var(--console-panel);
   border-color: var(--console-edge);
-  border-radius: 0.75rem;
+  border-radius: 0.875rem;
   box-shadow: var(--shadow-panel);
 }
 

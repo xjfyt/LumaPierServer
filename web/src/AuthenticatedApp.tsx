@@ -174,7 +174,9 @@ function AuthenticatedRoutes() {
             path={resourcePath(resource)}
             element={
               <ResourcePage
-                key={JSON.stringify([resource.name, location.search, currentUser.data.username])}
+                key={JSON.stringify([resource.name, location.search, currentUser.data.username,
+                  // A search can reopen the same URL after the local device view changed.
+                  resource.name === "peers" ? location.key : null])}
                 watchAccount={resource.name === "peers" ? currentUser.data.username : undefined}
                 cfg={resourceForRole(resource, role, currentUser.data.device_groups)}
                 accessScope={isAdmin ? "admin" : role ?? "member"}

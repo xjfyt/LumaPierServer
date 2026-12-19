@@ -1,6 +1,7 @@
 import { operationsRu } from "./operations";
 import { fleetViewsRu } from "./fleetViews";
 import { fleetCardsRu } from "./fleetCards";
+import { consoleSearchRu } from "./consoleSearch";
 import { roleMessages } from "../features/roles/messages";
 import { diagnosticMessages } from "./diagnostics";
 // Keys must match the English dictionary in ../i18n.ts.
@@ -8,6 +9,7 @@ export const ru: Record<string, string> = {
   ...operationsRu,
   ...fleetViewsRu,
   ...fleetCardsRu,
+  ...consoleSearchRu,
   ...roleMessages.ru,
   ...diagnosticMessages.ru,
   ldapSettingsTab: "LDAP",

@@ -1,6 +1,7 @@
 import { operationsEn, operationsZhCN } from "./locales/operations";
 import { fleetViewsEn, fleetViewsZhCN } from "./locales/fleetViews";
 import { fleetCardsEn, fleetCardsZhCN } from "./locales/fleetCards";
+import { consoleSearchEn, consoleSearchZhCN } from "./locales/consoleSearch";
 import { browserTrustMessages } from "./locales/browserTrust";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
@@ -28,6 +29,7 @@ const en: Record<string, string> = {
   ...operationsEn,
   ...fleetViewsEn,
   ...fleetCardsEn,
+  ...consoleSearchEn,
   ...roleMessages.en,
   ...diagnosticMessages.en,
   ldapSettingsTab: "LDAP",
@@ -1172,6 +1174,7 @@ const zhCN: Record<string, string> = {
   ...operationsZhCN,
   ...fleetViewsZhCN,
   ...fleetCardsZhCN,
+  ...consoleSearchZhCN,
   ...roleMessages["zh-CN"],
   ...diagnosticMessages["zh-CN"],
   ldapSettingsTab: "LDAP",
