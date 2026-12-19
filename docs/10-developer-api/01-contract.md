@@ -11,7 +11,8 @@
 
 | 接口 | 鉴权与验证 |
 | --- | --- |
-| `GET /health` | 公开健康、构建版本和数据库状态，不返回密钥 |
+| `GET /api/client-health` | 启动器登录前检查 API 和数据库。无需凭据，成功和失败响应均带 `Cache-Control: no-store` |
+| `GET /health`、`GET /metrics` | 主机内部巡检，分别返回含版本与构建提交的健康信息和 Prometheus 指标。示例代理对两者均返回 HTTP 404 |
 | `GET /api/admin/setup/status` | 首次初始化能力。只允许在新的专用测试库运行初始化脚本 |
 | `POST /api/login`、`POST /api/currentUser`、`POST /api/logout` | 遵循原生账号、验证挑战和撤销流程。认证后原版 API 使用 Bearer |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
@@ -29,6 +30,8 @@
 | `GET /api/admin/peer/effective-strategy/{row_id}` | 完整管理员按设备行号读取当前策略，命中时附带投递状态，停用或未命中时仍为 null |
 | `GET /api/admin/client-bundle/status` 与 `GET /api/admin/client-bundle/windows-x64` | 管理员读取可用状态和公开配置，下载响应带 `X-Checksum-SHA256`，禁止缓存 |
 | `/api/audits/{conn,file,alarm,console}` | 原版脚本的四类审计。控制台还提供登录日志和 CSV |
+
+[客户端健康检查](../../crates/server/src/http/observability.rs)不需要请求体，不创建会话。直接读取 HTTP 状态和 JSON。HTTP 200 返回 `{"status":"ok","database":{"status":"ok"}}`，数据库探测出错或超时则以 HTTP 503 返回 `{"status":"degraded","database":{"status":"error"}}`。同一服务实例在两秒内复用一次探测，单次最多等待一秒。旧版本可能返回 HTTP 404，此时无法判断数据库状态。成功响应仅说明 API 与数据库可用，登录、信令和中继需另行验证。
 
 管理接口使用当前控制台登录创建的会话。按接口分别检查 HTTP 状态、业务 code 和实际读回。受限角色无法通过隐藏菜单外的直接请求扩大范围。接口示例应从[联调脚本](../../tools/smoke_console.py)阅读，勿将生产会话放到命令行或公开截图。
 

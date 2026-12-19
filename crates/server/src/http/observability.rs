@@ -1,12 +1,19 @@
 //! Machine-readable health and Prometheus metrics endpoints.
 
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, MethodRouter};
 use axum::Json;
 use chrono::Utc;
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use serde::Serialize;
+use tokio::time::{timeout, Instant};
 
 use entity::{audit_conn, audit_file, login_log, peer, user};
 
@@ -14,14 +21,22 @@ use crate::services::{active_connection, overview::uptime_seconds};
 use crate::state::AppState;
 
 const ONLINE_WINDOW_SECONDS: i64 = 90;
+const CLIENT_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+const CLIENT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize)]
 struct HealthResponse {
-    status: &'static str,
+    #[serde(flatten)]
+    health: ClientHealth,
     version: String,
     revision: &'static str,
     start_time: String,
     uptime_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ClientHealth {
+    status: &'static str,
     database: ComponentHealth,
 }
 
@@ -44,26 +59,70 @@ struct MetricsSnapshot {
     login_logs_total: u64,
 }
 
-pub async fn health(State(state): State<AppState>) -> Response {
-    let db_up = state.db.ping().await.is_ok();
-    let status = if db_up { "ok" } else { "degraded" };
-    let status_code = if db_up {
-        StatusCode::OK
+fn health_status(db_up: bool) -> (StatusCode, ClientHealth) {
+    let (code, status, database) = if db_up {
+        (StatusCode::OK, "ok", "ok")
     } else {
-        StatusCode::SERVICE_UNAVAILABLE
+        (StatusCode::SERVICE_UNAVAILABLE, "degraded", "error")
     };
+    (
+        code,
+        ClientHealth {
+            status,
+            database: ComponentHealth { status: database },
+        },
+    )
+}
 
+// Share one bounded ping per router, including failures. Finishing the probe even
+// if a caller disconnects prevents repeated cancellations from draining the pool.
+type Probe = Shared<BoxFuture<'static, bool>>;
+
+#[derive(Default)]
+struct ClientProbes(Mutex<Option<(Instant, Probe)>>);
+
+impl ClientProbes {
+    fn sample(
+        &self,
+        ping: impl Future<Output = Result<(), sea_orm::DbErr>> + Send + 'static,
+    ) -> Probe {
+        let mut current = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some((started, result)) = current.as_ref() {
+            if started.elapsed() < CLIENT_PROBE_INTERVAL {
+                return result.clone();
+            }
+        }
+        let task =
+            tokio::spawn(
+                async move { matches!(timeout(CLIENT_PROBE_TIMEOUT, ping).await, Ok(Ok(()))) },
+            );
+        let result = task.map(|done| done.unwrap_or(false)).boxed().shared();
+        *current = Some((Instant::now(), result.clone()));
+        result
+    }
+}
+
+pub(super) fn client_health() -> MethodRouter<AppState> {
+    let probes = Arc::new(ClientProbes::default());
+    get(move |State(state): State<AppState>| {
+        let result = probes.sample(async move { state.db.ping().await });
+        async move {
+            let (code, health) = health_status(result.await);
+            super::response::no_store((code, Json(health)).into_response())
+        }
+    })
+}
+
+pub async fn health(State(state): State<AppState>) -> Response {
+    let (status_code, health) = health_status(state.db.ping().await.is_ok());
     (
         status_code,
         Json(HealthResponse {
-            status,
+            health,
             version: state.version.as_str().to_owned(),
             revision: option_env!("RUSTDESK_CONSOLE_BUILD_REVISION").unwrap_or("unknown"),
             start_time: state.start_time.as_str().to_owned(),
             uptime_seconds: uptime_seconds(state.start_time.as_str()),
-            database: ComponentHealth {
-                status: if db_up { "ok" } else { "error" },
-            },
         }),
     )
         .into_response()
@@ -172,6 +231,74 @@ fn escape_label_value(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use crate::http::{api::deployment_tests::test_state, router};
+
+    async fn request(app: &axum::Router, path: &str, code: StatusCode) -> Value {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), code);
+        if path == "/api/client-health" {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn client_health_is_anonymous_minimal_and_scoped_to_one_router() {
+        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        let app = router::build(test_state(db.clone()));
+        let path = "/api/client-health";
+        assert_eq!(
+            request(&app, path, StatusCode::OK).await,
+            json!({"status":"ok","database":{"status":"ok"}})
+        );
+        let internal = request(&app, "/health", StatusCode::OK).await;
+        assert_eq!(internal["version"], "test");
+        assert!(internal["revision"].is_string());
+        assert!(internal["start_time"].is_string());
+        assert!(internal["uptime_seconds"].is_number());
+        let post = app
+            .oneshot(Request::post(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let other = router::build(test_state(db.clone()));
+        db.close().await.unwrap();
+        let failed = StatusCode::SERVICE_UNAVAILABLE;
+        assert_eq!(
+            request(&other, path, failed).await,
+            json!({"status":"degraded","database":{"status":"error"}})
+        );
+        let internal = request(&other, "/health", failed).await;
+        assert_eq!(internal["status"], "degraded");
+        assert_eq!(internal["database"]["status"], "error");
+        assert_eq!(internal["version"], "test");
+    }
+
+    #[tokio::test]
+    async fn client_probes_share_timeouts_and_retry_after_expiry() {
+        let probes = ClientProbes::default();
+        let slow = probes.sample(std::future::pending());
+        let concurrent = probes.sample(std::future::ready(Ok(())));
+        let results = timeout(Duration::from_secs(4), async {
+            tokio::join!(slow, concurrent)
+        })
+        .await
+        .unwrap();
+        assert_eq!(results, (false, false));
+        probes.0.lock().unwrap().as_mut().unwrap().0 -= CLIENT_PROBE_INTERVAL;
+        assert!(probes.sample(std::future::ready(Ok(()))).await);
+    }
 
     #[test]
     fn metrics_format_includes_prometheus_gauges() {

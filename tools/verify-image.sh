@@ -97,6 +97,10 @@ def get(path):
 health = json.loads(get('/health'))
 assert health['revision'] == os.environ['GITHUB_SHA']
 assert health['database']['status'] == 'ok' and health['uptime_seconds'] > 0
+with urllib.request.urlopen('http://127.0.0.1:32114/api/client-health', timeout=5) as response:
+    assert response.status == 200 and response.headers.get('Cache-Control') == 'no-store'
+    assert json.load(response) == {'status': 'ok', 'database': {'status': 'ok'}}
+print('PASS  minimal client health response without build metadata')
 assert re.search(rb'^rustdesk_console_uptime_seconds [1-9]\d*$', get('/metrics'), re.M)
 connect = get('/webclient/')
 assert b'connect-root' in connect and b'/webclient/ui/assets/' in connect

@@ -38,6 +38,7 @@ pub fn build(state: AppState) -> Router {
         .route("/metrics", get(observability::metrics))
         // ---- client API (/api) ----
         .route("/api/", get(api::index))
+        .route("/api/client-health", observability::client_health())
         .route("/api/version", get(api::version))
         .route("/api/heartbeat", post(api::heartbeat))
         .route(

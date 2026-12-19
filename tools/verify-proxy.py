@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import json
 import os
 from pathlib import Path
 import socket
@@ -16,7 +17,7 @@ HOST = "desk.example.org"
 
 
 def check_site(context, port):
-    def request(path, websocket=False):
+    def request(path, websocket=False, expected=200):
         headers = {"Host": HOST, "Connection": "close"}
         if websocket:
             key = base64.b64encode(os.urandom(16)).decode()
@@ -28,13 +29,19 @@ def check_site(context, port):
                 client.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n\r\n".encode("ascii"))
                 with http.client.HTTPResponse(client) as response:
                     response.begin()
-                    assert response.status == (101 if websocket else 200), (path, response.status)
+                    assert response.status == (101 if websocket else expected), (path, response.status)
+                    if path == "/api/client-health":
+                        assert response.getheader("Cache-Control") == "no-store"
                     if websocket:
                         proof = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
                         assert response.getheader("Sec-WebSocket-Accept") == base64.b64encode(hashlib.sha1(proof).digest()).decode()
                         return
                     return response.read()
 
+    assert json.loads(request("/api/client-health")) == {"status": "ok", "database": {"status": "ok"}}
+    for path in ("/health", "/metrics"):
+        request(path, expected=404)
+    print("PASS  HTTPS client health without internal health or metrics")
     assert b"/_admin/assets/" in request("/_admin/")
     assert b"/webclient/ui/assets/" in request("/webclient/")
     for entry in ("/webclient/viewer.html", "/webclient/index.html"):

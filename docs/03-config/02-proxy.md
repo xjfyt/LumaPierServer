@@ -1,9 +1,9 @@
 # 同机 Nginx 接入 HTTPS 和 WSS
 
 > **状态** — CURRENT · 单机反向代理样例<br>
-> **对应代码** — [Nginx 配置样例](../../deploy/nginx.conf.example)、`deploy/compose.yaml`、`crates/server/src/http/static_files.rs`<br>
+> **对应代码** — [Nginx 配置样例](../../deploy/nginx.conf.example)、`deploy/compose.yaml`、`crates/server/src/http/static_files.rs`、`crates/server/src/http/observability.rs`、`tools/verify-proxy.py`<br>
 > **维护提示** — 更改域名、证书、受信网络、Web 客户端资源或端口后，重做页面、API 与两个 WebSocket 入口的验证。<br>
-> **最后验证** — 2026-12-19 仅核对管理台入口。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
+> **最后验证** — 2026-12-19 核对管理台入口和客户端健康检查代码。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
 
 ## 一、适用条件
 
@@ -15,10 +15,11 @@
 | --- | --- | --- |
 | `https://desk.example.org/_admin/`、`/api/admin` 及子路径 | `127.0.0.1:21114` | 管理网段内有权登录管理台的成员 |
 | `https://desk.example.org/webclient/`、`/webclient/ui/`、`/webclient-config/index.js` 和客户端 API | `127.0.0.1:21114` | 已获准的客户端网络，使用客户端账号 |
+| `GET /api/client-health` | `127.0.0.1:21114` | 已获准的客户端网络，Windows 启动器登录前检查 API 与数据库状态 |
 | `/webclient/viewer.html`、`/webclient/index.html` | `127.0.0.1:21114` | 分别为一次性跳转的会话页和经典版入口 |
 | `wss://desk.example.org/ws/id` | `127.0.0.1:21118/` | 浏览器信令 |
 | `wss://desk.example.org/ws/relay` | `127.0.0.1:21119/` | 浏览器中继 |
-| `/metrics`、`/health`、`/api/server/` 下的节点接口 | 样例不对外转发 | 主机巡检或节点内部使用 |
+| `/metrics`、`/health`、`/api/server/` 下的节点接口 | 样例返回 HTTP 404 | 主机巡检或节点内部使用 |
 
 原生客户端还需访问 21115/TCP、21116/TCP 与 UDP、21117/TCP。反向代理 443 不能替代这些端口。PostgreSQL 保持在 Compose 内网。非默认前缀请逐项替换代理及客户端对应端口。
 
@@ -61,6 +62,8 @@ curl -fsS http://127.0.0.1:21114/health
 以上命令假定 Nginx 正在运行且采用系统默认配置路径。使用服务管理器时按实际站点生效方式重载。请单独核对代理的上传体积和超时设置是否适合录像与文件场景。
 
 ## 四、验收与回退
+
+从允许访问的客户端网络运行 `curl -i https://desk.example.org/api/client-health`。正常时应收到 HTTP 200、`Cache-Control: no-store` 和 `{"status":"ok","database":{"status":"ok"}}`。HTTP 503 表示数据库探测失败或超时。若收到 404，核对服务端版本及 `location /` 是否保留了原请求路径。不要为启动器开放 `/health` 或 `/metrics`，通过同一代理请求这两个路径均应返回 404。健康检查通过后仍需核对原生信令与中继。
 
 1. 从管理网段用全新浏览器资料打开 `https://desk.example.org/_admin/`。核对站点证书、登录和「客户端接入」中的地址，重新导出客户端配置。既有配置文件不会自动更新。
 2. 从客户端网段打开 `https://desk.example.org/webclient/`，用客户端账号登录并刷新设备列表。仅对已获许可的测试设备发起连接。按实际需要确认 ID、经中继连接时的 relay 两个请求都使用 `wss://` 并收到 HTTP 101。握手只能说明协议已切换，仍须核对被控方同意、首帧和会话关闭。
