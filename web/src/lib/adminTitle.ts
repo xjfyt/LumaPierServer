@@ -14,7 +14,7 @@ export const defaultLogo = `${import.meta.env.BASE_URL}lumapier.svg`;
 
 export function consoleTitle(title: string | undefined, fallback: string) {
   const name = title?.trim();
-  return !name || ["RustDesk Console", "LumaPier Console"].includes(name) ? fallback : name;
+  return !name || ["RustDesk Console", "LumaPier Console", "LumaPierServer"].includes(name) ? fallback : name;
 }
 
 export function usePublicAdminConfig() {

@@ -326,7 +326,7 @@ fn mobile_message(event: &Event<'_>) -> Result<(String, String), &'static str> {
     let Some(state) = state else {
         return Ok((
             title.into(),
-            "This is a test notification from RustDesk Console.".into(),
+            "This is a test notification from LumaPierServer.".into(),
         ));
     };
 

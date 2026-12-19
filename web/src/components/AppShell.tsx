@@ -596,7 +596,7 @@ export function AppShell({
         inert={isMobile && mobileNavOpen}
       >
         <header className="console-topbar flex h-16 shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-1 sm:gap-3">
           <Button
             ref={mobileNavToggleRef}
             variant="ghost"
@@ -620,8 +620,8 @@ export function AppShell({
           </Button>
           {isMobile && (
             <>
-              <img className="size-6 shrink-0 min-[380px]:hidden" src={logoUrl} alt={appTitle} />
-              <span className="truncate text-sm font-semibold max-[379px]:hidden">{appTitle}</span>
+              <img className="size-6 shrink-0 min-[390px]:hidden" src={logoUrl} alt={appTitle} />
+              <span className="hidden truncate text-xs font-semibold min-[390px]:block min-[414px]:text-sm" title={appTitle}>{appTitle}</span>
             </>
           )}
           {activeSection && activeTitle && (

@@ -95,7 +95,7 @@ pub fn document() -> Value {
         if !input.is_empty() { entry["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":reference(input)}}}); }
         paths.entry(path.to_string()).or_insert_with(|| json!({}))[method] = entry;
     }
-    json!({"openapi":"3.0.3","info":{"title":"RustDesk Console Developer API","version":"1.0.0","description":"Scoped API keys for programmatic Console management. API keys are independent of login/deployment tokens and are accepted only on this versioned API. Account state and administrative role are rechecked on each request. Keys cannot manage other API keys. Configure your own Console base URL; use TLS in production."},"servers":[{"url":"/api/v1"}],"paths":paths,"components":{"securitySchemes":{"ApiKey":{"type":"http","scheme":"bearer","bearerFormat":"API key","description":"An rdc_ API key created in Console Developer access. Keep it secret; never put it in a URL."}},"schemas":schemas}})
+    json!({"openapi":"3.0.3","info":{"title":"LumaPierServer Developer API","version":"1.0.0","description":"Scoped API keys for programmatic Console management. API keys are independent of login/deployment tokens and are accepted only on this versioned API. Account state and administrative role are rechecked on each request. Keys cannot manage other API keys. Configure your own Console base URL; use TLS in production."},"servers":[{"url":"/api/v1"}],"paths":paths,"components":{"securitySchemes":{"ApiKey":{"type":"http","scheme":"bearer","bearerFormat":"API key","description":"An rdc_ API key created in Console Developer access. Keep it secret; never put it in a URL."}},"schemas":schemas}})
 }
 
 #[cfg(test)]

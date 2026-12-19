@@ -135,7 +135,7 @@ impl AdminConfigStore {
     pub async fn update(&self, next: AdminPanelConfig) -> anyhow::Result<AdminPanelConfig> {
         let mut next = next.normalized();
         if next.title.is_empty() {
-            next.title = "LumaPier Console".to_string();
+            next.title = "LumaPierServer".to_string();
         }
         let mut current = self.current.write().await;
         if next.logo.is_none() {

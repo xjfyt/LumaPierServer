@@ -14,7 +14,7 @@ use crate::config::{self, Config};
 use crate::{logging, services, support};
 
 #[derive(Parser)]
-#[command(name = "rustdesk-console", version, about = "RustDesk Console")]
+#[command(name = "rustdesk-console", version, about = "LumaPierServer")]
 pub(crate) struct Cli {
     /// Path to the config file.
     #[arg(short, long, global = true, default_value = "./conf/config.yaml")]

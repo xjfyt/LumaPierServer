@@ -14,7 +14,7 @@ app:
   disable-pwd-login: false #禁用密码登录
 
 admin:
-  title: "LumaPier Console"
+  title: "LumaPierServer"
   username: "admin" # 首次初始化管理员用户名，可用 RUSTDESK_API_ADMIN_USERNAME 覆盖
   password: "" # 首次初始化管理员密码；为空时通过 Web 初始化向导创建，可用 RUSTDESK_API_ADMIN_PASSWORD 覆盖
   force-change-password: false # 首次初始化管理员登录后是否必须修改密码，可用 RUSTDESK_API_ADMIN_FORCE_CHANGE_PASSWORD 覆盖

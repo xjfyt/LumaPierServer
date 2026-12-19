@@ -117,7 +117,7 @@ fn format_metrics(snapshot: &MetricsSnapshot) -> String {
 
     format!(
         concat!(
-            "# HELP rustdesk_console_info RustDesk Console build information.\n",
+            "# HELP rustdesk_console_info LumaPierServer build information.\n",
             "# TYPE rustdesk_console_info gauge\n",
             "rustdesk_console_info{{version=\"{version}\"}} 1\n",
             "# HELP rustdesk_console_uptime_seconds Seconds since the API server started.\n",

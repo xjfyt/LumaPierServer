@@ -72,9 +72,11 @@ it("omits unavailable activity and shows the server's daily dates, including zer
 });
 
 it("localizes the default branding while preserving a custom console title", () => {
-  expect(consoleTitle("RustDesk Console", "LumaPier")).toBe("LumaPier");
-  expect(consoleTitle("LumaPier Console", "LumaPier")).toBe("LumaPier");
-  expect(consoleTitle("  Team Console  ", "LumaPier")).toBe("Team Console");
+  expect(consoleTitle("RustDesk Console", "LumaPierServer")).toBe("LumaPierServer");
+  expect(consoleTitle("LumaPier Console", "LumaPierServer")).toBe("LumaPierServer");
+  expect(consoleTitle("LumaPierServer", "LumaPierServer")).toBe("LumaPierServer");
+  expect(consoleTitle("LumaPier", "LumaPierServer")).toBe("LumaPier");
+  expect(consoleTitle("  Team Console  ", "LumaPierServer")).toBe("Team Console");
 });
 
 const config: ClientConfiguration = {
