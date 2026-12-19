@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@cloudflare/kumo/components/button";
 import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { ArrowSquareOut, CopySimple, GearSix, HardDrives } from "@phosphor-icons/react";
-import * as QRCode from "qrcode";
+import { createQrDataUrl } from "../lib/qrCode";
 import { copyToClipboard } from "../lib/clipboard";
 
 export interface ClientConfiguration {
@@ -33,7 +33,7 @@ function MobileCode({ value }: { value: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
-    QRCode.toDataURL(value, { margin: 4, width: 384, errorCorrectionLevel: "M" })
+    createQrDataUrl(value, { margin: 4, width: 384, errorCorrectionLevel: "M" })
       .then((data) => { if (!cancelled) setUrl(data); })
       .catch(() => { if (!cancelled) setUrl(""); });
     return () => { cancelled = true; };

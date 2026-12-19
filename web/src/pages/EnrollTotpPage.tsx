@@ -5,7 +5,7 @@ import { Input } from "@cloudflare/kumo/components/input";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import * as QRCode from "qrcode";
+import { createQrDataUrl } from "../lib/qrCode";
 import { InlineMessage } from "../components/InlineMessage";
 import { apiPost } from "../lib/api";
 import { clearToken } from "../lib/auth";
@@ -37,7 +37,7 @@ export function EnrollTotpPage() {
       const { secret, uri } = await apiPost<{ secret: string; uri: string }>(
         "/api/admin/user/myTfaSetup",
       );
-      const qr = await QRCode.toDataURL(uri, { width: 176 }).catch(() => "");
+      const qr = await createQrDataUrl(uri, { width: 176 }).catch(() => "");
       setEnrollment({ secret, qr });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("operationFailed"));

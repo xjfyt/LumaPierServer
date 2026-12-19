@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
-import * as QRCode from "qrcode";
+import { createQrDataUrl } from "../../lib/qrCode";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { InlineMessage } from "../../components/InlineMessage";
@@ -42,7 +42,7 @@ export function EnrollmentPanel() {
       const url = new URL(window.location.pathname, window.location.origin);
       url.hash = `/pair-device?code=${created.code}`;
       const link = url.toString();
-      const qr = await QRCode.toDataURL(link, { width: 160, margin: 2 }).catch(() => undefined);
+      const qr = await createQrDataUrl(link, { width: 160, margin: 2 }).catch(() => undefined);
       return { ...created, link, qr };
     },
     onSuccess: setInvitation,

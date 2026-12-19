@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as QRCode from "qrcode";
+import { createQrDataUrl } from "../lib/qrCode";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
@@ -313,7 +313,7 @@ export function MyProfilePage() {
     setTfaQrError("");
     if (!tfaSetup?.uri) return;
 
-    QRCode.toDataURL(tfaSetup.uri, {
+    createQrDataUrl(tfaSetup.uri, {
       errorCorrectionLevel: "M",
       margin: 2,
       width: 192,

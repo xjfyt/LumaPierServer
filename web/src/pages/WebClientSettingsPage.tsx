@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as QRCode from "qrcode";
+import { createQrDataUrl } from "../lib/qrCode";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { Tabs } from "@cloudflare/kumo/components/tabs";
@@ -1136,7 +1136,7 @@ function MobileConfigPanel({ value, uri }: { value: string; uri: string }) {
     setQrError("");
     if (!value) return;
 
-    QRCode.toDataURL(value, {
+    createQrDataUrl(value, {
       errorCorrectionLevel: "M",
       margin: 2,
       width: 192,

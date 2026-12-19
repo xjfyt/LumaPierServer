@@ -69,6 +69,8 @@ async function initialize(page) {
   await field(page, "用户名").fill(admin.name);
   await field(page, "密码").fill(admin.password);
   await field(page, "确认密码").fill(admin.password);
+  const setupConfig = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/admin/config/deployment", { timeout: 90_000 });
   await button(page, "创建管理员").click();
   const setup = button(page, "设置 2FA");
   await setup.or(page.locator("#main-content")).first().waitFor();
@@ -97,6 +99,14 @@ async function initialize(page) {
     console.log("PASS  fresh administrator entered the console without enrolling in 2FA");
   }
   await page.getByText("客户端接入", { exact: true }).waitFor();
+  const { data: config } = await (await setupConfig).json();
+  if (config.id_server?.trim() && config.key?.trim() && config.mobile_config_text) {
+    const image = page.getByRole("img", { name: "RustDesk 移动端服务端配置二维码" });
+    await image.waitFor();
+    await image.evaluate((img) => img.decode());
+    assert.equal(await image.evaluate((img) => img.src.startsWith("data:image/png;") && img.naturalWidth === 384), true);
+    console.log("PASS  mobile setup QR rendered locally");
+  }
   console.log("PASS  administrator setup and welcome");
 }
 
