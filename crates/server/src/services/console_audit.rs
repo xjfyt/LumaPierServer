@@ -1,8 +1,8 @@
 //! Persisted management history and protected, bounded retention cleanup.
 
 use ::entity::{
-    active_connection, audit_alarm, audit_conn, audit_file, console_audit, login_log, record_file,
-    user_token,
+    active_connection, audit_alarm, audit_conn, audit_file, audit_receipt, console_audit,
+    login_log, record_file, user_token,
 };
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
@@ -12,12 +12,13 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{console_roles, paginate};
+use super::{active_connection::ACTIVE_CONNECTION_WINDOW, console_roles, paginate};
 
 const SETTING_KEY: &str = "console_audit_retention";
 const RUN_KEY: &str = "console_audit_retention_last_run";
 const BATCH_SIZE: u64 = 100;
 const RUN_INTERVAL: Duration = Duration::hours(1);
+const CATCH_UP_INTERVAL: Duration = Duration::minutes(1);
 
 pub(crate) async fn record(
     db: &impl ConnectionTrait,
@@ -171,6 +172,9 @@ struct StoredRun {
     at: DateTime<Utc>,
     policy: Retention,
     counts: Option<LogValues<u64>>,
+    // Older runs did not process receipts.
+    #[serde(default, rename = "r", skip_serializing_if = "Option::is_none")]
+    receipts: Option<u64>,
 }
 
 async fn retention(db: &impl ConnectionTrait) -> Result<Retention, DbErr> {
@@ -193,6 +197,7 @@ pub(crate) async fn retention_status(db: &impl ConnectionTrait) -> Result<Retent
                         .log_days
                         .map(|days| days.map(|days| cutoff_for(run.at, days))),
                     counts,
+                    receipts: run.receipts,
                 }),
             })
     } else {
@@ -246,9 +251,15 @@ pub(crate) struct RetentionResult {
     cutoffs: Option<LogValues<Option<DateTime<Utc>>>>,
     #[serde(flatten)]
     counts: LogValues<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipts: Option<u64>,
 }
 
-fn linked_peer_events<T: ColumnTrait>(peer_id: T, from_peer: Option<T>) -> Condition {
+fn linked_peer_events<T: ColumnTrait>(
+    peer_id: T,
+    from_peer: Option<T>,
+    fresh_since: chrono::NaiveDateTime,
+) -> Condition {
     // Recordings only carry a peer ID. Preserve all rows for a known
     // participant while any recording or active connection refers to it.
     let mut condition = Condition::all()
@@ -258,6 +269,7 @@ fn linked_peer_events<T: ColumnTrait>(peer_id: T, from_peer: Option<T>) -> Condi
         let active = Query::select()
             .from(active_connection::Entity)
             .expr(Expr::value(1))
+            .cond_where(super::audit_receipt::snapshot_protection(fresh_since))
             .and_where(
                 Expr::col((active_connection::Entity, active_connection::Column::PeerId))
                     .equals((column.entity_name(), column)),
@@ -322,14 +334,24 @@ struct CleanupPlan {
     cutoff: Option<DateTime<Utc>>,
     cutoffs: Option<LogValues<Option<DateTime<Utc>>>>,
     eligible: LogValues<Option<Condition>>,
+    receipts: Option<Condition>,
 }
 
 impl CleanupPlan {
-    fn new(settings: &Retention, now: DateTime<Utc>) -> Self {
+    fn new(db: &impl ConnectionTrait, settings: &Retention, now: DateTime<Utc>) -> Self {
         let cutoffs = settings.effective_days().map(|days| cutoff_for(now, days));
+        let fresh_since = now.naive_utc() - ACTIVE_CONNECTION_WINDOW;
         Self {
             cutoff: cutoff_for(now, settings.days),
             cutoffs: settings.log_days.map(|_| cutoffs),
+            receipts: super::audit_receipt::expired(
+                db.get_database_backend(),
+                now,
+                fresh_since,
+                cutoffs.connection,
+                cutoffs.file,
+                cutoffs.alarm.flatten(),
+            ),
             eligible: LogValues {
                 console: cutoffs.console.map(|cutoff| {
                     console_audit::Column::CreatedAt
@@ -348,6 +370,7 @@ impl CleanupPlan {
                     linked_peer_events(
                         audit_conn::Column::PeerId,
                         Some(audit_conn::Column::FromPeer),
+                        fresh_since,
                     )
                     .add(audit_conn::Column::UpdatedAt.lt(cutoff.naive_utc()))
                     .add(audit_conn::Column::CloseTime.gt(0))
@@ -357,6 +380,7 @@ impl CleanupPlan {
                     linked_peer_events(
                         audit_file::Column::PeerId,
                         Some(audit_file::Column::FromPeer),
+                        fresh_since,
                     )
                     .add(unclosed_connections([
                         audit_file::Column::PeerId,
@@ -366,7 +390,7 @@ impl CleanupPlan {
                 }),
                 alarm: cutoffs.alarm.map(|date| {
                     date.map(|cutoff| {
-                        linked_peer_events(audit_alarm::Column::Id, None)
+                        linked_peer_events(audit_alarm::Column::Id, None, fresh_since)
                             .add(unclosed_connections([audit_alarm::Column::Id]))
                             .add(audit_alarm::Column::CreatedAt.lt(cutoff.naive_utc()))
                     })
@@ -380,7 +404,7 @@ pub(crate) async fn preview(
     db: &impl ConnectionTrait,
     now: DateTime<Utc>,
 ) -> Result<RetentionResult, DbErr> {
-    let plan = CleanupPlan::new(&retention(db).await?, now);
+    let plan = CleanupPlan::new(db, &retention(db).await?, now);
     macro_rules! count {
         ($module:ident, $eligible:expr) => {
             match $eligible {
@@ -392,6 +416,7 @@ pub(crate) async fn preview(
     Ok(RetentionResult {
         cutoff: plan.cutoff,
         cutoffs: plan.cutoffs,
+        receipts: Some(count!(audit_receipt, plan.receipts)),
         counts: LogValues {
             console: count!(console_audit, plan.eligible.console),
             login: count!(login_log, plan.eligible.login),
@@ -414,7 +439,7 @@ pub(crate) async fn cleanup(
     if !settings.enabled() {
         return Err(DbErr::Custom("Audit retention is disabled".to_owned()));
     }
-    let result = remove_batch(&transaction, CleanupPlan::new(&settings, now)).await?;
+    let result = remove_batch(&transaction, CleanupPlan::new(&transaction, &settings, now)).await?;
     transaction.commit().await?;
     Ok(result)
 }
@@ -425,14 +450,14 @@ async fn remove_batch(
 ) -> Result<RetentionResult, DbErr> {
     // Reapply eligibility on DELETE to check for new active connections and recordings.
     macro_rules! remove {
-        ($module:ident, $eligible:expr, $key:ident, $id_type:ty) => {
+        ($module:ident, $eligible:expr, $key:ident, $id_type:ty $(, $order:ident)?) => {
             match $eligible {
                 Some(eligible) => {
                     let ids = $module::Entity::find()
                         .select_only()
                         .column($module::Column::$key)
                         .filter(eligible.clone())
-                        .order_by_asc($module::Column::$key)
+                        $(.order_by_asc($module::Column::$order))?
                         .limit(BATCH_SIZE)
                         .into_tuple::<$id_type>()
                         .all(db)
@@ -455,13 +480,17 @@ async fn remove_batch(
     Ok(RetentionResult {
         cutoff: plan.cutoff,
         cutoffs: plan.cutoffs,
+        // Check the same evidence as preview, before the log deletes below.
+        // Receipt IDs are hashes. Avoid sorting them so the retention index can
+        // supply any qualifying batch, independent of the log insertion order.
+        receipts: Some(remove!(audit_receipt, plan.receipts, Id, String)),
         counts: LogValues {
-            console: remove!(console_audit, plan.eligible.console, Id, i64),
-            login: remove!(login_log, plan.eligible.login, Id, i32),
-            connection: remove!(audit_conn, plan.eligible.connection, Id, i32),
-            file: remove!(audit_file, plan.eligible.file, Id, i32),
+            console: remove!(console_audit, plan.eligible.console, Id, i64, Id),
+            login: remove!(login_log, plan.eligible.login, Id, i32, Id),
+            connection: remove!(audit_conn, plan.eligible.connection, Id, i32, Id),
+            file: remove!(audit_file, plan.eligible.file, Id, i32, Id),
             alarm: match plan.eligible.alarm {
-                Some(filter) => Some(remove!(audit_alarm, filter, RowId, i32)),
+                Some(filter) => Some(remove!(audit_alarm, filter, RowId, i32, RowId)),
                 None => None,
             },
         },
@@ -470,7 +499,22 @@ async fn remove_batch(
 
 async fn run_due(db: &impl ConnectionTrait, now: DateTime<Utc>) -> Result<bool, DbErr> {
     let last: Option<StoredRun> = console_roles::setting(db, RUN_KEY).await?;
-    Ok(last.is_none_or(|run| now - run.at >= RUN_INTERVAL))
+    // One transaction per worker tick. A full batch is the only signal needed
+    // for catch-up, so steady-state cleanup never scans twice to count a backlog.
+    Ok(last.is_none_or(|run| {
+        let full = run.counts.is_some_and(|counts| {
+            counts
+                .into_values()
+                .chain(run.receipts)
+                .any(|n| n >= BATCH_SIZE)
+        });
+        let interval = if full {
+            CATCH_UP_INTERVAL
+        } else {
+            RUN_INTERVAL
+        };
+        now - run.at >= interval
+    }))
 }
 
 pub(crate) async fn run_scheduled(
@@ -492,7 +536,7 @@ pub(crate) async fn run_scheduled(
     // A savepoint rolls back the whole batch on failure while retaining the authority
     // lock to publish the failed attempt. A crash rolls back both deletion and status.
     let batch = transaction.begin().await?;
-    let result = match remove_batch(&batch, CleanupPlan::new(&settings, now)).await {
+    let result = match remove_batch(&batch, CleanupPlan::new(&batch, &settings, now)).await {
         Ok(result) => {
             batch.commit().await?;
             Ok(result)
@@ -506,6 +550,7 @@ pub(crate) async fn run_scheduled(
         at: now,
         policy: settings,
         counts: result.as_ref().ok().map(|result| result.counts),
+        receipts: result.as_ref().ok().and_then(|result| result.receipts),
     };
     let value = serde_json::to_string(&status).map_err(|err| DbErr::Custom(err.to_string()))?;
     console_roles::write_setting(&transaction, RUN_KEY.to_owned(), value).await?;
@@ -528,6 +573,7 @@ pub(crate) fn spawn_retention_worker(db: DatabaseConnection) {
                     connection = result.counts.connection,
                     file = result.counts.file,
                     alarm = result.counts.alarm.unwrap_or_default(),
+                    receipts = result.receipts.unwrap_or_default(),
                 ),
                 Ok(None) => {}
                 Err(err) => tracing::warn!(%err, "Scheduled audit cleanup failed"),

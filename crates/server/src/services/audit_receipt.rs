@@ -1,6 +1,9 @@
-use entity::audit_receipt;
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use entity::{active_connection, audit_conn, audit_receipt, record_file};
 use sea_orm::{
-    ActiveModelTrait, DatabaseConnection, DatabaseTransaction, DbErr, Set, SqlErr, TransactionTrait,
+    sea_query::{Expr, Query},
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseBackend, DatabaseConnection,
+    DatabaseTransaction, DbErr, Set, SqlErr, TransactionTrait,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -20,6 +23,129 @@ impl Kind {
             Self::Alarm => "alarm",
         }
     }
+}
+
+/// A missing date cannot establish that a legacy snapshot expired.
+pub(super) fn snapshot_protection(fresh_since: NaiveDateTime) -> Condition {
+    Condition::any()
+        .add(active_connection::Column::UpdatedAt.gte(fresh_since))
+        .add(active_connection::Column::UpdatedAt.is_null())
+}
+
+// Receipts contain the original report, not foreign keys. Only fixed field
+// names appear here. JSON values remain data in all three database dialects.
+fn report_value(backend: DatabaseBackend, key: &'static str) -> String {
+    let payload = "audit_receipts.payload";
+    match backend {
+        DatabaseBackend::Postgres => format!("({payload} ->> '{key}')"),
+        DatabaseBackend::MySql => {
+            format!("NULLIF(JSON_UNQUOTE(JSON_EXTRACT({payload}, '$.{key}')), 'null')")
+        }
+        DatabaseBackend::Sqlite => format!("CAST(json_extract({payload}, '$.{key}') AS TEXT)"),
+    }
+}
+
+/// Use uncorrelated subqueries for the participant sets. A busy installation
+/// should not scan all the recordings or open connections for each receipt.
+fn unprotected(device: &str, fresh_since: NaiveDateTime) -> Condition {
+    let mut allowed = Condition::all();
+    for blocked in [
+        Query::select()
+            .from(active_connection::Entity)
+            .column(active_connection::Column::PeerId)
+            .cond_where(snapshot_protection(fresh_since))
+            .to_owned(),
+        Query::select()
+            .from(record_file::Entity)
+            .column(record_file::Column::PeerId)
+            .to_owned(),
+        Query::select()
+            .from(audit_conn::Entity)
+            .column(audit_conn::Column::PeerId)
+            .and_where(audit_conn::Column::CloseTime.eq(0))
+            .to_owned(),
+        Query::select()
+            .from(audit_conn::Entity)
+            .column(audit_conn::Column::FromPeer)
+            .and_where(audit_conn::Column::CloseTime.eq(0))
+            .to_owned(),
+    ] {
+        allowed = allowed.add(Expr::expr(Expr::cust(device)).not_in_subquery(blocked));
+    }
+    allowed
+}
+
+pub(super) fn expired(
+    backend: DatabaseBackend,
+    now: DateTime<Utc>,
+    fresh_since: NaiveDateTime,
+    connection: Option<DateTime<Utc>>,
+    file: Option<DateTime<Utc>>,
+    alarm: Option<DateTime<Utc>>,
+) -> Option<Condition> {
+    use audit_receipt::Column as Receipt;
+
+    if connection.is_none() && file.is_none() && alarm.is_none() {
+        return None;
+    }
+    let id = report_value(backend, "id");
+    let peer = report_value(backend, "peer_id");
+    let from = report_value(backend, "from_peer");
+    // A connection peer update can be the only surviving association after
+    // its session was removed manually. Accept both [id, name] and scalar id.
+    let paired = match backend {
+        DatabaseBackend::Postgres => "(audit_receipts.payload -> 'peer' ->> 0)".to_owned(),
+        _ => report_value(backend, "peer[0]"),
+    };
+    let scalar = report_value(backend, "peer");
+    let owner = format!("COALESCE(NULLIF({id}, ''), {peer})");
+    let remote = format!("COALESCE(NULLIF({from}, ''), {paired}, {scalar}, {peer}, '')");
+    let mut expired = Condition::any();
+    for (kind, cutoff) in [
+        (Kind::Connection, connection),
+        (Kind::File, file),
+        (Kind::Alarm, alarm),
+    ] {
+        let Some(cutoff) = cutoff else { continue };
+        // Never forget a retry within 24 hours, even if a shorter policy is
+        // supported in future. All cutoffs are strict UTC instants.
+        let cutoff = cutoff.min(now - Duration::days(1));
+        let mut eligible = Condition::all()
+            .add(Receipt::Kind.eq(kind.as_str()))
+            .add(Receipt::CreatedAt.lt(cutoff.naive_utc()));
+        if matches!(kind, Kind::Connection) {
+            // Peer updates can name a remote participant missing from the
+            // original "new" or "close" receipt. Retain all receipts for a
+            // matching session until its audit row has actually been removed.
+            let conn = report_value(backend, "conn_id");
+            let cast = if backend == DatabaseBackend::MySql {
+                "CHAR"
+            } else {
+                "TEXT"
+            };
+            let session = Query::select()
+                .from(audit_conn::Entity)
+                .expr(Expr::value(1))
+                .and_where(Expr::cust(format!("audit_conns.peer_id = {owner}")))
+                .and_where(Expr::cust(format!(
+                    "(COALESCE({conn}, '') = '' OR CAST(audit_conns.conn_id AS {cast}) = {conn})"
+                )))
+                .to_owned();
+            eligible = eligible.add(Expr::exists(session).not());
+        }
+        expired = expired.add(eligible);
+    }
+    Some(
+        Condition::all()
+            .add(expired)
+            .add(Expr::cust(format!("{owner} <> ''")))
+            .add(unprotected(&owner, fresh_since))
+            .add(
+                Condition::any()
+                    .add(Expr::cust(format!("{remote} = ''")))
+                    .add(unprotected(&remote, fresh_since)),
+            ),
+    )
 }
 
 pub(crate) fn has_nonce(body: &Value) -> bool {

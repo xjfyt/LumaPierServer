@@ -21,7 +21,7 @@ const LOGS = [
 type LogKind = typeof LOGS[number][0];
 type LogDays = Record<LogKind, number | null>;
 type Retention = { days: number | null; log_days?: LogDays; scheduled?: boolean };
-type Batch = { cutoff: string | null; cutoffs?: Record<LogKind, string | null> } & Record<LogKind, number>;
+type Batch = { cutoff: string | null; cutoffs?: Record<LogKind, string | null>; receipts?: number } & Record<LogKind, number>;
 type RetentionStatus = Retention & { last_run?: { at: string; result: Batch | null } };
 type Draft = { days: Record<LogKind, string>; scheduled: boolean };
 
@@ -56,6 +56,10 @@ export function ConsoleAuditRetention() {
       </Collapsible.Panel>
     </Collapsible.Root>
   );
+}
+
+export function hasCleanupCandidates(batch?: Batch) {
+  return !!batch && ((batch.receipts ?? 0) > 0 || LOGS.some(([key]) => batch[key] > 0));
 }
 
 function RetentionForm() {
@@ -100,7 +104,7 @@ function RetentionForm() {
     value === "" || (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 3650),
   );
   const hasRule = settings && Object.values(settings.days).some(Boolean);
-  const hasCandidates = preview.data && LOGS.some(([key]) => preview.data[key] > 0);
+  const hasCandidates = hasCleanupCandidates(preview.data);
   const dateFormat = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" });
   if (current.isPending) return <p className="text-sm" role="status">{t("loading")}</p>;
   return (
@@ -221,7 +225,7 @@ function RetentionForm() {
   );
 }
 
-function BatchSummary({ batch, dateFormat, removed }: { batch: Batch; dateFormat: Intl.DateTimeFormat; removed: boolean }) {
+export function BatchSummary({ batch, dateFormat, removed }: { batch: Batch; dateFormat: Intl.DateTimeFormat; removed: boolean }) {
   const { t } = useTranslation();
   return (
     <div className="space-y-2 rounded-lg bg-kumo-elevated p-3 text-sm" role="status">
@@ -237,6 +241,13 @@ function BatchSummary({ batch, dateFormat, removed }: { batch: Batch; dateFormat
             </div>
           );
         })}
+        {batch.receipts !== undefined && (
+          <div className="min-w-0">
+            <dt className="text-kumo-subtle">{t("auditReceipts")}</dt>
+            <dd className="font-medium tabular-nums">{batch.receipts}</dd>
+            <dd className="text-kumo-subtle">{t("auditReceiptsHint")}</dd>
+          </div>
+        )}
       </dl>
     </div>
   );

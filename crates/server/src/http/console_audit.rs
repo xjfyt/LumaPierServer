@@ -222,6 +222,7 @@ mod tests {
             schema.create_table_from_entity(active_connection::Entity),
             schema.create_table_from_entity(audit_conn::Entity),
             schema.create_table_from_entity(audit_file::Entity),
+            schema.create_table_from_entity(entity::audit_receipt::Entity),
             schema.create_table_from_entity(entity::audit_alarm::Entity),
             schema.create_table_from_entity(record_file::Entity),
         ] {
@@ -725,6 +726,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_checks_live_evidence_and_preserves_receipts_for_retained_sessions() {
+        use entity::audit_receipt;
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        schema(&db).await;
+        let now = NaiveDate::from_ymd_opt(2026, 3, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let boundary = now - Duration::days(1);
+        let old = boundary - Duration::seconds(1);
+        let config = json!({"log_days": {
+            "console": null, "login": null, "connection": 1, "file": 1, "alarm": null
+        }});
+        console_audit::set_retention(&db, serde_json::from_value(config).unwrap())
+            .await
+            .unwrap();
+        for (device, seconds) in [("live", 90), ("stale", 91)] {
+            active_connection::ActiveModel {
+                peer_id: Set(device.to_owned()),
+                updated_at: Set(Some((now - Duration::seconds(seconds)).naive_utc())),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        record_file::ActiveModel {
+            peer_id: Set("recorded".into()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        for (device, remote, close) in [
+            ("live", "", old.timestamp()),
+            ("stale", "", old.timestamp()),
+            ("open", "", 0),
+            ("retained", "recorded", old.timestamp()),
+        ] {
+            audit_conn::ActiveModel {
+                peer_id: Set(device.to_owned()),
+                from_peer: Set(remote.to_owned()),
+                conn_id: Set(5),
+                close_time: Set(close),
+                updated_at: Set(Some(old.naive_utc())),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        for (key, kind, device, remote, date) in [
+            ("expired", "file", "stale", "", Some(old)),
+            ("boundary", "file", "stale", "", Some(boundary)),
+            ("undated", "file", "stale", "", None),
+            ("live", "file", "stale", "live", Some(old)),
+            ("recorded", "file", "stale", "recorded", Some(old)),
+            ("open", "file", "open", "", Some(old)),
+            ("retained", "conn", "retained", "", Some(old)),
+            ("paired", "conn", "orphan", "", Some(old)),
+            ("session", "conn", "stale", "", Some(old)),
+            ("alarm", "alarm", "stale", "", Some(old)),
+            ("future", "other", "stale", "", Some(old)),
+        ] {
+            let mut payload = json!({"id": device, "peer_id": remote, "conn_id": 5, "nonce": key});
+            if key == "paired" {
+                payload["peer"] = json!(["recorded", "operator"]);
+            }
+            audit_receipt::ActiveModel {
+                id: Set(key.into()),
+                kind: Set(kind.into()),
+                created_at: Set(date.map(|at| at.naive_utc())),
+                payload: Set(payload),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let preview = json!(console_audit::preview(&db, now).await.unwrap());
+        assert_eq!(preview["connection"], 1);
+        assert_eq!(preview["receipts"], 1);
+        assert_eq!(
+            json!(console_audit::cleanup(&db, now).await.unwrap()),
+            preview
+        );
+        assert!(audit_receipt::Entity::find_by_id("expired")
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none());
+        let second = json!(console_audit::cleanup(&db, now).await.unwrap());
+        assert_eq!(second["connection"], 0);
+        assert_eq!(second["receipts"], 1);
+        assert!(audit_receipt::Entity::find_by_id("session")
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(audit_receipt::Entity::find().count(&db).await.unwrap(), 9);
+        assert_eq!(audit_conn::Entity::find().count(&db).await.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn receipt_backlog_respects_log_policy_and_catches_up_in_separate_batches() {
+        use entity::audit_receipt;
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        schema(&db).await;
+        let now = Utc::now();
+        let old = (now - Duration::days(8)).naive_utc();
+        for id in 0..102 {
+            audit_receipt::ActiveModel {
+                id: Set(id.to_string()),
+                kind: Set(if id == 0 { "file" } else { "alarm" }.into()),
+                created_at: Set(Some(old)),
+                payload: Set(json!({"id": "device", "nonce": id.to_string()})),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let config = json!({"scheduled": true, "log_days": {
+            "console": null, "login": null, "connection": null, "file": 30, "alarm": 7
+        }});
+        console_audit::set_retention(&db, serde_json::from_value(config).unwrap())
+            .await
+            .unwrap();
+        let preview = json!(console_audit::preview(&db, now).await.unwrap());
+        assert_eq!(preview["receipts"], 101);
+        let first = json!(console_audit::run_scheduled(&db, now).await.unwrap());
+        assert_eq!(first["receipts"], 100);
+        let status = json!(console_audit::retention_status(&db).await.unwrap());
+        assert_eq!(status["last_run"]["result"], first);
+        let second = json!(
+            console_audit::run_scheduled(&db, now + Duration::minutes(1))
+                .await
+                .unwrap()
+        );
+        assert_eq!(second["receipts"], 1);
+        let remaining = audit_receipt::Entity::find().all(&db).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].kind, "file");
+    }
+
+    #[tokio::test]
     async fn alarm_retention_requires_explicit_days_and_preserves_open_connections() {
         use entity::audit_alarm;
         let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -889,16 +1037,24 @@ mod tests {
         assert_eq!(status["last_run"], json!({"at": now, "result": batch}));
 
         assert!(
-            console_audit::run_scheduled(&db, now + Duration::minutes(59))
+            console_audit::run_scheduled(&db, now + Duration::seconds(59))
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(console_audit::run_scheduled(&db, now + Duration::hours(1))
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            console_audit::run_scheduled(&db, now + Duration::minutes(1))
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(rows::Entity::find().count(&db).await.unwrap(), 0);
+        assert!(
+            console_audit::run_scheduled(&other_db, now + Duration::hours(1))
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         // A legacy replacement can still disable all retention and automatic deletion.
         console_audit::set_retention(&db, serde_json::from_value(json!({"days": null})).unwrap())
