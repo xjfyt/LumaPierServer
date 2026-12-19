@@ -1,3 +1,4 @@
+import { fleetCardsEn, fleetCardsZhCN } from "./locales/fleetCards";
 import { browserTrustMessages } from "./locales/browserTrust";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
@@ -22,6 +23,7 @@ import { diagnosticMessages } from "./locales/diagnostics";
 import { notificationTracking } from "./locales/notificationTracking";
 
 const en: Record<string, string> = {
+  ...fleetCardsEn,
   ...roleMessages.en,
   ...diagnosticMessages.en,
   ldapSettingsTab: "LDAP",
@@ -1163,6 +1165,7 @@ const en: Record<string, string> = {
 };
 
 const zhCN: Record<string, string> = {
+  ...fleetCardsZhCN,
   ...roleMessages["zh-CN"],
   ...diagnosticMessages["zh-CN"],
   ldapSettingsTab: "LDAP",
