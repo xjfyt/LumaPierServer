@@ -23,6 +23,7 @@ const NON_HEARTBEAT_OPTIONS: &[&str] = &[
 const SAFE_RESET_OPTIONS: &[&str] = &[
     "allow-remove-wallpaper",
     "allow-always-software-render",
+    "enable-abr",
     "enable-hwcodec",
     "enable-directx-capture",
     "enable-android-software-encoding-half-scale",
@@ -830,6 +831,7 @@ mod tests {
         }.insert(&db).await.unwrap();
         let mut options = HashMap::new();
         options.insert("enable-file-transfer".to_string(), "N".to_string());
+        options.insert("enable-abr".into(), "N".into());
         options.insert("allow-remove-wallpaper".into(), "Y".into());
         options.insert("whitelist".into(), "192.0.2.0/24".into());
         let strategy = create(
@@ -871,6 +873,9 @@ mod tests {
         let (_, initial) = options_for_delivery(&db, &peer, Some(&effective), 0)
             .await.unwrap().unwrap();
         assert_eq!(initial, effective.config_options);
+        let (_, initial_ack) = options_for_delivery(&db, &peer, Some(&effective), old_revision)
+            .await.unwrap().unwrap();
+        assert!(initial_ack.is_empty());
 
         assert!(assign(&db, 999, strategy_assignment::TARGET_USER, "7", 1).await.is_err());
         assert!(assign(&db, -1, strategy_assignment::TARGET_USER, "7", 1).await.is_err());
@@ -887,11 +892,18 @@ mod tests {
             .await.unwrap().unwrap();
         assert_eq!(delta, HashMap::from([
             ("allow-remove-wallpaper".into(), String::new()),
+            ("enable-abr".into(), String::new()),
             ("enable-clipboard".into(), "N".into()),
         ]));
+        let (_, retry) = options_for_delivery(&db, &peer, Some(&effective), old_revision)
+            .await.unwrap().unwrap();
+        assert_eq!(retry, delta);
         let (_, acknowledged) = options_for_delivery(&db, &peer, Some(&effective), effective.modified_at)
             .await.unwrap().unwrap();
         assert!(acknowledged.is_empty());
+        let (_, removed) = options_for_delivery(&db, &peer, None, effective.modified_at)
+            .await.unwrap().unwrap();
+        assert!(removed.is_empty());
         assign(&db, strategy.id, strategy_assignment::TARGET_DEFAULT, "", 100).await.unwrap();
         assign(&db, 0, strategy_assignment::TARGET_USER, "7", 100).await.unwrap();
         assert_eq!(effective_for_peer(&db, &peer).await.unwrap().unwrap().source, "default");

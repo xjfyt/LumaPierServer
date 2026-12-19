@@ -15,7 +15,7 @@ use entity::{address_book, audit_conn, audit_file, login_log, peer, share_record
 use super::active_connection;
 mod activity;
 
-pub(super) const ONLINE_WINDOW_SECONDS: i64 = 90;
+pub(crate) const ONLINE_WINDOW_SECONDS: i64 = 90;
 const RECENT_LIMIT: u64 = 6;
 
 #[derive(Debug, Clone, Serialize)]

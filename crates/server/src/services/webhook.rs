@@ -12,11 +12,12 @@ use ::entity::{
 
 use super::device_activity::{self, Presence};
 use super::notification_channel::{self, Channel};
+use super::overview::ONLINE_WINDOW_SECONDS;
 use super::{notification_delivery, notification_template, now, paginate};
 
 pub const EVENT_DEVICE_ONLINE: &str = "device.online";
 pub const EVENT_DEVICE_OFFLINE: &str = "device.offline";
-const ONLINE_WINDOW_SECONDS: i64 = 90;
+const OFFLINE_BATCH: u64 = 100;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WebhookSubscriptionInput {
@@ -562,14 +563,30 @@ pub fn spawn_presence_worker(db: DatabaseConnection) {
 
 async fn scan_offline_devices(db: &DatabaseConnection) -> Result<(), DbErr> {
     let now_ts = Utc::now().timestamp();
+    // Drain a burst without monopolizing the pool. Each device is rechecked
+    // under its own lock and each tick has a fixed observation time.
+    let started = tokio::time::Instant::now();
+    for _ in 0..10 {
+        let count = scan_offline_batch(db, now_ts).await?;
+        if count < OFFLINE_BATCH as usize || started.elapsed() >= Duration::from_secs(5) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
+async fn scan_offline_batch(db: &DatabaseConnection, now_ts: i64) -> Result<usize, DbErr> {
     let cutoff = now_ts - ONLINE_WINDOW_SECONDS;
     let rows = device_presence_state::Entity::find()
         .filter(device_presence_state::Column::Online.eq(true))
         .filter(device_presence_state::Column::LastSeenAt.lt(cutoff))
         .order_by_asc(device_presence_state::Column::LastSeenAt)
-        .limit(100)
+        .order_by_asc(device_presence_state::Column::Id)
+        .limit(OFFLINE_BATCH)
         .all(db)
         .await?;
+    let count = rows.len();
     for scheduled in rows {
         let transaction = db.begin().await?;
         let device = lock_presence_peer(&transaction, scheduled.peer_row_id).await?;
@@ -612,7 +629,7 @@ async fn scan_offline_devices(db: &DatabaseConnection) -> Result<(), DbErr> {
         }
         transaction.commit().await?;
     }
-    Ok(())
+    Ok(count)
 }
 
 async fn latest_presence(
@@ -962,6 +979,32 @@ mod tests {
                 && row.event_type == EVENT_DEVICE_ONLINE
                 && row.attempt == 0
                 && row.execute_at > 0));
+    }
+
+    #[tokio::test]
+    async fn one_scan_reaches_devices_beyond_the_first_offline_batch() {
+        let (db, device) = fixture().await;
+        for id in 0..=OFFLINE_BATCH {
+            // Orphaned rows represent devices removed since their last heartbeat.
+            device_presence_state::ActiveModel {
+                peer_row_id: Set(device.row_id + 1 + id as i32),
+                online: Set(true),
+                last_seen_at: Set(1),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        mark_device_seen(&db, device.clone()).await.unwrap();
+        scan_offline_devices(&db).await.unwrap();
+        let online = device_presence_state::Entity::find()
+            .filter(device_presence_state::Column::Online.eq(true))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].peer_row_id, device.row_id);
     }
 
     #[tokio::test]

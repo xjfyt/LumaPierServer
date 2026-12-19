@@ -440,6 +440,7 @@ async fn effective_strategy_tracks_legacy_reset_and_repeated_heartbeat_reports()
         json!({"state":"unknown","changed_at":null})
     );
     let (_, first) = beat(0).await;
+    assert_eq!(first["max_idle_seconds"], 45);
     assert_eq!(
         first["strategy"]["config_options"]["allow-remove-wallpaper"], "Y",
         "{first}"

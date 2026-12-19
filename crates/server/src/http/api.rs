@@ -200,6 +200,8 @@ pub async fn heartbeat(
 
     let mut res = json!({
         "modified_at": modified_at,
+        // Leave a second reporting opportunity within the presence window.
+        "max_idle_seconds": services::overview::ONLINE_WINDOW_SECONDS / 2,
         "strategy": strategy,
     });
     if let Some(p) = &peer {
