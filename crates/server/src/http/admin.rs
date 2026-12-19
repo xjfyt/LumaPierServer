@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
-use sea_orm::{QueryFilter, Set};
+use sea_orm::{ConnectionTrait, QueryFilter, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -3095,6 +3095,8 @@ pub struct ActiveConnectionQuery {
     #[serde(default)]
     pub peer_id: Option<String>,
     #[serde(default)]
+    pub exact_peer_id: bool,
+    #[serde(default)]
     pub uuid: Option<String>,
 }
 
@@ -3109,6 +3111,7 @@ pub async fn active_connection_list(
         q.page_size.unwrap_or(0),
         q.peer_id,
         q.uuid,
+        q.exact_peer_id,
     )
     .await
     {
@@ -3513,7 +3516,7 @@ pub async fn audit_conn_list(
     AcceptLang(lang): AcceptLang,
     Query(search): Query<audit::ConnSearch>,
 ) -> Response {
-    let query = match search.query(audit::audit_timezone()) {
+    let query = match search.query(state.db.get_database_backend(), audit::audit_timezone()) {
         Ok(query) => query,
         Err(key) => return resp::fail(101, state.tr(&lang, key)),
     };
@@ -3549,7 +3552,7 @@ pub async fn audit_conn_export(
     selected: audit::ExportSelection,
     Query(search): Query<audit::ConnSearch>,
 ) -> Response {
-    let query = match search.query(audit::audit_timezone()) {
+    let query = match search.query(state.db.get_database_backend(), audit::audit_timezone()) {
         Ok(query) => query,
         Err(key) => return resp::fail(101, state.tr(&lang, key)),
     };
@@ -3615,7 +3618,7 @@ pub(crate) async fn audit_alarm_export(
         &state,
         &lang,
         selected.is_selected(),
-        audit::alarm_export(&state.db, search.query(window), selected).await,
+        audit::alarm_export(&state.db, search.query(&state.db, window), selected).await,
         "attachment; filename=alarm-audit.csv",
     )
 }

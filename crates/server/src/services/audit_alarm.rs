@@ -65,6 +65,8 @@ pub(crate) struct Search {
     page: Option<u64>,
     page_size: Option<u64>,
     device: Option<String>,
+    #[serde(default)]
+    exact_device: bool,
     typ: Option<i32>,
     info: Option<String>,
     conn_id: Option<i64>,
@@ -82,7 +84,11 @@ pub(crate) struct Row {
 }
 
 impl Search {
-    pub(crate) fn query(&self, window: TimeWindow) -> Select<audit_alarm::Entity> {
+    pub(crate) fn query(
+        &self,
+        db: &DatabaseConnection,
+        window: TimeWindow,
+    ) -> Select<audit_alarm::Entity> {
         use audit_alarm::Column as C;
         let mut query = audit_alarm::Entity::find().filter(window.condition(C::CreatedAt));
         if let Some(typ) = self.typ {
@@ -91,7 +97,20 @@ impl Search {
         if let Some(conn_id) = self.conn_id {
             query = query.filter(C::ConnId.eq(conn_id));
         }
-        for (field, value) in [(C::Id, &self.device), (C::Info, &self.info)] {
+        for (field, value, exact) in [
+            (C::Id, &self.device, self.exact_device),
+            (C::Info, &self.info, false),
+        ] {
+            if exact {
+                if let Some(id) = value.as_deref().filter(|id| !id.is_empty()) {
+                    query = query.filter(super::exact_device_id_eq(
+                        db.get_database_backend(),
+                        field,
+                        id,
+                    ));
+                }
+                continue;
+            }
             if let Some(text) = value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let literal = text
                     .replace('!', "!!")
@@ -113,7 +132,7 @@ impl Search {
             self.page.unwrap_or_default(),
             self.page_size.unwrap_or_default(),
         );
-        let query = self.query(window);
+        let query = self.query(db, window);
         let total = query.clone().count(db).await?;
         let rows = query
             .select_only()
@@ -182,6 +201,34 @@ mod tests {
         assert_eq!(result.list[0].conn_id, None);
         assert_eq!(result.list[0].nonce, None);
         assert_eq!(result.list[0].conn_audit_ref, None);
+    }
+
+    #[tokio::test]
+    async fn alarm_device_link_is_exact_for_list_and_csv_only_when_requested() {
+        use crate::services::audit::{alarm_export, ExportSelection};
+
+        let db = setup_db().await;
+        for id in ["Lab1", "Lab10", "lab1"] {
+            record_event(&db, &json!({"id": id, "info": "example"}))
+                .await
+                .unwrap();
+        }
+        for (exact, total) in [(false, 3), (true, 1)] {
+            let search = Search {
+                device: Some("Lab1".into()),
+                exact_device: exact,
+                info: Some("amp".into()),
+                ..Default::default()
+            };
+            let query = search.query(&db, TimeWindow::default());
+            let csv = alarm_export(&db, query, ExportSelection::default())
+                .await
+                .unwrap();
+            let result = search.results(&db, TimeWindow::default()).await.unwrap();
+            assert_eq!(result.total, total);
+            assert_eq!(csv.matches("\r\n").count(), total as usize + 1);
+            assert!(csv.contains("\"Lab1\""));
+        }
     }
 
     #[tokio::test]

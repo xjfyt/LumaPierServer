@@ -20,6 +20,9 @@ pub struct Model {
     pub ip: String,
     #[sea_orm(default_value = "")]
     pub session_id: String,
+    /// Optional per-connection correlation for clients that reuse session IDs.
+    #[serde(skip)]
+    pub audit_instance: Option<String>,
     #[sea_orm(column_name = "type", default_value = 0)]
     #[serde(rename = "type")]
     pub r#type: i32,

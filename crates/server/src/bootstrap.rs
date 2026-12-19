@@ -39,7 +39,7 @@ use crate::support::webclient_config::WebClientConfigStore;
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
-pub const DATABASE_VERSION: i32 = 295;
+pub const DATABASE_VERSION: i32 = 296;
 
 type MigrationFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 // SeaORM entity methods require a sized connection type, so instantiate the
@@ -58,7 +58,7 @@ impl<C> fmt::Display for SchemaMigration<C> {
     }
 }
 
-fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 25] {
+fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 26] {
     [
         SchemaMigration {
             version: 271,
@@ -184,6 +184,11 @@ fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 25] {
             version: 295,
             name: "additional personal control restrictions",
             apply: migration_295,
+        },
+        SchemaMigration {
+            version: 296,
+            name: "connection instances and session maintenance indexes",
+            apply: migration_296,
         },
     ]
 }
@@ -747,6 +752,27 @@ fn migration_294<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> Migra
                 db.execute(db.get_database_backend().build(&statement))
                     .await?;
             }
+        }
+        Ok(())
+    })
+}
+
+fn migration_296<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> MigrationFuture<'a> {
+    Box::pin(async move {
+        if !column_exists(db, "audit_conns", "audit_instance").await? {
+            let statement = Table::alter()
+                .table(audit_conn::Entity)
+                .add_column(ColumnDef::new(audit_conn::Column::AuditInstance).string())
+                .to_owned();
+            db.execute(db.get_database_backend().build(&statement)).await?;
+        }
+        for (table, name, columns) in [
+            ("audit_conns", "idx_audit_conn_peer_number", &["peer_id", "conn_id", "id"][..]),
+            ("audit_receipts", "idx_receipt_retention", &["kind", "created_at"][..]),
+            ("device_presence_states", "idx_presence_due", &["online", "last_seen_at", "id"][..]),
+            ("device_presence_states", "idx_presence_latest", &["peer_row_id", "last_seen_at", "id"][..]),
+        ] {
+            create_index(db, table, name, columns).await?;
         }
         Ok(())
     })
@@ -2123,6 +2149,32 @@ mod tests {
             latest_schema_version(&db).await.unwrap(),
             Some(DATABASE_VERSION)
         );
+    }
+
+    #[tokio::test]
+    async fn schema_295_adds_session_indexes_without_rewriting_records() {
+        let db = memory_db().await;
+        let config = test_config("");
+        create_tables(&db).await.unwrap();
+        record_schema_version(&db, 295).await.unwrap();
+        db.execute_unprepared("ALTER TABLE audit_conns DROP COLUMN audit_instance")
+            .await.unwrap();
+        db.execute_unprepared("INSERT INTO audit_conns (peer_id,conn_id) VALUES ('test',19)")
+            .await.unwrap();
+        let outcome = apply_schema(&db, &config).await.unwrap();
+        assert_eq!(outcome.from_schema, Some(295));
+        migration_296(&db, &config).await.unwrap();
+        for name in ["idx_audit_conn_peer_number", "idx_receipt_retention",
+                     "idx_presence_due", "idx_presence_latest"] {
+            assert!(db.query_one(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?",
+                [name.into()],
+            )).await.unwrap().is_some(), "{name}");
+        }
+        let saved = audit_conn::Entity::find().one(&db).await.unwrap().unwrap();
+        assert_eq!(saved.conn_id, 19);
+        assert!(saved.audit_instance.is_none());
     }
 
     #[tokio::test]

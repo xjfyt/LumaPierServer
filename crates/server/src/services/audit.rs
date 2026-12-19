@@ -74,6 +74,10 @@ pub(crate) struct ConnSearch {
     page_size: Option<u64>,
     peer_id: Option<String>,
     from_peer: Option<String>,
+    #[serde(default)]
+    exact_peer_id: bool,
+    #[serde(default)]
+    exact_from_peer: bool,
     q: Option<String>,
     from: Option<String>,
     to: Option<String>,
@@ -143,10 +147,22 @@ impl TimeWindow {
 }
 
 impl ConnSearch {
-    pub(crate) fn query(&self, zone: Tz) -> Result<Select<audit_conn::Entity>, &'static str> {
+    pub(crate) fn query(
+        &self,
+        backend: DbBackend,
+        zone: Tz,
+    ) -> Result<Select<audit_conn::Entity>, &'static str> {
+        use audit_conn::Column as C;
         let window = TimeWindow::new(self.from.as_deref(), self.to.as_deref(), zone)?;
-        let mut query = conn_query(self.peer_id.as_deref(), self.from_peer.as_deref())
-            .filter(window.condition(audit_conn::Column::CreatedAt));
+        let mut query = audit_conn::Entity::find()
+            .filter(window.condition(C::CreatedAt))
+            .filter(device_filters(
+                backend,
+                [
+                    (C::PeerId, &self.peer_id, self.exact_peer_id),
+                    (C::FromPeer, &self.from_peer, self.exact_from_peer),
+                ],
+            ));
         if let Some(keyword) = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             let literal = keyword
                 .replace('!', "!!")
@@ -170,15 +186,21 @@ impl ConnSearch {
     }
 }
 
-fn conn_query(peer_id: Option<&str>, from_peer: Option<&str>) -> Select<audit_conn::Entity> {
-    let mut query = audit_conn::Entity::find();
-    if let Some(peer_id) = peer_id.filter(|id| !id.is_empty()) {
-        query = query.filter(audit_conn::Column::PeerId.contains(peer_id));
+fn device_filters(
+    backend: DbBackend,
+    fields: [(impl ColumnTrait, &Option<String>, bool); 2],
+) -> Condition {
+    let mut condition = Condition::all();
+    for (column, value, exact) in fields {
+        if let Some(id) = value.as_deref().filter(|id| !id.is_empty()) {
+            condition = if exact {
+                condition.add(super::exact_device_id_eq(backend, column, id))
+            } else {
+                condition.add(column.contains(id))
+            };
+        }
     }
-    if let Some(from_peer) = from_peer.filter(|id| !id.is_empty()) {
-        query = query.filter(audit_conn::Column::FromPeer.contains(from_peer));
-    }
-    query
+    condition
 }
 
 #[derive(Debug)]
@@ -429,6 +451,7 @@ struct ConnEvent {
     from_name: String,
     ip: String,
     session_id: String,
+    audit_instance: Option<String>,
     r#type: i32,
     uuid: String,
     close_time: i64,
@@ -437,24 +460,24 @@ struct ConnEvent {
 }
 
 pub async fn record_conn_event(db: &impl ConnectionTrait, body: &JsonValue) -> Result<(), DbErr> {
-    let event = ConnEvent::from_json(body);
+    let event = ConnEvent::from_json(body)?;
 
     if let Some(note) = &event.note {
-        update_conn_note(db, &event.session_id, note, &event.peer_id).await?;
+        update_conn_note(db, &event, note).await?;
         return Ok(());
     }
 
     if let Some(action) = &event.action {
         match action.as_str() {
             "new" => insert_conn_event(db, &event).await?,
-            "close" => close_conn_event(db, &event).await?,
+            "close" => update_conn_event(db, &event).await?,
             _ => {}
         }
         return Ok(());
     }
 
     if event.peer.is_some() {
-        update_conn_peer(db, &event).await?;
+        update_conn_event(db, &event).await?;
     }
 
     Ok(())
@@ -524,6 +547,7 @@ async fn insert_conn_event(db: &impl ConnectionTrait, event: &ConnEvent) -> Resu
         from_name: Set(event.from_name.clone()),
         ip: Set(event.ip.clone()),
         session_id: Set(event.session_id.clone()),
+        audit_instance: Set(event.audit_instance.clone()),
         r#type: Set(event.r#type),
         uuid: Set(event.uuid.clone()),
         note: Set(String::new()),
@@ -538,107 +562,125 @@ async fn insert_conn_event(db: &impl ConnectionTrait, event: &ConnEvent) -> Resu
 
 async fn update_conn_note(
     db: &impl ConnectionTrait,
-    session_id: &str,
+    event: &ConnEvent,
     note: &str,
-    peer_id: &str,
 ) -> Result<(), DbErr> {
-    audit_conn::Entity::update_many()
+    // Controller notes are normally session-wide and have no instance ID.
+    let mut update = audit_conn::Entity::update_many();
+    if let Some(instance) = &event.audit_instance {
+        update = update.filter(audit_conn::Column::AuditInstance.eq(instance));
+    }
+    update
         .col_expr(audit_conn::Column::Note, Expr::value(note.to_string()))
         .col_expr(
             audit_conn::Column::UpdatedAt,
-            Expr::value(crate::services::now().unwrap()),
+            Expr::value(crate::services::now()),
         )
-        .filter(audit_conn::Column::SessionId.eq(session_id))
+        .filter(audit_conn::Column::SessionId.eq(&event.session_id))
         .filter(
             Condition::any()
-                .add(audit_conn::Column::PeerId.eq(peer_id))
-                .add(audit_conn::Column::FromPeer.eq(peer_id)),
+                .add(audit_conn::Column::PeerId.eq(&event.peer_id))
+                .add(audit_conn::Column::FromPeer.eq(&event.peer_id)),
         )
         .exec(db)
         .await?;
     Ok(())
 }
 
-async fn close_conn_event(db: &impl ConnectionTrait, event: &ConnEvent) -> Result<(), DbErr> {
+async fn update_conn_event(db: &impl ConnectionTrait, event: &ConnEvent) -> Result<(), DbErr> {
+    use audit_conn::Column as Col;
+    use sea_orm::sea_query::Func;
+
     if event.peer_id.is_empty() {
         return Err(DbErr::Custom("missing audit device identity".to_string()));
     }
-    let close_time = if event.close_time > 0 {
-        event.close_time
-    } else {
-        chrono::Utc::now().timestamp()
-    };
-    audit_conn::Entity::update_many()
-        .col_expr(audit_conn::Column::Action, Expr::value("close"))
-        .col_expr(audit_conn::Column::CloseTime, Expr::value(close_time))
-        .col_expr(
-            audit_conn::Column::UpdatedAt,
-            Expr::value(crate::services::now().unwrap()),
-        )
-        .filter(audit_conn::Column::ConnId.eq(event.conn_id))
-        .filter(audit_conn::Column::PeerId.eq(&event.peer_id))
-        .filter(
-            Condition::all().add_option(
-                (!event.uuid.is_empty()).then(|| audit_conn::Column::Uuid.eq(&event.uuid)),
-            ),
-        )
-        .exec(db)
-        .await?;
-    Ok(())
-}
 
-async fn update_conn_peer(db: &impl ConnectionTrait, event: &ConnEvent) -> Result<(), DbErr> {
-    if event.peer_id.is_empty() {
-        return Err(DbErr::Custom("missing audit device identity".to_string()));
+    // Connection numbers can repeat after a restart. Pick the latest row BEFORE
+    // checking close_time, so a duplicate close cannot fall back to an older row.
+    let backend = db.get_database_backend();
+    let latest = Alias::new("latest_id");
+    let matched = Alias::new("session_row_id");
+    let mut rows = Query::select();
+    rows.from(audit_conn::Entity)
+        .expr_as(Func::max(Expr::col(Col::Id)), latest.clone())
+        .and_where(Col::ConnId.eq(event.conn_id))
+        .cond_where(super::exact_device_id_eq(
+            backend,
+            Col::PeerId,
+            &event.peer_id,
+        ));
+    if !event.uuid.is_empty() {
+        rows.cond_where(super::exact_device_id_eq(backend, Col::Uuid, &event.uuid));
     }
-    let peer = event.peer.as_ref();
-    let from_peer = peer.map(|p| p.id.as_str()).unwrap_or(&event.from_peer);
-    let from_name = peer.map(|p| p.name.as_str()).unwrap_or(&event.from_name);
-
-    audit_conn::Entity::update_many()
-        .col_expr(
-            audit_conn::Column::PeerId,
-            Expr::value(event.peer_id.clone()),
-        )
-        .col_expr(
-            audit_conn::Column::FromPeer,
-            Expr::value(from_peer.to_string()),
-        )
-        .col_expr(
-            audit_conn::Column::FromName,
-            Expr::value(from_name.to_string()),
-        )
-        .col_expr(
-            audit_conn::Column::SessionId,
-            Expr::value(event.session_id.clone()),
-        )
-        .col_expr(audit_conn::Column::Type, Expr::value(event.r#type))
-        .col_expr(
-            audit_conn::Column::Uuid,
-            if event.uuid.is_empty() {
-                Expr::col(audit_conn::Column::Uuid).into()
-            } else {
-                Expr::value(event.uuid.clone())
-            },
-        )
-        .col_expr(
-            audit_conn::Column::UpdatedAt,
-            Expr::value(crate::services::now().unwrap()),
-        )
-        .filter(audit_conn::Column::ConnId.eq(event.conn_id))
-        .filter(audit_conn::Column::PeerId.eq(&event.peer_id))
-        .filter(
-            Condition::all().add_option(
-                (!event.uuid.is_empty()).then(|| audit_conn::Column::Uuid.eq(&event.uuid)),
-            ),
-        )
+    // A paired client may reuse both the connection number and the controller
+    // session. Scope the whole history check to its individual connection.
+    rows.and_where(match &event.audit_instance {
+        Some(instance) => Col::AuditInstance.eq(instance),
+        None => Col::AuditInstance.is_null(),
+    });
+    let mut target = Query::select();
+    target.column(latest.clone());
+    let mut update = audit_conn::Entity::update_many().filter(Col::CloseTime.eq(0));
+    if !matches!(event.session_id.as_str(), "" | "0") {
+        // "new" precedes login. Accept an initial binding, but never attach a
+        // delayed report from an older session to a still-unidentified row.
+        let same = super::exact_device_id_eq(backend, Col::SessionId, &event.session_id);
+        rows.expr_as(
+            Func::max(Expr::case(same.clone(), Expr::col(Col::Id))),
+            matched.clone(),
+        );
+        target.cond_where(
+            Condition::any()
+                .add(Expr::col(matched.clone()).is_null())
+                .add(Expr::col(matched).equals(latest)),
+        );
+        update = update
+            .filter(
+                Condition::any()
+                    .add(Col::SessionId.is_in(["", "0"]))
+                    .add(same),
+            )
+            .col_expr(Col::SessionId, Expr::value(event.session_id.clone()));
+    }
+    // The aggregate derived table also supports MySQL self-table updates.
+    target.from_subquery(rows, Alias::new("connection_rows"));
+    if event.action.as_deref() == Some("close") {
+        let close_time = if event.close_time > 0 {
+            event.close_time
+        } else {
+            chrono::Utc::now().timestamp()
+        };
+        update = update
+            .col_expr(Col::Action, Expr::value("close"))
+            .col_expr(Col::CloseTime, Expr::value(close_time));
+    } else if let Some(peer) = &event.peer {
+        update = update
+            .col_expr(Col::FromPeer, Expr::value(peer.id.clone()))
+            .col_expr(Col::FromName, Expr::value(peer.name.clone()))
+            .col_expr(Col::Type, Expr::value(event.r#type));
+    }
+    update
+        .col_expr(Col::UpdatedAt, Expr::value(crate::services::now()))
+        .filter(Col::Id.in_subquery(target))
         .exec(db)
         .await?;
     Ok(())
 }
 
 impl ConnEvent {
-    fn from_json(body: &JsonValue) -> Self {
+    fn from_json(body: &JsonValue) -> Result<Self, DbErr> {
+        // Invalid explicit IDs must never silently select the legacy namespace.
+        let audit_instance = body
+            .get("audit_instance")
+            .map(|value| {
+                value
+                    .as_str()
+                    .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+                    .filter(|id| !id.is_nil())
+                    .map(|id| id.to_string())
+                    .ok_or_else(|| DbErr::Custom("invalid audit_instance".to_owned()))
+            })
+            .transpose()?;
         let peer = parse_peer(body.get("peer"));
         let peer_id = first_non_empty(&[string_field(body, "id"), string_field(body, "peer_id")]);
         let from_peer = first_non_empty(&[
@@ -650,7 +692,7 @@ impl ConnEvent {
             peer.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
         ]);
 
-        Self {
+        Ok(Self {
             action: body.get("action").map(value_to_string),
             conn_id: i64_field(body, "conn_id"),
             peer_id,
@@ -658,12 +700,13 @@ impl ConnEvent {
             from_name,
             ip: string_field(body, "ip"),
             session_id: string_field(body, "session_id"),
+            audit_instance,
             r#type: i32_field(body, "type"),
             uuid: string_field(body, "uuid"),
             close_time: i64_field(body, "close_time"),
             note: body.get("note").map(value_to_string),
             peer,
-        }
+        })
     }
 }
 
@@ -832,8 +875,9 @@ mod tests {
             q: Some("中文".into()),
             from: Some("2026-03-08".into()),
             to: Some("2026-03-08".into()),
+            ..ConnSearch::default()
         };
-        let query = search.query(zone).unwrap();
+        let query = search.query(db.get_database_backend(), zone).unwrap();
         let listed = conn_list_with_details(&db, query.clone(), &search)
             .await
             .unwrap();
@@ -861,7 +905,7 @@ mod tests {
                 q: Some(keyword.into()),
                 ..ConnSearch::default()
             };
-            let query = search.query(zone).unwrap();
+            let query = search.query(db.get_database_backend(), zone).unwrap();
             assert_eq!(query.count(&db).await.unwrap(), total, "{keyword}");
         }
     }
@@ -874,19 +918,66 @@ mod tests {
                 from: Some(invalid.into()),
                 ..ConnSearch::default()
             };
-            assert_eq!(search.query(zone).unwrap_err(), "AuditDateFormat");
+            assert_eq!(
+                search.query(DbBackend::Sqlite, zone).unwrap_err(),
+                "AuditDateFormat"
+            );
         }
         let backwards = ConnSearch {
             from: Some("2026-04-01".into()),
             to: Some("2026-03-31".into()),
             ..ConnSearch::default()
         };
-        assert_eq!(backwards.query(zone).unwrap_err(), "AuditDateOrder");
+        assert_eq!(
+            backwards.query(DbBackend::Sqlite, zone).unwrap_err(),
+            "AuditDateOrder"
+        );
         let skipped = NaiveDate::from_ymd_opt(2011, 12, 30).unwrap();
         assert_eq!(
             start_of_day(skipped, zone).unwrap(),
             start_of_day(skipped.succ_opt().unwrap(), zone).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn exact_device_filters_match_the_same_rows_in_both_audit_lists_and_exports() {
+        let db = setup_audit_db().await;
+        for (id, source) in [("Lab1", "East1"), ("Lab10", "East10"), ("lab1", "east1")] {
+            let body = json!({"action":"new","peer_id":id,"from_peer":source});
+            record_conn_event(&db, &body).await.unwrap();
+            record_file_event(&db, &body).await.unwrap();
+        }
+        for (params, total) in [
+            (json!({"peer_id":"Lab1"}), 3),
+            (
+                json!({"peer_id":"Lab1","exact_peer_id":true,"from_peer":"Ea"}),
+                1,
+            ),
+            (
+                json!({"from_peer":"East1","exact_from_peer":true,"peer_id":"La"}),
+                1,
+            ),
+        ] {
+            let search: ConnSearch = serde_json::from_value(params.clone()).unwrap();
+            let query = search.query(db.get_database_backend(), Tz::UTC).unwrap();
+            let connections = conn_list_with_details(&db, query.clone(), &search)
+                .await
+                .unwrap();
+            let connection_csv = conn_export(&db, query, ExportSelection::default())
+                .await
+                .unwrap();
+            let files: FileSearch = serde_json::from_value(params).unwrap();
+            let file_csv = file_export(&db, &files, ExportSelection::default())
+                .await
+                .unwrap();
+            let files = file_list_with_details(&db, files).await.unwrap();
+            assert_eq!(connections.total, total);
+            assert_eq!(files.total, total);
+            for csv in [connection_csv, file_csv] {
+                assert_eq!(csv.matches("\r\n").count(), total as usize + 1);
+                assert!(csv.contains("\"Lab1\""));
+            }
+        }
     }
 
     #[tokio::test]
@@ -921,9 +1012,8 @@ mod tests {
             .await
             .unwrap();
         let search = ConnSearch::default();
-        let listed = conn_list_with_details(&db, search.query(Tz::UTC).unwrap(), &search)
-            .await
-            .unwrap();
+        let query = search.query(db.get_database_backend(), Tz::UTC).unwrap();
+        let listed = conn_list_with_details(&db, query, &search).await.unwrap();
         let status: Vec<_> = listed.list.iter().map(|report| report.end_status).collect();
         assert_eq!(status, ["unknown", "unknown", "active", "unknown"]);
     }
@@ -1079,6 +1169,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reused_conn_id_keeps_history_and_rejects_late_reports() {
+        let db = setup_audit_db().await;
+        let report = |mut body: JsonValue| {
+            body["id"] = json!("device");
+            body["uuid"] = json!("uuid");
+            body["conn_id"] = json!(42);
+            body
+        };
+        for event in [
+            json!({"action":"new","session_id":0}),
+            json!({"peer":["first","A"],"session_id":11}),
+            json!({"action":"close","session_id":11,"close_time":100}),
+        ] {
+            record_conn_event(&db, &report(event)).await.unwrap();
+        }
+        let first = only_conn_row(&db).await;
+        assert_eq!(first.close_time, 100);
+        for event in [
+            json!({"action":"new"}),
+            json!({"action":"close","session_id":11,"close_time":101}),
+            json!({"peer":["late","A"],"session_id":11}),
+            json!({"peer":["second","B"],"session_id":22}),
+            json!({"peer":["wrong","C"],"session_id":33}),
+            json!({"action":"close","session_id":33,"close_time":102}),
+            json!({"action":"close","session_id":22,"close_time":200}),
+            json!({"action":"close","session_id":22,"close_time":201}),
+        ] {
+            record_conn_event(&db, &report(event)).await.unwrap();
+        }
+        let rows = audit_conn::Entity::find()
+            .order_by_asc(audit_conn::Column::Id)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], first);
+        assert_eq!(rows[1].from_peer, "second");
+        assert_eq!(rows[1].session_id, "22");
+        assert_eq!(rows[1].close_time, 200);
+    }
+
+    #[tokio::test]
+    async fn reconnect_reuses_session_but_closes_only_the_reported_instance() {
+        let db = setup_audit_db().await;
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        let report = |instance: &str, mut body: JsonValue| {
+            body["id"] = json!("device");
+            body["uuid"] = json!("uuid");
+            body["conn_id"] = json!(7);
+            body["audit_instance"] = json!(instance);
+            body
+        };
+        for (instance, name) in [(&first, "A"), (&second, "B")] {
+            let new = report(instance, json!({"action":"new","session_id":0}));
+            let login = report(instance, json!({"peer":["operator",name],"session_id":11}));
+            record_conn_event(&db, &new).await.unwrap();
+            record_conn_event(&db, &login).await.unwrap();
+        }
+        let close = |time| json!({"action":"close","close_time":time,"session_id":11});
+        let mut legacy = report(&second, close(50));
+        legacy.as_object_mut().unwrap().remove("audit_instance");
+        record_conn_event(&db, &legacy).await.unwrap();
+        for (instance, time) in [(&first, 100), (&first, 101), (&second, 200)] {
+            record_conn_event(&db, &report(instance, close(time)))
+                .await
+                .unwrap();
+        }
+        let note = json!({"id":"operator","session_id":11,"note":"shared"});
+        record_conn_event(&db, &note).await.unwrap();
+        let specific = report(&second, json!({"session_id":11,"note":"second"}));
+        record_conn_event(&db, &specific).await.unwrap();
+        let rows = audit_conn::Entity::find()
+            .order_by_asc(audit_conn::Column::Id)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].note, "shared");
+        assert_eq!(rows[1].note, "second");
+        for (row, name, time) in [(&rows[0], "A", 100), (&rows[1], "B", 200)] {
+            assert_eq!(row.session_id, "11");
+            assert_eq!(row.from_name, name);
+            assert_eq!(row.close_time, time);
+            assert!(serde_json::to_value(row)
+                .unwrap()
+                .get("audit_instance")
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_or_unmatched_instance_cannot_close_a_legacy_connection() {
+        let db = setup_audit_db().await;
+        let mut body = json!({"id":"device","conn_id":7,"action":"new"});
+        record_conn_event(&db, &body).await.unwrap();
+        body["action"] = json!("close");
+        for invalid in [
+            json!(""),
+            json!("bad"),
+            json!(0),
+            json!(null),
+            json!(uuid::Uuid::nil().to_string()),
+        ] {
+            body["audit_instance"] = invalid;
+            assert!(record_conn_event(&db, &body).await.is_err());
+        }
+        body["audit_instance"] = json!(uuid::Uuid::new_v4().to_string());
+        record_conn_event(&db, &body).await.unwrap();
+        assert_eq!(only_conn_row(&db).await.close_time, 0);
+    }
+
+    #[tokio::test]
+    async fn legacy_close_never_falls_back_to_an_older_unclosed_row() {
+        let db = setup_audit_db().await;
+        for event in [
+            json!({"id":"device","conn_id":7,"action":"new"}),
+            json!({"id":"device","conn_id":7,"action":"new","session_id":44}),
+            json!({"id":"device","conn_id":7,"peer":["remote","B"],"session_id":0}),
+            json!({"id":"device","conn_id":7,"action":"close","close_time":200}),
+            json!({"id":"device","conn_id":7,"action":"close","close_time":201}),
+        ] {
+            record_conn_event(&db, &event).await.unwrap();
+        }
+        let rows = audit_conn::Entity::find()
+            .order_by_asc(audit_conn::Column::Id)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows[0].close_time, 0);
+        assert!(rows[0].from_peer.is_empty());
+        assert_eq!(rows[1].session_id, "44");
+        assert_eq!(rows[1].from_peer, "remote");
+        assert_eq!(rows[1].close_time, 200);
+    }
+
+    #[tokio::test]
     async fn connection_events_only_update_the_reporting_device() {
         let db = setup_audit_db().await;
         for (id, uuid) in [("device-a", "uuid-a"), ("device-b", "uuid-b")] {
@@ -1151,7 +1378,8 @@ mod tests {
     fn conn_event_keeps_large_numeric_session_id_as_string() {
         let event = ConnEvent::from_json(&json!({
             "session_id": 17409556129324805845u64
-        }));
+        }))
+        .unwrap();
 
         assert_eq!(event.session_id, "17409556129324805845");
     }
@@ -1349,6 +1577,10 @@ pub struct FileSearch {
     page_size: Option<u64>,
     peer_id: Option<String>,
     from_peer: Option<String>,
+    #[serde(default)]
+    exact_peer_id: bool,
+    #[serde(default)]
+    exact_from_peer: bool,
     path: Option<String>,
     direction: Option<FileDirection>,
     #[serde(skip)]
@@ -1356,15 +1588,17 @@ pub struct FileSearch {
 }
 
 impl FileSearch {
-    fn query(&self) -> Select<audit_file::Entity> {
-        let mut query =
-            audit_file::Entity::find().filter(self.window.condition(audit_file::Column::CreatedAt));
-        if let Some(id) = self.peer_id.as_deref().filter(|id| !id.is_empty()) {
-            query = query.filter(audit_file::Column::PeerId.contains(id));
-        }
-        if let Some(id) = self.from_peer.as_deref().filter(|id| !id.is_empty()) {
-            query = query.filter(audit_file::Column::FromPeer.contains(id));
-        }
+    fn query(&self, backend: DbBackend) -> Select<audit_file::Entity> {
+        use audit_file::Column as C;
+        let mut query = audit_file::Entity::find()
+            .filter(self.window.condition(C::CreatedAt))
+            .filter(device_filters(
+                backend,
+                [
+                    (C::PeerId, &self.peer_id, self.exact_peer_id),
+                    (C::FromPeer, &self.from_peer, self.exact_from_peer),
+                ],
+            ));
         if let Some(path) = self.path.as_deref().filter(|path| !path.is_empty()) {
             query = query.filter(audit_file::Column::Path.contains(path));
         }
@@ -1511,7 +1745,7 @@ async fn find_file_reports(
         search.page.unwrap_or_default(),
         search.page_size.unwrap_or_default(),
     );
-    let q = search.query();
+    let q = search.query(db.get_database_backend());
     let total = q.clone().count(db).await? as i64;
     let list = q
         .order_by_desc(audit_file::Column::Id)
@@ -1845,7 +2079,10 @@ pub(crate) async fn file_export(
 ) -> Result<String, ExportError> {
     let zone = audit_timezone();
     let rows = selected
-        .restrict(search.query(), audit_file::Column::Id)
+        .restrict(
+            search.query(db.get_database_backend()),
+            audit_file::Column::Id,
+        )
         .order_by_desc(audit_file::Column::Id)
         .limit(EXPORT_MAX_ROWS + 1)
         .stream(db)
