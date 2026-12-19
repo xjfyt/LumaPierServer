@@ -9,6 +9,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for path in [
         "guest.css",
         "ogvjs-1.8.6/ogv.js",
+        "ogvjs-1.8.6/ogv-worker-video.js",
+        "ogvjs-1.8.6/ogv-decoder-video-vp9-wasm.js",
+        "ogvjs-1.8.6/ogv-decoder-video-vp9-wasm.wasm",
+        "ogvjs-1.8.6/ogv-decoder-video-vp9-simd-wasm.js",
+        "ogvjs-1.8.6/ogv-decoder-video-vp9-simd-wasm.wasm",
         "yuv-canvas-1.2.6.js",
         "js/dist/index.js",
         "js/dist/vendor.js",

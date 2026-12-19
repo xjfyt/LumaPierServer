@@ -56,9 +56,22 @@ pub async fn config_js(State(state): State<AppState>) -> Response {
     ([(header::CONTENT_TYPE, "application/javascript")], body).into_response()
 }
 
-fn respond(bytes: Vec<u8>, path_for_mime: &str) -> Response {
+// Release assets are borrowed from the executable. Debug builds and external
+// web clients own their buffers. Neither case needs a second allocation.
+fn asset_bytes(data: Cow<'static, [u8]>) -> Bytes {
+    match data {
+        Cow::Borrowed(data) => Bytes::from_static(data),
+        Cow::Owned(data) => Bytes::from(data),
+    }
+}
+
+fn respond(data: impl Into<Cow<'static, [u8]>>, path_for_mime: &str) -> Response {
     let mime = mime_guess::from_path(path_for_mime).first_or_octet_stream();
-    ([(header::CONTENT_TYPE, mime.as_ref().to_string())], bytes).into_response()
+    (
+        [(header::CONTENT_TYPE, mime.to_string())],
+        asset_bytes(data.into()),
+    )
+        .into_response()
 }
 
 fn respond_html(body: String) -> Response {
@@ -90,12 +103,7 @@ fn session_asset(path: &str, headers: &HeaderMap) -> Option<Response> {
     let mut response = if not_modified {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let bytes = match file.data {
-            Cow::Borrowed(data) => Bytes::from_static(data),
-            Cow::Owned(data) => Bytes::from(data),
-        };
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
-        let mut response = ([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response();
+        let mut response = respond(file.data, path);
         if gzip {
             response
                 .headers_mut()
@@ -124,14 +132,14 @@ fn embedded_web_asset(path: &str, version: WebClientVersion, headers: &HeaderMap
         return response;
     }
     let full = format!("web/{path_for_mime}");
-    if let Some(bytes) = Resources::read(&full) {
+    if let Some(file) = Resources::get(&full) {
         if path_for_mime == "index.html" {
-            return match String::from_utf8(bytes) {
+            return match String::from_utf8(file.data.into_owned()) {
                 Ok(html) => respond_html(rewrite_webclient_index_html(html, version)),
                 Err(err) => respond(err.into_bytes(), &path_for_mime),
             };
         }
-        return respond(bytes, &path_for_mime);
+        return respond(file.data, &path_for_mime);
     }
     if let Some(bytes) = Resources::read("web/index.html") {
         return match String::from_utf8(bytes) {
@@ -660,8 +668,8 @@ pub(super) fn embedded_guest_asset(path: &str, headers: &HeaderMap) -> Response 
         if let Some(response) = session_asset(&path, headers) {
             return response;
         }
-        return match Resources::read(&format!("web/{path}")) {
-            Some(bytes) => respond(bytes, &path),
+        return match Resources::get(&format!("web/{path}")) {
+            Some(file) => respond(file.data, &path),
             None => StatusCode::NOT_FOUND.into_response(),
         };
     }
@@ -678,7 +686,7 @@ pub(super) fn embedded_guest_asset(path: &str, headers: &HeaderMap) -> Response 
 pub async fn webclient_v1_index(State(state): State<AppState>) -> Response {
     let _ = state;
     if let Some(entry) = AdminAssets::get("connect/connect.html") {
-        return admin_document(entry.data.into_owned(), "connect.html");
+        return admin_document(entry.data, "connect.html");
     }
     embedded_web_asset("", WebClientVersion::V1, &HeaderMap::new())
 }
@@ -744,13 +752,13 @@ fn webclient_v2_unavailable() -> Response {
 async fn admin_asset(path: &str) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     if let Some(f) = AdminAssets::get(path) {
-        return admin_document(f.data.into_owned(), path);
+        return admin_document(f.data, path);
     }
     if path.starts_with("assets/") || FsPath::new(path).extension().is_some() {
         return (StatusCode::NOT_FOUND, "Admin asset not found").into_response();
     }
     if let Some(f) = AdminAssets::get("index.html") {
-        return admin_document(f.data.into_owned(), "index.html");
+        return admin_document(f.data, "index.html");
     }
     (
         StatusCode::NOT_FOUND,
@@ -760,7 +768,7 @@ async fn admin_asset(path: &str) -> Response {
         .into_response()
 }
 
-fn admin_document(bytes: Vec<u8>, path: &str) -> Response {
+fn admin_document(bytes: Cow<'static, [u8]>, path: &str) -> Response {
     let mut response = respond(bytes, path);
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response
@@ -791,11 +799,11 @@ pub async fn admin_path(Path(path): Path<String>, headers: HeaderMap) -> Respons
     {
         if let Some(compressed) = AdminAssets::get(&format!("{path}.gz")) {
             let mut response = if accepts_gzip(&headers) {
-                let mut response = respond(compressed.data.into_owned(), &path);
+                let mut response = respond(compressed.data, &path);
                 response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
                 response
             } else if let Some(original) = AdminAssets::get(&path) {
-                respond(original.data.into_owned(), &path)
+                respond(original.data, &path)
             } else {
                 return StatusCode::NOT_FOUND.into_response();
             };
@@ -817,6 +825,18 @@ mod tests {
     use flate2::read::GzDecoder;
     use std::{collections::HashMap, io::Read};
 
+    #[test]
+    fn static_and_owned_asset_bodies_reuse_their_backing_storage() {
+        static CONTENT: &[u8] = b"embedded script";
+        let borrowed = asset_bytes(Cow::Borrowed(CONTENT));
+        assert_eq!(borrowed.as_ptr(), CONTENT.as_ptr());
+        let owned = CONTENT.to_vec();
+        let addr = owned.as_ptr();
+        let body = asset_bytes(Cow::Owned(owned));
+        assert_eq!(body.as_ptr(), addr);
+        assert_eq!(body, borrowed);
+    }
+
     #[tokio::test]
     async fn session_assets_round_trip_across_guest_and_client_routes() {
         let mut headers = HeaderMap::new();
@@ -828,6 +848,11 @@ mod tests {
             "js/dist/index.js",
             "js/dist/vendor.js",
             "ogvjs-1.8.6/ogv.js",
+            "ogvjs-1.8.6/ogv-worker-video.js",
+            "ogvjs-1.8.6/ogv-decoder-video-vp9-wasm.js",
+            "ogvjs-1.8.6/ogv-decoder-video-vp9-wasm.wasm",
+            "ogvjs-1.8.6/ogv-decoder-video-vp9-simd-wasm.js",
+            "ogvjs-1.8.6/ogv-decoder-video-vp9-simd-wasm.wasm",
             "yuv-canvas-1.2.6.js",
             "guest.css",
         ] {
@@ -836,6 +861,9 @@ mod tests {
             assert_eq!(guest.status(), StatusCode::OK);
             assert_eq!(client.status(), StatusCode::OK);
             assert_eq!(guest.headers()[header::CONTENT_ENCODING], "gzip");
+            if path.ends_with(".wasm") {
+                assert_eq!(guest.headers()[header::CONTENT_TYPE], "application/wasm");
+            }
             assert!(!client.headers().contains_key(header::CONTENT_ENCODING));
             assert_eq!(
                 guest.headers()[header::CONTENT_TYPE],
