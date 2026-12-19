@@ -23,6 +23,12 @@ const en = {
   approval: "Enter the device password or wait for approval.",
   wrongPassword: "That password did not work. Try again.",
   active: "Connected",
+  waiting: "Waiting for the first frame…",
+  slow: "No image yet. Check screen sharing on the remote device.",
+  switchTimeout: "Display change not confirmed. Refreshing the last confirmed display…",
+  videoError: "Video could not start. Reopen the session in a supported browser.",
+  waitTime: "Wait for video",
+  drawTime: "Receive to draw",
   closed: "Session ended",
   unavailable: "The guest session is unavailable. Reopen the link or ask for a new one.",
 };
@@ -47,6 +53,12 @@ const zh = {
   approval: "请输入设备密码，或等待设备上的人员批准。",
   wrongPassword: "密码不正确，请重试。",
   active: "已连接",
+  waiting: "正在等待首帧…",
+  slow: "尚未显示画面，请检查被控端是否允许共享屏幕。",
+  switchTimeout: "切屏未获确认，正在刷新上次确认的显示器…",
+  videoError: "画面加载失败，请使用支持的浏览器重新连接。",
+  waitTime: "等待视频",
+  drawTime: "收帧到绘制",
   closed: "会话已结束",
   unavailable: "访客会话不可用。请重新打开访客链接，或联系管理员获取新链接。",
 };
@@ -71,6 +83,12 @@ const ru = {
   approval: "Введите пароль устройства или дождитесь подтверждения.",
   wrongPassword: "Пароль не подошёл. Попробуйте снова.",
   active: "Подключено",
+  waiting: "Ожидание первого кадра…",
+  slow: "Нет изображения. Проверьте разрешение на показ экрана на удалённом устройстве.",
+  switchTimeout: "Смена экрана не подтверждена. Обновляем последний подтверждённый экран…",
+  videoError: "Не удалось запустить видео. Откройте сеанс в поддерживаемом браузере.",
+  waitTime: "Ожидание видео",
+  drawTime: "От приёма до вывода",
   closed: "Сеанс завершён",
   unavailable: "Гостевой сеанс недоступен. Откройте ссылку снова или запросите новую.",
 };
@@ -128,6 +146,7 @@ function startViewer(root: HTMLElement) {
   const browser = window as unknown as GuestWindow;
   const peer = root.querySelector<HTMLElement>("#guest-peer")!;
   const status = root.querySelector<HTMLElement>("#guest-status")!;
+  const timing = root.querySelector<HTMLElement>("#guest-timing");
   const disconnect = root.querySelector<HTMLButtonElement>("#guest-disconnect")!;
   const fullscreen = root.querySelector<HTMLButtonElement>("#guest-fullscreen")!;
   const display = root.querySelector<HTMLSelectElement>("#guest-display")!;
@@ -176,6 +195,10 @@ function startViewer(root: HTMLElement) {
   const pressed = new Set<string>();
   let displays: DisplayInfo[] = [];
   let screen = 0;
+  let requestedScreen: number | undefined;
+  let waitingSince: number | undefined;
+  let slowTimer: number | undefined;
+  let recorded = false;
   let active = false;
   let ended = false;
   let keyboard = true;
@@ -193,6 +216,8 @@ function startViewer(root: HTMLElement) {
     if (ended) return;
     ended = true;
     active = false;
+    window.clearTimeout(slowTimer);
+    if (timing) timing.hidden = true;
     pressed.clear();
     connection.close();
     password.value = "";
@@ -211,6 +236,34 @@ function startViewer(root: HTMLElement) {
     show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
   }
 
+  function waitForFrame() {
+    for (const name of pressed) connection.inputKey(name, false, false, false, false, false, false);
+    pressed.clear();
+    active = false;
+    canvas.hidden = true;
+    if (textInput) textInput.hidden = true;
+    if (timing) timing.hidden = true;
+    waitingSince = performance.now();
+    show("waiting");
+    note.hidden = false;
+    note.querySelector("strong")!.textContent = text.waiting;
+    window.clearTimeout(slowTimer);
+    slowTimer = window.setTimeout(() => {
+      if (ended || active) return;
+      if (requestedScreen !== undefined) {
+        // A missing or already-selected display can be ignored without a reply.
+        // Drop in-flight decodes and keep input disabled until the next draw.
+        requestedScreen = undefined;
+        display.value = String(screen);
+        note.querySelector("strong")!.textContent = text.switchTimeout;
+        void connection.loadVideoDecoder();
+      } else {
+        note.querySelector("strong")!.textContent = text.slow;
+      }
+      connection.refresh();
+    }, 6000);
+  }
+
   browser.onGlobalEvent = (raw) => {
     if (ended) return;
     const event = JSON.parse(raw) as Record<string, string>;
@@ -221,13 +274,21 @@ function startViewer(root: HTMLElement) {
         new Option(item.name ? `${index + 1} · ${item.name}` : String(index + 1), String(index))));
       display.value = String(screen);
       displayField.hidden = displays.length < 2;
-      if (!active) recordDevice(connection._peerInfo?.hostname, connection._peerInfo?.platform);
-      active = true;
       passwordForm.hidden = true;
       password.value = "";
-      note.hidden = true;
-      updateInput();
-      canvas.focus({ preventScroll: true });
+      if (!active && waitingSince === undefined) waitForFrame();
+    } else if (event.name === "switch_display") {
+      // Retain the latest confirmed geometry even when a newer request is pending.
+      screen = Number(event.display);
+      if (displays[screen] && Number(event.width) > 0 && Number(event.height) > 0) {
+        Object.assign(displays[screen], {
+          x: Number(event.x), y: Number(event.y), width: Number(event.width), height: Number(event.height),
+        });
+      }
+      if (requestedScreen !== undefined && requestedScreen !== screen) return;
+      if (requestedScreen === undefined) waitForFrame();
+      requestedScreen = undefined;
+      display.value = String(screen);
     } else if (event.name === "permission") {
       if ("keyboard" in event) keyboard = event.keyboard === "true";
       if ("clipboard" in event) clipboard = event.clipboard === "true";
@@ -247,13 +308,35 @@ function startViewer(root: HTMLElement) {
       password.focus();
     } else if (kind === "error") {
       if (reason === "Closed manually by web console") end("stopped");
+      else if (reason === "Video decoder unavailable") end("videoError");
       else if (webViewer && reason === "Remote desktop is offline") end("offline");
       else end(active ? "closed" : "unavailable");
     } else if (kind === "connecting") {
       show("connecting");
     }
   });
-  connection.setDraw((frame) => video.drawFrame(frame));
+  connection.setDraw((frame, receivedAt) => {
+    if (ended || requestedScreen !== undefined || (!active && waitingSince === undefined)) return;
+    video.drawFrame(frame);
+    if (active || waitingSince === undefined) return;
+    window.clearTimeout(slowTimer);
+    if (timing) {
+      const wait = Math.max(0, Math.round(receivedAt - waitingSince));
+      const draw = Math.max(0, Math.round(performance.now() - receivedAt));
+      timing.textContent = `${text.waitTime} ${wait} ms · ${text.drawTime} ${draw} ms`;
+      timing.hidden = false;
+    }
+    waitingSince = undefined;
+    if (!recorded) {
+      recorded = true;
+      recordDevice(connection._peerInfo?.hostname, connection._peerInfo?.platform);
+    }
+    active = true;
+    canvas.hidden = false;
+    note.hidden = true;
+    updateInput();
+    canvas.focus({ preventScroll: true });
+  });
 
   passwordForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -272,8 +355,12 @@ function startViewer(root: HTMLElement) {
     void transition.catch(() => { fullscreen.hidden = true; });
   });
   display.addEventListener("change", () => {
-    screen = Number(display.value);
-    connection.switchDisplay(screen);
+    if (ended) return;
+    const next = Number(display.value);
+    if (requestedScreen === undefined && next === screen) return;
+    requestedScreen = next;
+    waitForFrame();
+    connection.switchDisplay(requestedScreen);
   });
 
   const pointer = (event: PointerEvent, type: number) => {

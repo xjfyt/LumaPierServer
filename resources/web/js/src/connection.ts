@@ -17,7 +17,7 @@ const WS_HOST_PATHS = {
 };
 
 type MsgboxCallback = (type: string, title: string, text: string) => void;
-type DrawCallback = (data: Uint8Array) => void;
+type DrawCallback = (data: Uint8Array, receivedAt: number) => void;
 //const cursorCanvas = document.createElement("canvas");
 
 export default class Connection {
@@ -28,7 +28,11 @@ export default class Connection {
   _msgbox: MsgboxCallback;
   _draw: DrawCallback;
   _peerInfo: message.PeerInfo | undefined;
-  _firstFrame: Boolean | undefined;
+  private closed = false;
+  private video?: AbortController;
+  private pendingVideo?: { frame: message.VideoFrame; receivedAt: number };
+  private needsKeyframe = false;
+  private firstDraw = true;
   _videoDecoder: any;
   _password: Uint8Array | undefined;
   _guestServerKey: string | undefined;
@@ -46,6 +50,7 @@ export default class Connection {
   }
 
   async start(id: string) {
+    this.closed = false;
     try {
       await this._start(id);
     } catch (e: any) {
@@ -60,6 +65,7 @@ export default class Connection {
   async _start(id: string) {
     if (guestMode) {
       const guest = await connectGuest(id);
+      if (this.closed) return;
       this._id = id;
       this._options = {};
       this._password = undefined;
@@ -90,6 +96,7 @@ export default class Connection {
     this._ws = ws;
     this._id = id;
     await ws.open();
+    if (this.closed || ws !== this._ws) return;
     console.log(new Date() + ": Connected to rendezvoous server");
     const conn_type = rendezvous.ConnType.DEFAULT_CONN;
     const nat_type = rendezvous.NatType.SYMMETRIC;
@@ -111,6 +118,7 @@ export default class Connection {
     ws.sendRendezvous({ punch_hole_request });
     const msg = (await ws.next()) as rendezvous.RendezvousMessage;
     ws.close();
+    if (this.closed || ws !== this._ws) return;
     const phr = msg.punch_hole_response;
     const rr = msg.relay_response;
     if (phr) {
@@ -161,6 +169,7 @@ export default class Connection {
     const ws = new Websock(uri, false, protocols);
     this._ws = ws;
     await ws.open();
+    if (this.closed || ws !== this._ws) return;
     console.log(new Date() + ": Connected to relay server");
     if (!guestTicket) {
       const request_relay = rendezvous.RequestRelay.fromPartial({
@@ -170,6 +179,7 @@ export default class Connection {
       ws.sendRendezvous({ request_relay });
     }
     const secure = (await this.secure(pk)) || false;
+    if (this.closed || ws !== this._ws) return;
     if ((guestTicket || webViewer) && !secure) {
       this.close();
       throw new Error("The connection could not be encrypted");
@@ -266,8 +276,10 @@ export default class Connection {
   }
 
   async msgLoop() {
-    while (true) {
-      const msg = (await this._ws?.next()) as message.Message;
+    const ws = this._ws;
+    while (ws && !this.closed) {
+      const msg = (await ws.next()) as message.Message;
+      if (this.closed || ws !== this._ws) return;
       // console.log("msg", msg);
       if (msg?.hash) {
         this._hash = msg?.hash;
@@ -360,13 +372,16 @@ export default class Connection {
     this._msgbox?.(type_, title, text);
   }
 
-  draw(frame: any) {
-    this._draw?.(frame);
+  draw(frame: any, receivedAt = performance.now()) {
+    this._draw?.(frame, receivedAt);
   }
 
   close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.resetVideo();
     this._ws?.close();
-    this._videoDecoder?.close();
+    this._ws = undefined;
   }
 
   refresh() {
@@ -461,22 +476,40 @@ export default class Connection {
     this._ws?.sendMessage({ misc });
   }
 
-  handleVideoFrame(vf: message.VideoFrame) {
-    if (!this._firstFrame) {
-      this.msgbox("", "", "");
-      this._firstFrame = true;
-    }
+  handleVideoFrame(vf: message.VideoFrame, receivedAt = performance.now()) {
+    const signal = this.video?.signal;
+    if (!signal || signal.aborted) return;
     if (vf.vp9s) {
       const dec = this._videoDecoder;
+      if (!dec) {
+        // Keep only the first batch. Never block disconnect or switch-display messages.
+        if (!this.pendingVideo) {
+          this.pendingVideo = { frame: vf, receivedAt };
+        } else {
+          this.needsKeyframe = true;
+          this.sendVideoReceived();
+        }
+        return;
+      }
       var tm = new Date().getTime();
       var i = 0;
       const n = vf.vp9s?.frames.length;
       vf.vp9s.frames.forEach((f) => {
         dec.processFrame(f.data.slice(0).buffer, (ok: any) => {
+          if (signal.aborted) return;
           i++;
           if (i == n) this.sendVideoReceived();
           if (ok && dec.frameBuffer && n == i) {
-            this.draw(dec.frameBuffer);
+            try {
+              this.draw(dec.frameBuffer, receivedAt);
+            } catch {
+              this.videoError();
+              return;
+            }
+            if (this.firstDraw) {
+              this.firstDraw = false;
+              this.msgbox("", "", "");
+            }
             const now = new Date().getTime();
             var elapsed = now - tm;
             this._videoTestSpeed[1] += elapsed;
@@ -770,13 +803,42 @@ export default class Connection {
     this._ws?.sendMessage({ misc });
   }
 
-  loadVideoDecoder() {
-    this._videoDecoder?.close();
-    loadVp9((decoder: any) => {
+  private resetVideo() {
+    this.video?.abort();
+    this.video = undefined;
+    this._videoDecoder = undefined;
+    this.pendingVideo = undefined;
+    this.needsKeyframe = false;
+    this.firstDraw = true;
+  }
+
+  private videoError() {
+    this.msgbox("error", "Video", "Video decoder unavailable");
+    this.close();
+  }
+
+  async loadVideoDecoder() {
+    if (this.closed) return;
+    this.resetVideo();
+    this.video = new AbortController();
+    const { signal } = this.video;
+    const timeout = setTimeout(() => {
+      if (!signal.aborted && !this._videoDecoder) this.videoError();
+    }, 15000);
+    signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    try {
+      const decoder = await loadVp9(signal);
+      if (signal.aborted) return;
       this._videoDecoder = decoder;
-      console.log("vp9 loaded");
-      console.log(decoder);
-    });
+      const pending = this.pendingVideo;
+      this.pendingVideo = undefined;
+      if (pending) this.handleVideoFrame(pending.frame, pending.receivedAt);
+      if (this.needsKeyframe) this.refresh();
+    } catch {
+      if (!signal.aborted) this.videoError();
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }
 

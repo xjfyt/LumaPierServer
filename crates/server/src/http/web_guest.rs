@@ -84,14 +84,18 @@ async fn guest_index(State(state): State<AppState>) -> Response {
     if !available(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    super::static_files::embedded_guest_asset("")
+    super::static_files::embedded_guest_asset("", &HeaderMap::new())
 }
 
-async fn guest_asset(State(state): State<AppState>, Path(path): Path<String>) -> Response {
+async fn guest_asset(
+    State(state): State<AppState>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     if !available(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    super::static_files::embedded_guest_asset(&path)
+    super::static_files::embedded_guest_asset(&path, &headers)
 }
 
 #[derive(Deserialize)]

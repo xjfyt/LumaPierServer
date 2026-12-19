@@ -21,23 +21,28 @@
 */
 import { simd } from "wasm-feature-detect";
 
-export async function loadVp9(callback) {
+export async function loadVp9(signal) {
   // Multithreading is used only if `options.threading` is true. 
   // This requires browser support for the new `SharedArrayBuffer` and `Atomics` APIs, 
   // currently available in Firefox and Chrome with experimental flags enabled.
   // 所有主流浏览器均默认于2018年1月5日禁用SharedArrayBuffer
   const isSIMD = await simd();
-  console.log('isSIMD: ' + isSIMD);
-  window.OGVLoader.loadClass(
-    isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
-    (videoCodecClass) => {
-      window.videoCodecClass = videoCodecClass;
-      videoCodecClass({ videoFormat: {} }).then((decoder) => {
-        decoder.init(() => {
-          callback(decoder);
-        })
-      })
-    },
-    { worker: true, threading: true }
-  );
+  if (signal.aborted) return;
+  const factory = await new Promise((resolve) => {
+    window.OGVLoader.loadClass(
+      isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
+      resolve,
+      { worker: true, threading: true }
+    );
+  });
+  if (signal.aborted) return;
+  const decoder = await factory({ videoFormat: {} });
+  if (signal.aborted) {
+    decoder.close();
+    return;
+  }
+  // The worker belongs to this display even while init is still outstanding.
+  signal.addEventListener("abort", () => decoder.close(), { once: true });
+  await new Promise((resolve) => decoder.init(resolve));
+  return decoder;
 }

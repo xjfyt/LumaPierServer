@@ -1,9 +1,13 @@
 //! Serving of embedded static assets (single-binary frontend) and the few
 //! dynamic web routes from `http/controller/web/index.go`.
 
-use std::path::{Component, Path as FsPath, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Component, Path as FsPath, PathBuf},
+};
 
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
@@ -61,13 +65,64 @@ fn respond_html(body: String) -> Response {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "$OUT_DIR/session-gzip"]
+struct SessionGzip;
+
+// Session script names are stable between releases. Revalidate both variants
+// against their own content hash rather than caching by path indefinitely.
+fn session_asset(path: &str, headers: &HeaderMap) -> Option<Response> {
+    let compressed = SessionGzip::get(path)?;
+    let gzip = accepts_gzip(headers);
+    let file = if gzip {
+        compressed
+    } else {
+        Resources::get(&format!("web/{path}"))?
+    };
+    let etag = format!(r#""{}""#, STANDARD.encode(file.metadata.sha256_hash()));
+    let not_modified = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag);
+    let mut response = if not_modified {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let bytes = match file.data {
+            Cow::Borrowed(data) => Bytes::from_static(data),
+            Cow::Owned(data) => Bytes::from(data),
+        };
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let mut response = ([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response();
+        if gzip {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        response
+    };
+    let out = response.headers_mut();
+    out.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    out.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    out.insert(header::ETAG, HeaderValue::from_str(&etag).ok()?);
+    Some(response)
+}
+
 /// Serve `web/<path>` from the embedded Flutter client, with SPA fallback to
 /// `web/index.html`.
-fn embedded_web_asset(path: &str, version: WebClientVersion) -> Response {
+fn embedded_web_asset(path: &str, version: WebClientVersion, headers: &HeaderMap) -> Response {
     let Some(path) = safe_web_asset_path(path) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let path_for_mime = path.to_string_lossy().to_string();
+    if let Some(response) = session_asset(&path_for_mime, headers) {
+        return response;
+    }
     let full = format!("web/{path_for_mime}");
     if let Some(bytes) = Resources::read(&full) {
         if path_for_mime == "index.html" {
@@ -596,12 +651,15 @@ fn looks_like_windows_drive_path(value: &str) -> bool {
     bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
 }
 
-pub(super) fn embedded_guest_asset(path: &str) -> Response {
+pub(super) fn embedded_guest_asset(path: &str, headers: &HeaderMap) -> Response {
     if !matches!(path, "" | "index.html") {
         let Some(path) = safe_web_asset_path(path) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         let path = path.to_string_lossy();
+        if let Some(response) = session_asset(&path, headers) {
+            return response;
+        }
         return match Resources::read(&format!("web/{path}")) {
             Some(bytes) => respond(bytes, &path),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -622,7 +680,7 @@ pub async fn webclient_v1_index(State(state): State<AppState>) -> Response {
     if let Some(entry) = AdminAssets::get("connect/connect.html") {
         return admin_document(entry.data.into_owned(), "connect.html");
     }
-    embedded_web_asset("", WebClientVersion::V1)
+    embedded_web_asset("", WebClientVersion::V1, &HeaderMap::new())
 }
 
 pub async fn webclient_v1_path(
@@ -650,7 +708,7 @@ pub async fn webclient_v1_path(
         }
         return StatusCode::NOT_FOUND.into_response();
     }
-    embedded_web_asset(&path, WebClientVersion::V1)
+    embedded_web_asset(&path, WebClientVersion::V1, &headers)
 }
 
 pub async fn webclient_v2_index(State(state): State<AppState>) -> Response {
@@ -755,7 +813,96 @@ pub async fn admin_path(Path(path): Path<String>, headers: HeaderMap) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use axum::body::to_bytes;
+    use flate2::read::GzDecoder;
+    use std::{collections::HashMap, io::Read};
+
+    #[tokio::test]
+    async fn session_assets_round_trip_across_guest_and_client_routes() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, GZip;q=0.8"),
+        );
+        for path in [
+            "js/dist/index.js",
+            "js/dist/vendor.js",
+            "ogvjs-1.8.6/ogv.js",
+            "yuv-canvas-1.2.6.js",
+            "guest.css",
+        ] {
+            let guest = embedded_guest_asset(path, &headers);
+            let client = embedded_web_asset(path, WebClientVersion::V1, &HeaderMap::new());
+            assert_eq!(guest.status(), StatusCode::OK);
+            assert_eq!(client.status(), StatusCode::OK);
+            assert_eq!(guest.headers()[header::CONTENT_ENCODING], "gzip");
+            assert!(!client.headers().contains_key(header::CONTENT_ENCODING));
+            assert_eq!(
+                guest.headers()[header::CONTENT_TYPE],
+                client.headers()[header::CONTENT_TYPE]
+            );
+            assert_ne!(
+                guest.headers()[header::ETAG],
+                client.headers()[header::ETAG]
+            );
+            for response in [&guest, &client] {
+                assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+                assert_eq!(
+                    response.headers()[header::CACHE_CONTROL],
+                    "private, no-cache"
+                );
+            }
+            let compressed = to_bytes(guest.into_body(), usize::MAX).await.unwrap();
+            let original = to_bytes(client.into_body(), usize::MAX).await.unwrap();
+            assert!(compressed.len() < original.len(), "{path}");
+            let mut decoded = Vec::new();
+            GzDecoder::new(&compressed[..])
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert!(decoded.as_slice() == original.as_ref(), "gzip differs for {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn session_revalidation_only_matches_the_selected_encoding() {
+        let path = "js/dist/index.js";
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        let response = embedded_web_asset(path, WebClientVersion::V1, &headers);
+        let etag = response.headers()[header::ETAG].to_str().unwrap();
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&format!(r#""old", W/{etag}"#)).unwrap(),
+        );
+        let hit = embedded_guest_asset(path, &headers);
+        assert_eq!(hit.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(hit.headers()[header::ETAG], etag);
+        assert_eq!(hit.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(hit.headers()[header::CACHE_CONTROL], "private, no-cache");
+        assert!(to_bytes(hit.into_body(), 0).await.unwrap().is_empty());
+
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0, br"),
+        );
+        let identity = embedded_guest_asset(path, &headers);
+        assert_eq!(identity.status(), StatusCode::OK);
+        assert!(!identity.headers().contains_key(header::CONTENT_ENCODING));
+        assert_ne!(identity.headers()[header::ETAG], etag);
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert_eq!(
+            embedded_guest_asset(path, &headers).status(),
+            StatusCode::NOT_MODIFIED
+        );
+        let page = embedded_guest_asset("index.html", &headers);
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(!page.headers().contains_key(header::ETAG));
+        assert_eq!(
+            embedded_guest_asset("missing.js", &headers).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     #[tokio::test]
     async fn missing_admin_assets_return_not_found_instead_of_spa_html() {

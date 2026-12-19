@@ -110,6 +110,12 @@ body {
 .guest-status:is([data-tone="error"], [data-tone="danger"]) { color: var(--danger); }
 .guest-status[data-tone="warning"] { color: var(--warning); }
 
+#guest-timing {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .guest-display {
   display: flex;
   align-items: center;
