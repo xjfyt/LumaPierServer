@@ -2,7 +2,7 @@
 
 > **状态** — CURRENT · 选型结果与原始调研索引<br>
 > **维护提示** — 按项目维护版本、借鉴方式、改造点、落地模块和复核记录。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
 
 ## 一、来源台账
 
@@ -13,6 +13,8 @@
 | [RustDesk 客户端与开源服务端](projects/rustdesk.md) | 原版兼容、信令基线、上游更新与构建。 |
 | [RustDesk Server Pro](projects/rustdesk-server-pro.md) | 功能清单 P01–P33、菜单与交互、兼容矩阵。 |
 | [CrossDesk](projects/crossdesk.md) | 桌面设备视图、可选预览与协作。 |
+| [TailRemote](projects/tailremote.md) | 首帧分段计时、分发包体积核对。 |
+| [KuKu Remote](projects/kuku-remote.md) | 设备关注、连接路径与首帧确认。 |
 | [CrossDesk Server](projects/crossdesk-server.md) | 后台设备列表、状态墙、运营与维护。 |
 | [dockers-x RustDesk Console](projects/dockers-x-console.md) | 主后端、控制台、数据迁移与管理 API。 |
 | [dockers-x RustDesk Server](projects/dockers-x-server.md) | 配套信令、中继、部署与节点兼容。 |
