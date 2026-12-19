@@ -194,7 +194,9 @@ function startViewer(root: HTMLElement) {
   const connection = new Connection();
   let context: CanvasRenderingContext2D | null = null;
   let video: ReturnType<GuestWindow["YUVCanvas"]["attach"]> | undefined;
-  const pressed = new Set<string>();
+  const pressed = new Map<string, string>();
+  const pointers = new Map<number, { button: number; x: number; y: number }>();
+  let composing = false;
   let displays: DisplayInfo[] = [];
   let screen = 0;
   let requestedScreen: number | undefined;
@@ -215,14 +217,38 @@ function startViewer(root: HTMLElement) {
   note.querySelector("strong")!.textContent = text.connecting;
   note.dataset.pending = "true";
 
-  function end(key: CopyKey) {
+  function releasePointer(id: number, release: boolean) {
+    const held = pointers.get(id);
+    if (!held) return;
+    pointers.delete(id);
+    if (release && active && keyboard) connection.inputMouse(2 | (held.button << 3), held.x, held.y);
+    if (canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+  }
+
+  function clearText() {
+    composing = false;
+    if (textInput) textInput.value = "";
+  }
+
+  function resetInput(release: boolean) {
+    moves.cancel();
+    clearText();
+    // Release before a local transition. A permission notice or remote close
+    // can only clear local state, never send input on the old authorization.
+    for (const id of pointers.keys()) releasePointer(id, release);
+    if (release && active && keyboard) {
+      for (const name of pressed.values()) connection.inputKey(name, false, false, false, false, false, false);
+    }
+    pressed.clear();
+  }
+
+  function end(key: CopyKey, release = false) {
     if (ended) return;
+    resetInput(release);
     ended = true;
     active = false;
-    moves.cancel();
     window.clearTimeout(slowTimer);
     if (timing) timing.hidden = true;
-    pressed.clear();
     connection.close();
     password.value = "";
     passwordForm.hidden = true;
@@ -235,16 +261,14 @@ function startViewer(root: HTMLElement) {
   }
 
   function updateInput() {
-    if (!keyboard) moves.cancel();
+    if (!keyboard) resetInput(false);
     if (!active) return;
     if (textInput) textInput.hidden = !keyboard || !matchMedia("(pointer: coarse)").matches;
     show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
   }
 
   function waitForFrame() {
-    moves.cancel();
-    for (const name of pressed) connection.inputKey(name, false, false, false, false, false, false);
-    pressed.clear();
+    resetInput(true);
     active = false;
     canvas.hidden = true;
     if (textInput) textInput.hidden = true;
@@ -365,7 +389,7 @@ function startViewer(root: HTMLElement) {
     connection.login(password.value);
     password.value = "";
   });
-  disconnect.addEventListener("click", () => end("closed"));
+  disconnect.addEventListener("click", () => end("closed", true));
   document.addEventListener("fullscreenchange", () => {
     moves.cancel();
     fullscreen.textContent = document.fullscreenElement ? text.exit : text.fullscreen;
@@ -383,25 +407,36 @@ function startViewer(root: HTMLElement) {
     connection.switchDisplay(requestedScreen);
   });
 
-  function pointer(event: PointerEvent, type: number) {
+  function pointer(event: PointerEvent, type: 0 | 1 | 2) {
     if (!active || !keyboard) return;
+    const held = pointers.get(event.pointerId);
+    if (type === 2 && !held) return;
     if (type) moves.flush();
     const geometry = displays[screen];
-    if (!geometry) return;
     const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    if (!geometry || !rect.width || !rect.height) {
+      if (type === 2) releasePointer(event.pointerId, true);
+      return;
+    }
     const scale = (position: number, start: number, shown: number, size: number) =>
       Math.round(Math.max(0, Math.min(1, (position - start) / shown)) * Math.max(0, size - 1));
     const x = geometry.x + scale(event.clientX, rect.left, rect.width, geometry.width);
     const y = geometry.y + scale(event.clientY, rect.top, rect.height, geometry.height);
     const modifiers = [event.altKey, event.ctrlKey, event.shiftKey, event.metaKey] as const;
-    const button = event.button === 1 ? 4 : event.button === 2 ? 2 : 1;
+    const button = held?.button ?? (event.button === 1 ? 4 : event.button === 2 ? 2 : 1);
+    if (type === 1) pointers.set(event.pointerId, { button, x, y });
+    else if (type === 2) pointers.delete(event.pointerId);
+    else if (held) { held.x = x; held.y = y; }
     connection.inputMouse(0, x, y, ...modifiers);
     if (type) connection.inputMouse(type | (button << 3), x, y, ...modifiers);
   }
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("pointermove", (event) => {
-    if (active && keyboard) moves.move(event);
+    if (!active || !keyboard) return;
+    // A drag that started outside this display or before revocation has no
+    // matching button-down in this input session.
+    if (event.buttons && !pointers.has(event.pointerId)) return;
+    moves.move(event);
   });
   canvas.addEventListener("pointerdown", (event) => {
     if (!active || !keyboard) return;
@@ -411,7 +446,9 @@ function startViewer(root: HTMLElement) {
     pointer(event, 1);
   });
   canvas.addEventListener("pointerup", (event) => pointer(event, 2));
-  canvas.addEventListener("pointercancel", (event) => pointer(event, 2));
+  for (const type of ["pointercancel", "lostpointercapture"] as const) {
+    canvas.addEventListener(type, (event) => releasePointer(event.pointerId, true));
+  }
   canvas.addEventListener("wheel", (event) => {
     if (!active || !keyboard) return;
     event.preventDefault();
@@ -422,23 +459,26 @@ function startViewer(root: HTMLElement) {
 
   for (const type of ["keydown", "keyup"] as const) {
     canvas.addEventListener(type, (event) => {
-      if (!active || !keyboard || event.isComposing) return;
-      const name = controlKeys[event.key] ||
-        (event.key.length === 1 || /^F([1-9]|1[0-2])$/.test(event.key) ? event.key : "");
+      if (!active || !keyboard) return;
+      const down = type === "keydown";
+      // event.key changes when Shift is released before its letter. Keep
+      // the original name for this physical key until its matching release.
+      const id = event.code && event.code !== "Unidentified" ? event.code : event.key.toLowerCase();
+      let name = pressed.get(id);
+      if (down) {
+        if (event.isComposing || (event.repeat && !name)) return;
+        name ||= controlKeys[event.key] ||
+          (event.key.length === 1 || /^F([1-9]|1[0-2])$/.test(event.key) ? event.key : "");
+      }
       if (!name) return;
       event.preventDefault();
       moves.flush();
-      if (type === "keydown") pressed.add(name);
-      else pressed.delete(name);
-      connection.inputKey(name, type === "keydown", false, event.altKey, event.ctrlKey, event.shiftKey, event.metaKey);
+      if (down) pressed.set(id, name);
+      else pressed.delete(id);
+      connection.inputKey(name, down, false, event.altKey, event.ctrlKey, event.shiftKey, event.metaKey);
     });
   }
-  canvas.addEventListener("blur", () => {
-    moves.cancel();
-    if (!active) return;
-    for (const name of pressed) connection.inputKey(name, false, false, false, false, false, false);
-    pressed.clear();
-  });
+  canvas.addEventListener("blur", () => resetInput(true));
   canvas.addEventListener("paste", (event) => {
     if (!active || !keyboard || !clipboard) return;
     event.preventDefault();
@@ -446,20 +486,52 @@ function startViewer(root: HTMLElement) {
     const value = event.clipboardData?.getData("text");
     if (value) connection.inputString(value);
   });
-  const sendMobileText = (event: Event) => {
-    const field = event.target as HTMLTextAreaElement;
-    if (!active || !keyboard || (event as InputEvent).isComposing) return;
-    moves.flush();
-    if (field.value) connection.inputString(field.value);
-    field.value = "";
-  };
-  textInput?.addEventListener("input", sendMobileText);
-  textInput?.addEventListener("compositionend", sendMobileText);
-  window.addEventListener("blur", moves.cancel);
+  if (textInput) {
+    const ready = () => active && keyboard && !textInput.hidden && document.activeElement === textInput;
+    const sendText = () => {
+      const value = textInput.value;
+      clearText();
+      if (!ready() || !value) return;
+      moves.flush();
+      connection.inputString(value);
+    };
+    textInput.addEventListener("blur", clearText);
+    textInput.addEventListener("paste", event => {
+      if (!ready() || !clipboard) event.preventDefault();
+    });
+    textInput.addEventListener("compositionstart", () => { composing = ready(); });
+    textInput.addEventListener("compositionend", () => {
+      if (composing) sendText();
+      else clearText();
+    });
+    textInput.addEventListener("beforeinput", event => {
+      if (!ready() || (!clipboard && event.inputType === "insertFromPaste")) {
+        event.preventDefault();
+        clearText();
+        return;
+      }
+      if (composing || event.isComposing || textInput.value) return;
+      // A virtual keyboard can issue only beforeinput when the field is empty.
+      if (event.inputType === "deleteContentBackward") {
+        event.preventDefault();
+        moves.flush();
+        connection.inputKey("Backspace", true, false, false, false, false, false);
+        connection.inputKey("Backspace", false, false, false, false, false, false);
+      }
+    });
+    textInput.addEventListener("input", event => {
+      const input = event as InputEvent;
+      if (!ready() || (!clipboard && input.inputType === "insertFromPaste")) return clearText();
+      if (composing || input.isComposing) return;
+      if (input.inputType === "insertCompositionText" || input.inputType === "insertFromComposition") return clearText();
+      sendText();
+    });
+  }
+  window.addEventListener("blur", () => resetInput(true));
   window.addEventListener("resize", moves.cancel);
   document.addEventListener("pointerlockchange", moves.cancel);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) moves.cancel(); });
-  window.addEventListener("pagehide", () => end("closed"), { once: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) resetInput(true); });
+  window.addEventListener("pagehide", () => end("closed", true), { once: true });
 
   const start = async () => {
     await browser.init?.();

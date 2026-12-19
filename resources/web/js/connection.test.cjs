@@ -398,59 +398,68 @@ test("Web and guest viewers enable input only after drawing the selected display
   }
 });
 
+async function inputViewer(path) {
+  const nodes = new Map(), timers = new Map(), sent = [];
+  const clock = { now: 0, reads: 0 }, captures = new Set(), transitions = [];
+  let draw, id = 0;
+  const node = key => {
+    if (!nodes.has(key)) nodes.set(key, {
+      dataset: {}, focus() { document.activeElement = this; }, replaceChildren() {},
+      setPointerCapture(id) { captures.add(id); },
+      hasPointerCapture(id) { return captures.has(id); },
+      releasePointerCapture(id) { captures.delete(id); },
+      querySelector: node, querySelectorAll: () => [],
+      addEventListener(name, callback) { this[name] = callback; },
+    });
+    return nodes.get(key);
+  };
+  const window = Object.assign(node("window"), {
+    YUVCanvas: { attach: () => ({ drawFrame() {} }) },
+    setTimeout(fn, ms) { timers.set(++id, { fn, at: clock.now + ms }); return id; },
+    clearTimeout(key) { timers.delete(key); },
+  });
+  const document = Object.assign(node("document"), { documentElement: { style: {} }, getElementById: node });
+  class Connection {
+    setDraw(callback) { draw = callback; }
+    setMsgbox() {}
+    start() {}
+    switchDisplay() { transitions.push(["switch", sent.length]); }
+    close() { transitions.push(["close", sent.length]); }
+    inputMouse(mask, x, y) { sent.push([mask, x, y]); }
+    inputKey(name, down) { sent.push([name, down]); }
+    inputString(value) { sent.push([value]); }
+  }
+  await loadClient("guest-viewer", {}, {
+    Connection, window, document, location: new URL("http://localhost" + path),
+    navigator: { language: "en" }, Option: class {}, matchMedia: () => ({ matches: true }),
+    sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
+    localStorage: { getItem: key => key === "lumapier.web.session"
+      ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
+    performance: { now: () => clock.now },
+  });
+  const emit = (name, payload) => window.onGlobalEvent(JSON.stringify({ name, ...payload }));
+  const canvas = node("#guest-canvas");
+  canvas.getBoundingClientRect = () => { clock.reads++; return { left: 0, top: 0, width: 1000, height: 100 }; };
+  const event = x => ({ pointerType: "mouse", pointerId: 1, buttons: 0, isPrimary: true,
+    clientX: x, clientY: 20, preventDefault() {} });
+  const move = (x, options) => canvas.pointermove({ ...event(x), ...options });
+  const advance = time => {
+    clock.now = time;
+    for (const [key, timer] of timers) {
+      if (timer.at <= clock.now) { timers.delete(key); timer.fn(); }
+    }
+  };
+  const display = { x: -100, y: 5, width: 1001, height: 101 };
+  emit("peer_info", { displays: JSON.stringify([display, { ...display, x: 100 }]) });
+  move(0);
+  draw({}, clock.now);
+  assert.equal(sent.length, 0);
+  return { node, emit, canvas, event, move, advance, draw, window, document, timers, sent, clock, captures, transitions };
+}
+
 test("Web and guest viewers coalesce only absolute mouse hover and order it before input", async () => {
   for (const path of ["/webclient/viewer.html", "/webguest/"]) {
-    const nodes = new Map(), timers = new Map(), sent = [];
-    let draw, now = 0, id = 0, reads = 0;
-    const node = key => {
-      if (!nodes.has(key)) nodes.set(key, {
-        dataset: {}, focus() {}, setPointerCapture() {}, replaceChildren() {},
-        querySelector: node, querySelectorAll: () => [],
-        addEventListener(name, callback) { this[name] = callback; },
-      });
-      return nodes.get(key);
-    };
-    const window = Object.assign(node("window"), {
-      YUVCanvas: { attach: () => ({ drawFrame() {} }) },
-      setTimeout(fn, ms) { timers.set(++id, { fn, at: now + ms }); return id; },
-      clearTimeout(key) { timers.delete(key); },
-    });
-    const document = Object.assign(node("document"), { documentElement: { style: {} }, getElementById: node });
-    class Connection {
-      setDraw(callback) { draw = callback; }
-      setMsgbox() {}
-      start() {}
-      switchDisplay() {}
-      close() {}
-      inputMouse(mask, x, y) { sent.push([mask, x, y]); }
-      inputKey(name, down) { sent.push([name, down]); }
-      inputString(value) { sent.push([value]); }
-    }
-    await loadClient("guest-viewer", {}, {
-      Connection, window, document, location: new URL("http://localhost" + path),
-      navigator: { language: "en" }, Option: class {}, matchMedia: () => ({}),
-      sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
-      localStorage: { getItem: key => key === "lumapier.web.session"
-        ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
-      performance: { now: () => now },
-    });
-    const emit = (name, payload) => window.onGlobalEvent(JSON.stringify({ name, ...payload }));
-    const canvas = node("#guest-canvas");
-    canvas.getBoundingClientRect = () => { reads++; return { left: 0, top: 0, width: 1000, height: 100 }; };
-    const event = x => ({ pointerType: "mouse", pointerId: 1, buttons: 0, isPrimary: true,
-      clientX: x, clientY: 20, preventDefault() {} });
-    const move = (x, options) => canvas.pointermove({ ...event(x), ...options });
-    const advance = time => {
-      now = time;
-      for (const [key, timer] of timers) {
-        if (timer.at <= now) { timers.delete(key); timer.fn(); }
-      }
-    };
-    const display = { x: -100, y: 5, width: 1001, height: 101 };
-    emit("peer_info", { displays: JSON.stringify([display, { ...display, x: 100 }]) });
-    move(0);
-    draw({}, now);
-    assert.equal(sent.length, 0);
+    const { node, emit, canvas, event, move, advance, draw, window, document, timers, sent, clock } = await inputViewer(path);
 
     // 1000 Hz for one second. Count both layout reads and protocol messages.
     for (let i = 0; i < 1000; i++) {
@@ -459,13 +468,13 @@ test("Web and guest viewers coalesce only absolute mouse hover and order it befo
       assert.ok(timers.size <= 1);
     }
     advance(1000);
-    assert.deepEqual([reads, sent.length, timers.size], [251, 251, 0]);
+    assert.deepEqual([clock.reads, sent.length, timers.size], [251, 251, 0]);
     assert.deepEqual(sent[0], [0, -100, 25]);
     assert.deepEqual(sent.at(-1), [0, 899, 25]);
     sent.length = 0;
     // A busy event loop can deliver a newer position before a due timer runs.
     move(90);
-    now += 5;
+    clock.now += 5;
     move(91);
     advance(1010);
     assert.deepEqual(sent.splice(0), [[0, -9, 25]]);
@@ -487,12 +496,16 @@ test("Web and guest viewers coalesce only absolute mouse hover and order it befo
     move(114); move(115);
     canvas.paste({ ...event(0), clipboardData: { getData: () => "text" } });
     move(116); move(117);
-    node("#guest-text-input").compositionend({ target: { value: "文字" } });
+    const field = node("#guest-text-input");
+    field.focus();
+    field.compositionstart();
+    field.value = "文字";
+    field.compositionend();
     assert.deepEqual(sent.splice(0), [[0, 10, 25], [0, 11, 25], [3, 0, -1], [0, 12, 25],
       [0, 13, 25], ["a", true], ["a", false], [0, 14, 25], [0, 15, 25], ["text"],
       [0, 16, 25], [0, 17, 25], ["文字"]]);
     for (const options of [{ pointerType: "touch" }, { pointerType: "pen" }, { shiftKey: true },
-      { isPrimary: false }, { buttons: 2 }]) {
+      { isPrimary: false }]) {
       move(120); move(121); move(122, options); move(123, options);
       assert.deepEqual(sent.splice(0).map(m => m[1]), [20, 21, 22, 23]);
     }
@@ -511,7 +524,7 @@ test("Web and guest viewers coalesce only absolute mouse hover and order it befo
     }]) {
       move(130); move(131);
       reset();
-      advance(now + 10);
+      advance(clock.now + 10);
       assert.deepEqual(sent.splice(0), [[0, 30, 25]]);
     }
     move(140); move(141);
@@ -519,12 +532,119 @@ test("Web and guest viewers coalesce only absolute mouse hover and order it befo
     node("#guest-display").change();
     emit("switch_display", { display: "1" });
     move(142);
-    draw({}, now);
-    advance(now + 10);
+    draw({}, clock.now);
+    advance(clock.now + 10);
     move(143); move(144);
     window.pagehide();
-    advance(now + 10);
+    advance(clock.now + 10);
     assert.deepEqual(sent, [[0, 40, 25], [0, 243, 25]]);
     assert.equal(timers.size, 0);
+  }
+});
+
+test("Physical releases use the original letter and cannot outlive keyboard permission", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const { canvas, event, emit, sent, window } = await inputViewer(path);
+    const a = { ...event(0), code: "KeyA", key: "a" };
+    const shift = { ...event(0), code: "ShiftLeft", key: "Shift" };
+    canvas.keydown({ ...shift, shiftKey: true });
+    canvas.keydown({ ...a, key: "A", shiftKey: true });
+    canvas.keyup(shift);
+    canvas.keyup(a);
+    canvas.blur();
+    assert.deepEqual(sent.splice(0), [["Shift", true], ["A", true], ["Shift", false], ["A", false]]);
+    canvas.keydown(a);
+    emit("permission", { keyboard: "false" });
+    canvas.keyup(a);
+    canvas.blur();
+    window.blur();
+    emit("permission", { keyboard: "true" });
+    canvas.keydown({ ...a, repeat: true });
+    canvas.keyup(a);
+    assert.deepEqual(sent.splice(0), [["a", true]]);
+    canvas.keydown(a);
+    window.blur();
+    canvas.keyup(a);
+    assert.deepEqual(sent, [["a", true], ["a", false]]);
+  }
+});
+
+test("Drag releases precede display changes and local close, and never replay after revocation", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const { node, canvas, event, emit, draw, move, captures, transitions, sent } = await inputViewer(path);
+    canvas.pointerdown({ ...event(101), button: 2 });
+    move(102, { buttons: 2 });
+    move(103, { buttons: 2 });
+    canvas.pointercancel({ ...event(0), button: -1 });
+    canvas.lostpointercapture(event(0));
+    assert.deepEqual(sent.splice(0), [[0, 1, 25], [17, 1, 25], [0, 2, 25], [0, 3, 25], [18, 3, 25]]);
+    canvas.pointerdown(event(104));
+    emit("permission", { keyboard: "false" });
+    assert.equal(captures.size, 0);
+    canvas.blur();
+    emit("permission", { keyboard: "true" });
+    move(105, { buttons: 1 });
+    canvas.pointerup(event(106));
+    assert.deepEqual(sent.splice(0), [[0, 4, 25], [9, 4, 25]]);
+    canvas.pointerdown(event(110));
+    move(111, { buttons: 1 });
+    node("#guest-display").value = "1";
+    node("#guest-display").change();
+    assert.deepEqual(transitions, [["switch", 4]]);
+    assert.equal(captures.size, 0);
+    emit("switch_display", { display: "1" });
+    draw({}, 20);
+    canvas.pointerup(event(112));
+    assert.deepEqual(sent.splice(0), [[0, 10, 25], [9, 10, 25], [0, 11, 25], [10, 11, 25]]);
+    canvas.pointerdown({ ...event(120), button: 1 });
+    canvas.lostpointercapture(event(120));
+    canvas.pointerup(event(121));
+    assert.deepEqual(sent.splice(0), [[0, 220, 25], [33, 220, 25], [34, 220, 25]]);
+    canvas.pointerdown(event(122));
+    node("#guest-disconnect").click();
+    assert.deepEqual(transitions.at(-1), ["close", 3]);
+    assert.deepEqual(sent, [[0, 222, 25], [9, 222, 25], [10, 222, 25]]);
+  }
+});
+
+test("Soft keyboard discards interrupted composition and sends Backspace on an empty field", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const { node, emit, sent, event } = await inputViewer(path);
+    const field = node("#guest-text-input");
+    const backspace = { ...event(0), inputType: "deleteContentBackward" };
+    field.focus();
+    field.compositionstart();
+    field.value = "暂";
+    field.input({ isComposing: true });
+    field.beforeinput(backspace);
+    emit("permission", { keyboard: "false" });
+    assert.equal(field.value, "");
+    assert.equal(field.hidden, true);
+    field.beforeinput(backspace);
+    emit("permission", { keyboard: "true" });
+    field.focus();
+    field.value = "暂";
+    field.compositionend();
+    field.value = "暂";
+    field.input({ inputType: "insertFromComposition" });
+    assert.equal(field.value, "");
+    assert.deepEqual(sent, []);
+    field.value = "后";
+    field.input({ inputType: "insertText" });
+    field.beforeinput(backspace);
+    assert.deepEqual(sent.splice(0), [["后"], ["Backspace", true], ["Backspace", false]]);
+    emit("permission", { clipboard: "false" });
+    let blocked = false;
+    field.paste({ preventDefault() { blocked = true; } });
+    field.value = "paste";
+    field.input({ inputType: "insertFromPaste" });
+    assert.equal(blocked, true);
+    assert.equal(field.value, "");
+    field.compositionstart();
+    field.value = "中";
+    emit("switch_display", { display: "1" });
+    field.compositionend();
+    assert.equal(field.value, "");
+    assert.deepEqual(sent, []);
   }
 });

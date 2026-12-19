@@ -21,9 +21,17 @@ const [bundle] = await build({
       return source + `
         Connection.prototype.start = async function () {
           window.viewer = this;
-          this._ws = { sendMessage() {}, close() {} };
+          window.sent = [];
+          this._ws = { close() {}, sendMessage(payload) {
+            const wire = message.Message.encode(message.Message.fromPartial(payload)).finish();
+            const { key_event: k, mouse_event: m } = message.Message.decode(wire);
+            if (m && m.mask) window.sent.push(m.mask);
+            if (k) window.sent.push(k.seq || [k.down, k.chr || k.unicode || message.ControlKey[k.control_key]]);
+          } };
           this.loadVideoDecoder();
-          window.onGlobalEvent(JSON.stringify({ name: "peer_info", displays: "[{}]", current_display: "0" }));
+          const screen = { x: 0, y: 0, width: 1280, height: 720 };
+          window.onGlobalEvent(JSON.stringify({ name: "peer_info", current_display: "0",
+            displays: JSON.stringify([screen, { ...screen, x: -1280 }]) }));
         };
       `;
     },
@@ -81,6 +89,7 @@ async function play() {
   const client = window.viewer;
   const canvas = document.getElementById("guest-canvas");
   const draw = client.draw.bind(client);
+  const sendMessage = client._ws.sendMessage;
   const delays = [];
   let native = 0, acks = 0, refreshes = 0, validPixels = true;
   client.draw = (image, receivedAt) => {
@@ -110,18 +119,71 @@ async function play() {
     };
     send();
   });
+  client.draw = draw;
+  client._ws.sendMessage = sendMessage;
   const samples = delays.slice(1).sort((a, b) => a - b);
   const percentile = n => samples[Math.floor(samples.length * n)].toFixed(1);
   return { acks, native, drawn: delays.length, refreshes, validPixels, width: canvas.width, height: canvas.height,
     firstMs: delays[0].toFixed(1), medianMs: percentile(0.50), p95Ms: percentile(0.95) };
 }
 
-async function run(browser, path, mode) {
+async function checkInput(page, mobile) {
+  const sent = () => page.evaluate(() => window.sent.splice(0));
+  const permit = enabled => page.evaluate(enabled =>
+    window.viewer.handleMisc({ permission_info: { permission: 0, enabled } }), enabled);
+  const canvas = page.locator("#guest-canvas");
+  const display = page.locator("#guest-display");
+  const rect = await canvas.boundingBox();
+  const x = Math.floor(rect.x + rect.width / 2), y = Math.floor(rect.y + rect.height / 2);
+  await canvas.focus();
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("KeyA");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("KeyA");
+  await display.focus();
+  assert.deepEqual(await sent(), [[true, "Shift"], [true, 65], [false, "Shift"], [false, 65]]);
+  await canvas.focus();
+  await page.keyboard.down("k");
+  await permit(false);
+  await page.keyboard.up("k");
+  await display.focus();
+  await page.mouse.click(x, y);
+  assert.deepEqual(await sent(), [[true, 107]]);
+  await permit(true);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y + 10, { steps: 3 });
+  await display.selectOption({ value: "1" });
+  await page.mouse.up();
+  assert(await canvas.isHidden());
+  assert.deepEqual(await sent(), [9, 10]);
+  await page.evaluate(() => {
+    window.viewer.handleMisc({ switch_display: { display: 1, x: -1280, y: 0, width: 1280, height: 720 } });
+    window.viewer.handleVideoFrame({ vp9s: { frames: [window.packets[0]] } });
+  });
+  await canvas.waitFor();
+  if (!mobile) return;
+  await page.touchscreen.tap(x, y);
+  assert.deepEqual(await sent(), [9, 10]);
+  const field = page.locator("#guest-text-input");
+  const session = await page.context().newCDPSession(page);
+  await field.focus();
+  await session.send("Input.imeSetComposition", { text: "暂", selectionStart: 1, selectionEnd: 1 });
+  await permit(false);
+  assert.equal(await field.inputValue(), "");
+  await permit(true);
+  await field.focus();
+  await page.keyboard.insertText("后");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await sent(), ["后", [true, "Backspace"], [false, "Backspace"]]);
+}
+
+async function run(browser, path, mode, mobile) {
   const guest = path === "/webguest/";
   const base = guest ? path : "/webclient/";
   const count = ["native", "wasm"].includes(mode) ? 61 : 4;
   const errors = [], assets = [];
-  const page = await browser.newPage({ serviceWorkers: "block", viewport: guest
+  const page = await browser.newPage({ serviceWorkers: "block", isMobile: mobile, hasTouch: mobile, viewport: mobile
     ? { width: 390, height: 844 } : { width: 1280, height: 800 } });
   page.on("pageerror", error => errors.push(error.message));
   await page.context().routeWebSocket("**/*", socket => { errors.push("Unexpected WebSocket"); return socket.close(); });
@@ -149,15 +211,16 @@ async function run(browser, path, mode) {
   const before = await task();
   const result = await page.evaluate(play);
   const taskMs = ((await task() - before) * 1000).toFixed(1);
-  console.log({ path, mode, ...result, deltas: frames.deltas, taskMs, fallbackFiles: assets.length });
   assert.deepEqual([result.acks, result.drawn, result.refreshes], [count, count, 0]);
   assert.deepEqual([result.width, result.height], [1280, 720]);
   assert(result.validPixels);
   assert.equal(result.native, mode === "native" ? count : mode === "late" ? 1 : 0);
   assert.equal(assets.length > 0, mode !== "native");
+  if (count === 61) await checkInput(page, mobile);
   await page.locator("#guest-disconnect").click();
   assert(await page.locator("#guest-canvas").isHidden());
   assert.deepEqual(errors, []);
+  console.log({ path, mode, mobile, ...result, deltas: frames.deltas, taskMs, fallbackFiles: assets.length });
   await page.close();
 }
 
@@ -165,7 +228,10 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 try {
   console.log("Chromium", browser.version());
   for (const path of ["/webguest/", "/webclient/viewer.html"]) {
-    for (const mode of ["native", "wasm", "early", "late", "stall"]) await run(browser, path, mode);
+    for (const mode of ["native", "wasm"]) {
+      for (const mobile of [false, true]) await run(browser, path, mode, mobile);
+    }
+    for (const mode of ["early", "late", "stall"]) await run(browser, path, mode, path === "/webguest/");
   }
 } finally {
   await browser.close();
