@@ -1,9 +1,14 @@
+import { preference } from "./client";
+
 const zh = {
   app: "网页远控", console: "管理控制台", classic: "经典版", help: "使用帮助",
   signIn: "登录", signOut: "退出登录", account: "登录客户端", username: "用户名", password: "密码",
   accountHint: "请使用此服务器上的客户端账号。", authenticator: "验证器动态码", email: "邮箱验证码",
   verify: "验证并登录", close: "关闭", wait: "请稍候", invalid: "请检查账号、密码或验证码后重试。",
   failed: "暂时无法访问服务器，请稍后重试。", expired: "登录已失效，请重新登录。",
+  retry: "重试", storage: "无法使用浏览器存储。请允许此站点保存数据，检查可用空间后重试。",
+  review: "已登录，请核对 ID 后点击“连接”。", clearRecent: "清空记录",
+  confirmClear: "确定清空当前账号在此浏览器中的最近连接记录吗？",
   title: "连接远程设备", hint: "输入对方设备上显示的 ID，发起远程桌面连接。",
   id: "远程 ID", placeholder: "输入远程 ID", connect: "连接", clear: "清空输入",
   invalidId: "请填写有效的设备 ID。带空格的数字可以直接粘贴。",
@@ -24,6 +29,9 @@ const en: Messages = {
   accountHint: "Use your client account on this server.", authenticator: "Authenticator code", email: "Email code",
   verify: "Verify and sign in", close: "Close", wait: "Please wait", invalid: "Check your credentials or verification code and try again.",
   failed: "The server is unavailable. Try again later.", expired: "Your session has expired. Sign in again.",
+  retry: "Retry", storage: "Browser storage is unavailable. Allow site data and check free space, then try again.",
+  review: "Signed in. Check the device ID and select Connect to continue.", clearRecent: "Clear history",
+  confirmClear: "Clear this account’s recent connections in this browser?",
   title: "Connect to a device", hint: "Enter the ID shown on the remote device to request access.",
   id: "Remote ID", placeholder: "Enter remote ID", connect: "Connect", clear: "Clear input",
   invalidId: "Enter a valid device ID. Spaces in numeric IDs are fine.",
@@ -43,6 +51,9 @@ const ru: Messages = {
   accountHint: "Используйте учётную запись клиента на этом сервере.", authenticator: "Код из приложения", email: "Код из письма",
   verify: "Подтвердить и войти", close: "Закрыть", wait: "Подождите", invalid: "Проверьте данные учётной записи или код и повторите попытку.",
   failed: "Сервер недоступен. Повторите попытку позже.", expired: "Сеанс истёк. Войдите снова.",
+  retry: "Повторить", storage: "Хранилище браузера недоступно. Разрешите сайту сохранять данные, проверьте свободное место и повторите попытку.",
+  review: "Вы вошли. Проверьте ID устройства и нажмите «Подключиться».", clearRecent: "Очистить историю",
+  confirmClear: "Очистить историю подключений этой учётной записи в этом браузере?",
   title: "Удалённый доступ", hint: "Введите ID удалённого устройства, чтобы запросить подключение.",
   id: "Удалённый ID", placeholder: "Введите ID", connect: "Подключиться", clear: "Очистить",
   invalidId: "Укажите верный ID устройства. В числовом ID допустимы пробелы.",
@@ -60,6 +71,6 @@ const ru: Messages = {
 export const messages = { "zh-CN": zh, en, ru };
 export type Language = keyof typeof messages;
 export function language(): Language {
-  const lang = (localStorage.getItem("lumapier.language") || navigator.language).toLowerCase();
+  const lang = (preference("language") || navigator.language).toLowerCase();
   return lang.startsWith("zh") ? "zh-CN" : lang.startsWith("ru") ? "ru" : "en";
 }

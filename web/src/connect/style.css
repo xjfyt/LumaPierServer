@@ -103,6 +103,11 @@ p { text-wrap: pretty; }
 .primary svg { font-size: 18px; }
 .primary:focus-visible { outline-offset: 1px; }
 .hero .tip, .hero .error { margin-top: 16px; font-size: 13px; }
+.hero .review {
+  width: min(54%, 495px); margin-top: 14px; color: var(--ink); font-size: 14px;
+  padding: 9px 13px; border-radius: 10px; background: var(--panel);
+}
+.review bdi { display: block; color: var(--accent); overflow-wrap: anywhere; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tip { display: flex; gap: 6px; align-items: center; }
 .tip svg { font-size: 17px; }
 .error { color: var(--error); margin-top: 12px; }
@@ -122,6 +127,7 @@ p { text-wrap: pretty; }
 .empty p { margin-top: 5px; font-size: 14px; }
 .text { color: var(--accent); gap: 5px; margin-top: 8px; min-height: 36px; }
 .text svg { font-size: 16px; }
+.forget { display: flex; margin-left: auto; color: var(--muted); font-size: 13px; }
 .devices { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(280px,100%),1fr)); gap: 14px; margin-top: 18px; }
 .devices.rows { grid-template-columns: 1fr; gap: 6px; }
 .device {
@@ -160,7 +166,7 @@ li::marker { color: var(--accent); font-weight: 650; }
 }
 @media (max-width: 960px) {
   .hero::before { background-size: auto 100%; background-position: right -4vw center; }
-  .hero p, .connect { width: 61%; max-width: 61%; }
+  .hero p, .hero .review, .connect { width: 61%; max-width: 61%; }
   .hero::after { background: linear-gradient(90deg, #eef6ff 8%, #eef6ffea 42%, transparent 82%); }
   .brand span { display: none; }
 }
@@ -181,6 +187,8 @@ li::marker { color: var(--accent); font-weight: 650; }
   .account span { display: none; }
   .login { padding: 7px 10px; }
   .login svg { display: none; }
+  .icon, .switch .icon, .id-input .icon, .text, .login, footer a { min-height: 42px; }
+  .switch .icon, .id-input .icon { width: 38px; }
   main, footer { width: calc(100% - 32px); }
   main { padding-top: 20px; }
   .hero { border-radius: 18px; padding: 24px 20px; }
@@ -195,6 +203,7 @@ li::marker { color: var(--accent); font-weight: 650; }
   .hero p { width: 70%; max-width: none; font-size: 14px; text-wrap: balance; }
   [data-theme="dark"] .hero p:not(.error) { color: #dae9ff; }
   .hero .tip, .hero .error { width: 100%; margin-top: 14px; font-size: 12px; }
+  .hero .review { width: 100%; max-width: none; }
   .connect { width: 100%; max-width: 100%; margin-top: 22px; }
   .id-input { padding-left: 6px; gap: 7px; }
   .id-input input { font-size: 17px; }
@@ -210,7 +219,7 @@ li::marker { color: var(--accent); font-weight: 650; }
   .tabs button { font-size: 14px; gap: 4px; }
   .tabs { gap: 14px; }
   .tools { gap: 2px; }
-  .switch .icon, .tools .icon { width: 30px; }
+  .switch .icon, .tools .icon { width: 36px; }
   .hero .primary svg { display: none; }
   [lang="ru"] .connect { flex-direction: column; align-items: stretch; }
   [lang="ru"] .account span { display: none; }
@@ -222,10 +231,11 @@ li::marker { color: var(--accent); font-weight: 650; }
   .brand strong { font-size: 15px; }
   nav .icon { width: 32px; }
   .id-input > svg { display: none; }
+  .connect { flex-direction: column; align-items: stretch; }
   .hero { padding-inline: 14px; }
   h1 { font-size: 22px; }
   .hero p { width: 71%; }
-  .hero .tip { width: 100%; }
+  .hero .tip, .hero .review { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none; }

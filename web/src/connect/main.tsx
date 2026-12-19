@@ -6,8 +6,9 @@ import {
   ShieldCheck, SignOut, SquaresFour, Sun, UserCircle, X,
 } from "@phosphor-icons/react";
 import {
-  classic, ClientError, clientSession, currentAccount, directory, formatId, normalizeId, pageSize, recentDevices,
-  requestedId, signIn, signOut, type Account, type Challenge, type Device,
+  classic, clearRecent, ClientError, clientSession, currentAccount, directory, formatId, normalizeId,
+  pageSize, preference, prepareConnection, recentDevices, recentKey, requestedId, savePreference,
+  signIn, signOut, StorageError, type Account, type Challenge, type Device,
 } from "./client";
 import { language, messages, type Language, type Messages } from "./messages";
 import "./style.css";
@@ -33,7 +34,8 @@ function Dialog({ text, onLogin, close }: {
       if ("secret" in result) setChallenge(result);
       else onLogin?.(result);
     } catch (reason) {
-      setError(reason instanceof ClientError && reason.status < 500 ? text.invalid : text.failed);
+      setError(reason instanceof StorageError ? text.storage :
+        reason instanceof ClientError && reason.status < 500 ? text.invalid : text.failed);
     } finally {
       setBusy(false);
     }
@@ -62,14 +64,15 @@ function Dialog({ text, onLogin, close }: {
 function App() {
   const [lang, setLang] = useState<Language>(language);
   const text = messages[lang];
-  const [dark, setDark] = useState(() => (localStorage.getItem("lumapier.appearance") ||
+  const [dark, setDark] = useState(() => (preference("appearance") ||
     (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark");
-  const [dialog, setDialog] = useState<"login" | "help">();
+  const [dialog, setDialog] = useState<"login" | "connect" | "help">();
   const [account, setAccount] = useState<Account | null>(null);
   const [checking, setChecking] = useState(true);
   const [id, setId] = useState(() => requestedId(location.hash));
   const [invalid, setInvalid] = useState(false);
-  const [error, setError] = useState<"failed" | "expired">();
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState<"failed" | "expired" | "storage">();
   const [recent, setRecent] = useState(true);
   const [list, setList] = useState(false);
   const [page, setPage] = useState(1);
@@ -77,8 +80,21 @@ function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<"failed" | "storage">();
   const input = useRef<HTMLInputElement>(null);
+  const connectButton = useRef<HTMLButtonElement>(null);
+  const directoryTab = useRef<HTMLButtonElement>(null);
+  const afterLogin = useRef<HTMLButtonElement | null>(null);
+
+  async function checkSession() {
+    setChecking(true);
+    setError(undefined);
+    try { setAccount(await currentAccount()); }
+    catch (reason) {
+      setError(reason instanceof StorageError ? "storage" :
+        reason instanceof ClientError && reason.status === 401 ? "expired" : "failed");
+    } finally { setChecking(false); }
+  }
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -93,9 +109,7 @@ function App() {
     addEventListener("storage", changed);
     addEventListener("pageshow", restore);
     addEventListener("hashchange", reload);
-    currentAccount().then(setAccount).catch((reason) => {
-      setError(reason instanceof ClientError && reason.status === 401 ? "expired" : "failed");
-    }).finally(() => setChecking(false));
+    void checkSession();
     return () => {
       removeEventListener("storage", changed);
       removeEventListener("pageshow", restore);
@@ -104,51 +118,80 @@ function App() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    setLoadFailed(false);
+    // The browser keeps the page inert until the modal leaves the DOM.
+    afterLogin.current?.focus();
+    afterLogin.current = null;
+  }, [account]);
+
+  useEffect(() => {
+    setLoadError(undefined);
     setDevices([]);
     setTotal(0);
     setLoading(false);
     if (!account) return;
     if (recent) {
       setDevices(recentDevices(account.guid));
-      return;
+      const sync = (event: StorageEvent) => {
+        if (event.key === recentKey(account.guid)) setDevices(recentDevices(account.guid));
+      };
+      addEventListener("storage", sync);
+      return () => removeEventListener("storage", sync);
     }
+    const controller = new AbortController();
     setLoading(true);
-    directory(page).then((result) => {
-      if (!active) return;
+    directory(page, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
       if (result.total <= (page - 1) * pageSize && page > 1) setPage(1);
       else { setDevices(result.devices); setTotal(result.total); }
     }).catch((reason) => {
-      if (!active) return;
+      if (controller.signal.aborted) return;
       if (reason instanceof ClientError && reason.status === 401) {
         setAccount(null);
+        setReview(false);
         setError("expired");
-      } else setLoadFailed(true);
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+      } else setLoadError(reason instanceof StorageError ? "storage" : "failed");
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
   }, [account, recent, page, revision]);
 
+  function editId(value: string) {
+    setId(value);
+    setInvalid(false);
+    setReview(false);
+  }
+
   function connect(value: string) {
+    if (unavailable) return;
     const target = normalizeId(value);
     if (!target) { setInvalid(true); input.current?.focus(); return; }
     setId(target);
     setInvalid(false);
-    if (!account) { setDialog("login"); return; }
+    if (!account) { setDialog("connect"); return; }
     try {
-      sessionStorage.setItem("lumapier.connect", JSON.stringify({ id: target, owner: account.guid, lang }));
+      prepareConnection(target, account.guid, lang);
       location.assign("/webclient/viewer.html");
-    } catch { setError("failed"); }
+    } catch (reason) { setError(reason instanceof StorageError ? "storage" : "failed"); }
   }
 
   async function logout() {
     setChecking(true);
-    try { await signOut(); setAccount(null); setId(""); setError(undefined); }
-    catch { setError("failed"); }
+    try { await signOut(); setAccount(null); editId(""); setError(undefined); }
+    catch (reason) { setError(reason instanceof StorageError ? "storage" : "failed"); }
     finally { setChecking(false); }
+  }
+  function forgetRecent() {
+    if (!account || !window.confirm(text.confirmClear)) return;
+    try { clearRecent(account.guid); setDevices([]); }
+    catch { setError("storage"); }
   }
   const appearance = dark ? text.light : text.dark;
   const busy = loading || checking;
+  const checkError = !account && error !== "expired" ? error : undefined;
+  const libraryError = checkError || loadError;
+  const unavailable = checking || checkError === "storage";
+  const targetId = normalizeId(id);
+  const showTarget = review || targetId.length > 12;
+  const refresh = () => setRevision((value) => value + 1);
   return <>
     <header><div className="top">
       <div className="brand"><img src="/webclient/ui/lumapier.svg" alt="" width={34} height={34}/>
@@ -159,18 +202,18 @@ function App() {
         <label className="icon language" title={text.language}><GlobeHemisphereWest/>
           <select aria-label={text.language} value={lang} onChange={(event) => {
             setLang(event.target.value as Language);
-            localStorage.setItem("lumapier.language", event.target.value);
+            savePreference("language", event.target.value);
           }}>
             <option value="zh-CN">简体中文</option><option value="en">English</option><option value="ru">Русский</option>
           </select>
         </label>
         <button className="icon" aria-label={appearance} title={appearance} onClick={() => {
-          setDark(!dark); localStorage.setItem("lumapier.appearance", dark ? "light" : "dark");
+          setDark(!dark); savePreference("appearance", dark ? "light" : "dark");
         }}>{dark ? <Sun/> : <Moon/>}</button>
         <div className="account">
           {account ? <><span title={account.name}>{account.display_name || account.name}</span>
             <button className="icon" title={text.signOut} aria-label={text.signOut} disabled={checking} onClick={logout}><SignOut/></button></>
-            : <button className="login" disabled={checking} onClick={() => setDialog("login")}><UserCircle/>{text.signIn}</button>}
+            : <button className="login" disabled={unavailable} onClick={() => setDialog("login")}><UserCircle/>{text.signIn}</button>}
         </div>
       </nav>
     </div></header>
@@ -181,40 +224,47 @@ function App() {
         <form className="connect" onSubmit={(event) => { event.preventDefault(); connect(id); }}>
           <div className="id-input">
             <Desktop weight="duotone"/>
-            <input ref={input} aria-label={text.id} autoComplete="off" autoCapitalize="off" spellCheck={false}
+            <input ref={input} aria-label={text.id} autoComplete="off" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" spellCheck={false}
               placeholder={text.placeholder} aria-invalid={invalid} aria-describedby={invalid ? "invalid-id" : undefined}
-              onChange={(event) => { setId(event.target.value); setInvalid(false); }} value={id} />
+              onChange={(event) => editId(event.target.value)} value={id} />
             {id && <button className="icon" type="button" aria-label={text.clear} onClick={() => {
-              setId(""); setInvalid(false); input.current?.focus();
+              editId(""); input.current?.focus();
             }}><X/></button>}
           </div>
-          <button className="primary" disabled={checking}>{text.connect}<ArrowRight weight="bold"/></button>
+          <button ref={connectButton} className="primary" disabled={unavailable} aria-describedby={showTarget ? "review-id" : undefined}>
+            {text.connect}<ArrowRight weight="bold"/>
+          </button>
         </form>
+        {showTarget && <p className="review" role={review ? "status" : undefined} id="review-id">
+          {review ? text.review : text.id} <bdi dir="ltr">{formatId(targetId)}</bdi>
+        </p>}
         {invalid ? <p className="error" id="invalid-id" role="alert">{text.invalidId}</p>
           : <p className="tip"><ShieldCheck weight="duotone"/>{text.tip}</p>}
       </section>
-      {error && <p role="alert" className="error">{text[error]}</p>}
+      {error && !checkError && <p role="alert" className="error">{text[error]}</p>}
       <section className="library" aria-label={text.devices}>
         <div className="bar">
           <div className="tabs">
             <button aria-pressed={recent} onClick={() => setRecent(true)}><ClockCounterClockwise/>{text.recent}</button>
-            <button aria-pressed={!recent} onClick={() => { setRecent(false); setPage(1); }}><Devices/>{text.devices}</button>
+            <button ref={directoryTab} aria-pressed={!recent} onClick={() => { setRecent(false); setPage(1); }}><Devices/>{text.devices}</button>
           </div>
           <div className="tools">
             {account && <button className="icon" disabled={busy} aria-label={text.refresh} title={text.refresh}
-              onClick={() => setRevision(revision + 1)}><ArrowClockwise/></button>}
-            {!!devices.length && <div className="switch">
+              onClick={refresh}><ArrowClockwise/></button>}
+            {account && !!devices.length && <div className="switch">
               <button className="icon" aria-label={text.grid} title={text.grid} aria-pressed={!list} onClick={() => setList(false)}><SquaresFour/></button>
               <button className="icon" aria-label={text.list} title={text.list} aria-pressed={list} onClick={() => setList(true)}><List/></button>
             </div>}
           </div>
         </div>
-        {busy || loadFailed || !account || !devices.length ?
+        {busy || libraryError || !account || !devices.length ?
           <div className="empty" role="status">
             {recent ? <MonitorArrowUp weight="duotone"/> : <Devices weight="duotone"/>}
-            <strong>{busy ? text.wait : loadFailed ? text.failed : !account ? text.loggedOut : recent ? text.noRecent : text.noDevices}</strong>
-            {!busy && !loadFailed && <p>{!account ? text.loggedOutHint : recent ? text.noRecentHint : text.noDevicesHint}</p>}
-            {!account && !checking && <button className="text" onClick={() => setDialog("login")}>{text.account}<ArrowRight/></button>}
+            <strong>{busy ? text.wait : libraryError ? text[libraryError] : !account ? text.loggedOut : recent ? text.noRecent : text.noDevices}</strong>
+            {!busy && (libraryError ?
+              <button className="text" onClick={checkError ? checkSession : refresh}><ArrowClockwise/>{text.retry}</button> :
+              <><p>{!account ? text.loggedOutHint : recent ? text.noRecentHint : text.noDevicesHint}</p>
+              {!account && <button className="text" onClick={() => setDialog("login")}>{text.account}<ArrowRight/></button>}</>)}
           </div> :
           <div className={list ? "devices rows" : "devices"}>
             {devices.map((device) => <button key={device.id} className="device" onClick={() => connect(device.id)}>
@@ -223,6 +273,8 @@ function App() {
               <ArrowRight />
             </button>)}
           </div>}
+        {account && recent && !busy && !!devices.length &&
+          <button className="text forget" onClick={forgetRecent}>{text.clearRecent}</button>}
         {!recent && total > pageSize && <div className="pager">
           <button className="icon" disabled={page === 1} aria-label={text.previous} onClick={() => setPage(page - 1)}><CaretLeft/></button>
           <span>{page} / {Math.ceil(total / pageSize)}</span>
@@ -234,9 +286,10 @@ function App() {
       <a href={classic}>{text.classic}<ArrowSquareOut/></a>
       <a href="/_admin/" target="_blank" rel="noopener noreferrer">{text.console}<ArrowSquareOut/></a>
     </footer>
-    {dialog && <Dialog text={text} close={() => setDialog(undefined)} onLogin={dialog === "login" ? (user) => {
+    {dialog && <Dialog text={text} close={() => setDialog(undefined)} onLogin={dialog !== "help" ? (user) => {
+      afterLogin.current = dialog === "connect" ? connectButton.current : directoryTab.current;
       setAccount(user); setDialog(undefined); setError(undefined); setPage(1); setRecent(false);
-      input.current?.focus();
+      setReview(dialog === "connect");
     } : undefined} />}
   </>;
 }
