@@ -2130,21 +2130,52 @@ pub async fn group_delete(
 
 // ---------- device group CRUD ----------
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct DeviceGroupListQuery {
+    page: u64,
+    page_size: u64,
+    name: Option<String>,
+    include_presence: bool,
+}
+
 pub async fn device_group_list(
     State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
     _user: AdminUser,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<DeviceGroupListQuery>,
 ) -> Response {
-    match services::group::device_group_list(
-        &state.db,
-        q.page.unwrap_or(0),
-        q.page_size.unwrap_or(0),
-    )
-    .await
-    {
-        Ok(r) => list_json(r.list, r.page, r.total, r.page_size),
-        Err(e) => resp::fail(101, e.to_string()),
+    let result =
+        services::group::device_group_list(&state.db, q.page, q.page_size, q.name.as_deref()).await;
+    let page = match result {
+        Ok(page) => page,
+        Err(e) => return resp::fail(101, e.to_string()),
+    };
+    if !q.include_presence {
+        return list_json(page.list, page.page, page.total, page.page_size);
     }
+    let as_of = chrono::Utc::now().timestamp();
+    let mut counts =
+        match services::group::device_group_presence(&state.db, &page.list, as_of).await {
+            Ok(counts) => counts,
+            Err(error) => {
+                tracing::warn!(%error, "Could not load device group presence");
+                return resp::fail(101, state.tr(&lang, "OperationFailed"));
+            }
+        };
+    let rows: Vec<_> = page
+        .list
+        .into_iter()
+        .map(|group| {
+            let mut row = json!(group);
+            row["presence"] = json!(counts.remove(&group.id).unwrap_or_default());
+            row
+        })
+        .collect();
+    resp::no_store(resp::success(json!({
+        "list": rows, "page": page.page, "total": page.total,
+        "page_size": page.page_size, "as_of": as_of,
+    })))
 }
 
 pub async fn device_group_detail(

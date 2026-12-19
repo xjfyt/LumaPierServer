@@ -202,9 +202,18 @@ pub async fn device_group_list(
     db: &DatabaseConnection,
     page: u64,
     page_size: u64,
+    name: Option<&str>,
 ) -> Result<DeviceGroupListResult, DbErr> {
     let (page, page_size) = paginate(page, page_size);
-    let q = device_group::Entity::find();
+    let mut q = device_group::Entity::find();
+    if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+        let literal = name
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        let pattern = sea_query::LikeExpr::new(format!("%{literal}%")).escape('!');
+        q = q.filter(device_group::Column::Name.like(pattern));
+    }
     let total = q.clone().count(db).await? as i64;
     let list = q
         .order_by_asc(device_group::Column::Id)
@@ -218,6 +227,59 @@ pub async fn device_group_list(
         page_size: page_size as i64,
         total,
     })
+}
+
+#[derive(Default, FromQueryResult, serde::Serialize)]
+pub(crate) struct GroupPresence {
+    #[serde(skip)]
+    group_id: i32,
+    devices: i64,
+    online_devices: i64,
+    offline_devices: i64,
+    no_heartbeat_devices: i64,
+    stale_devices: i64,
+    disabled_devices: i64,
+}
+
+/// Aggregate only the groups on this page and use the same cutoffs as the device list.
+pub(crate) async fn device_group_presence(
+    db: &DatabaseConnection,
+    groups: &[device_group::Model],
+    as_of: i64,
+) -> Result<std::collections::HashMap<i32, GroupPresence>, DbErr> {
+    use super::{overview::ONLINE_WINDOW_SECONDS, peer::Inspection};
+    use sea_query::{Expr, Func};
+
+    if groups.is_empty() {
+        return Ok(Default::default());
+    }
+    let count = |condition| Func::count(Expr::case(condition, 1).finally(Option::<i32>::None));
+    let online =
+        Condition::all().add(peer::Column::LastOnlineTime.gte(as_of - ONLINE_WINDOW_SECONDS));
+    let rows = peer::Entity::find()
+        .select_only()
+        .column(peer::Column::GroupId)
+        .column_as(peer::Column::RowId.count(), "devices")
+        .expr_as(count(online), "online_devices")
+        .expr_as(
+            count(Inspection::Offline.condition(as_of)),
+            "offline_devices",
+        )
+        .expr_as(
+            count(Inspection::Unreported.condition(as_of)),
+            "no_heartbeat_devices",
+        )
+        .expr_as(count(Inspection::Stale.condition(as_of)), "stale_devices")
+        .expr_as(
+            count(Inspection::Disabled.condition(as_of)),
+            "disabled_devices",
+        )
+        .filter(peer::Column::GroupId.is_in(groups.iter().map(|group| group.id)))
+        .group_by(peer::Column::GroupId)
+        .into_model::<GroupPresence>()
+        .all(db)
+        .await?;
+    Ok(rows.into_iter().map(|row| (row.group_id, row)).collect())
 }
 
 pub async fn device_group_create(

@@ -384,6 +384,79 @@ async fn personal_inventory_finds_the_displayed_alias_and_the_original_device_al
 }
 
 #[tokio::test]
+async fn device_group_presence_is_opt_in_and_only_counts_matching_groups() {
+    let state = fixture().await;
+    let now = chrono::Utc::now().timestamp();
+    state
+        .db
+        .execute_unprepared(&format!(
+            "INSERT INTO device_groups (id, name) VALUES
+             (1, 'Lab!_100% West'), (2, 'Other'), (3, 'LabXa100z East');
+         INSERT INTO peers (id, group_id, last_online_time, status) VALUES
+             ('live', 1, {now}, 1), ('offline', 1, {}, 1), ('stale', 1, 1, 2),
+             ('missing', 1, 0, 1), ('other', 2, {now}, 2)",
+            now - 3600
+        ))
+        .await
+        .unwrap();
+    let path = "/api/admin/device_group/list";
+    let url = format!("{path}?include_presence=true&name=Lab");
+    let (_, denied) = json_request(&state, "GET", &url, Value::Null, Some("token-2")).await;
+    assert_eq!(denied["code"], crate::http::response::CODE_NO_ACCESS);
+    let admin = Some("token-3");
+    let (_, body) = json_request(&state, "GET", &url, Value::Null, admin).await;
+    let page = &body["data"];
+    assert_eq!(page["total"], 2, "{body}");
+    assert!(page["as_of"].as_i64().is_some_and(|at| at >= now));
+    assert_eq!(page["list"][0]["id"], 1);
+    assert_eq!(
+        page["list"][0]["presence"],
+        json!({
+            "devices":4, "online_devices":1, "offline_devices":2,
+            "no_heartbeat_devices":1, "stale_devices":1, "disabled_devices":1
+        })
+    );
+    let next = format!("{url}&page=2&page_size=1");
+    let (_, body) = json_request(&state, "GET", &next, Value::Null, admin).await;
+    assert_eq!(body["data"]["total"], 2);
+    let empty = &body["data"]["list"][0];
+    assert_eq!(empty["id"], 3);
+    assert_eq!(
+        empty["presence"],
+        json!({
+            "devices":0, "online_devices":0, "offline_devices":0,
+            "no_heartbeat_devices":0, "stale_devices":0, "disabled_devices":0
+        })
+    );
+
+    // Legacy selectors and empty result pages must not query peers.
+    state
+        .db
+        .execute_unprepared("DROP TABLE peers")
+        .await
+        .unwrap();
+    for (suffix, total) in [
+        ("", 3),
+        ("?name=%20&include_presence=false", 3),
+        ("?name=%20%25%20", 1),
+        ("?name=_", 1),
+        ("?name=%21", 1),
+    ] {
+        let url = format!("{path}{suffix}");
+        let (_, body) = json_request(&state, "GET", &url, Value::Null, admin).await;
+        assert_eq!(body["data"]["total"], total, "{url}: {body}");
+        assert!(body["data"].get("as_of").is_none());
+        assert!(body["data"]["list"][0].get("presence").is_none());
+    }
+    let missing = format!("{path}?include_presence=true&name=absent");
+    let (_, body) = json_request(&state, "GET", &missing, Value::Null, admin).await;
+    assert_eq!(body["data"]["list"], json!([]));
+    assert!(body["data"]["as_of"].is_i64());
+    let (_, failed) = json_request(&state, "GET", &url, Value::Null, admin).await;
+    assert_eq!(failed["code"], 101);
+}
+
+#[tokio::test]
 async fn script_device_pages_preserve_literal_filters_and_unassigned_devices() {
     let state = fixture().await;
     script(&state, "POST", USERS, json!({"name":"Team"})).await;
