@@ -1,7 +1,7 @@
 import Websock from "./websock";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
-import { loadVp9 } from "./codec";
+import { loadVp9, nativeVp9 } from "./codec";
 import * as sha256 from "fast-sha256";
 import * as globals from "./globals";
 import { decompress, mapKey, sleep } from "./common";
@@ -9,6 +9,8 @@ import { connectGuest, guestMode, webLaunch, webViewer } from "./guest";
 
 const PORT = 21116;
 const HOST = location.hostname;
+const MAX_VIDEO_BATCHES = 4;
+const MAX_PACKETS_PER_BATCH = 32;
 //根据协议设置为ws或wss
 const SCHEMA=location.protocol=="https:"?"wss://":"ws://";
 const WS_HOST_PATHS = {
@@ -17,7 +19,9 @@ const WS_HOST_PATHS = {
 };
 
 type MsgboxCallback = (type: string, title: string, text: string) => void;
-type DrawCallback = (data: Uint8Array, receivedAt: number) => void;
+type DrawFrame = Uint8Array | { nativeFrame: CanvasImageSource & { displayWidth: number; displayHeight: number } };
+type DrawCallback = (data: DrawFrame, receivedAt: number) => void;
+type DecodeBatch = (frames: message.VP9[], done: (frame?: DrawFrame) => void) => void;
 //const cursorCanvas = document.createElement("canvas");
 
 export default class Connection {
@@ -30,14 +34,16 @@ export default class Connection {
   _peerInfo: message.PeerInfo | undefined;
   private closed = false;
   private video?: AbortController;
-  private pendingVideo?: { frame: message.VideoFrame; receivedAt: number };
+  private videoQueue: { frames: message.VP9[]; receivedAt: number }[] = [];
+  private decodeBatch?: DecodeBatch;
+  private videoTimeout?: ReturnType<typeof setTimeout>;
+  private useWasm = !guestMode && !webViewer;
   private needsKeyframe = false;
+  private refreshAfter = 0;
   private firstDraw = true;
-  _videoDecoder: any;
   _password: Uint8Array | undefined;
   _guestServerKey: string | undefined;
   _options: any;
-  _videoTestSpeed: number[];
   private readonly _shiftedLetters = new Set<string>();
   //_cursors: { [name: number]: any };
 
@@ -45,7 +51,6 @@ export default class Connection {
     this._msgbox = globals.msgbox;
     this._draw = globals.draw;
     this._id = "";
-    this._videoTestSpeed = [0, 0];
     //this._cursors = {};
   }
 
@@ -477,56 +482,90 @@ export default class Connection {
   }
 
   handleVideoFrame(vf: message.VideoFrame, receivedAt = performance.now()) {
-    const signal = this.video?.signal;
-    if (!signal || signal.aborted) return;
-    if (vf.vp9s) {
-      const dec = this._videoDecoder;
-      if (!dec) {
-        // Keep only the first batch. Never block disconnect or switch-display messages.
-        if (!this.pendingVideo) {
-          this.pendingVideo = { frame: vf, receivedAt };
-        } else {
-          this.needsKeyframe = true;
-          this.sendVideoReceived();
-        }
-        return;
-      }
-      var tm = new Date().getTime();
-      var i = 0;
-      const n = vf.vp9s?.frames.length;
-      vf.vp9s.frames.forEach((f) => {
-        dec.processFrame(f.data.slice(0).buffer, (ok: any) => {
-          if (signal.aborted) return;
-          i++;
-          if (i == n) this.sendVideoReceived();
-          if (ok && dec.frameBuffer && n == i) {
-            try {
-              this.draw(dec.frameBuffer, receivedAt);
-            } catch {
-              this.videoError();
-              return;
-            }
-            if (this.firstDraw) {
-              this.firstDraw = false;
-              this.msgbox("", "", "");
-            }
-            const now = new Date().getTime();
-            var elapsed = now - tm;
-            this._videoTestSpeed[1] += elapsed;
-            this._videoTestSpeed[0] += 1;
-            if (this._videoTestSpeed[0] >= 30) {
-              console.log(
-                "video decoder: " +
-                  parseInt(
-                    "" + this._videoTestSpeed[1] / this._videoTestSpeed[0]
-                  )
-              );
-              this._videoTestSpeed = [0, 0];
-            }
-          }
-        });
-      });
+    const frames = vf.vp9s?.frames;
+    if (!this.video || !frames) return;
+    // A sender normally waits for video_received. Bound bursts without ever
+    // presenting deltas across a gap in the reference chain.
+    if (!frames.length || frames.length > MAX_PACKETS_PER_BATCH ||
+        this.videoQueue.length >= (this.decodeBatch ? MAX_VIDEO_BATCHES : 1) ||
+        (this.needsKeyframe && !frames[0].key)) {
+      this.needsKeyframe = true;
+      this.refreshAfterGap();
+      this.sendVideoReceived();
+      return;
     }
+    this.needsKeyframe = false;
+    this.refreshAfter = 0;
+    this.videoQueue.push({ frames, receivedAt });
+    if (this.videoQueue.length === 1) this.decodeNext();
+  }
+
+  private refreshAfterGap() {
+    // Wait for a free slot so the replacement keyframe itself can be queued.
+    if (!this.needsKeyframe || !this.decodeBatch || this.videoQueue.length >= MAX_VIDEO_BATCHES) return;
+    const now = performance.now();
+    if (now < this.refreshAfter) return;
+    this.refreshAfter = now + 1000;
+    this.refresh();
+  }
+
+  private decodeNext() {
+    const signal = this.video?.signal;
+    const batch = this.videoQueue[0];
+    if (!signal || !batch || !this.decodeBatch || this.videoTimeout !== undefined) return;
+    const fail = () => {
+      if (signal.aborted) return;
+      if (this.useWasm) this.videoError();
+      else this.fallbackVideo();
+    };
+    this.videoTimeout = setTimeout(fail, this.useWasm ? 15000 : 2000);
+    try {
+      this.decodeBatch(batch.frames, (frame) => {
+        if (signal.aborted || this.videoQueue[0] !== batch) return;
+        clearTimeout(this.videoTimeout);
+        this.videoTimeout = undefined;
+        if (frame) {
+          try {
+            this.draw(frame, batch.receivedAt);
+          } catch {
+            fail();
+            return;
+          }
+          if (this.firstDraw) {
+            this.firstDraw = false;
+            this.msgbox("", "", "");
+          }
+        }
+        this.videoQueue.shift();
+        if (!frame) this.skipToKeyframe();
+        this.refreshAfterGap();
+        this.sendVideoReceived();
+        this.decodeNext();
+      });
+    } catch {
+      fail();
+    }
+  }
+
+  private skipToKeyframe() {
+    while (this.videoQueue.length && !this.videoQueue[0].frames[0].key) {
+      this.videoQueue.shift();
+      this.sendVideoReceived();
+    }
+    if (!this.videoQueue.length) this.needsKeyframe = true;
+  }
+
+  private fallbackVideo() {
+    // Keep the pending keyframe and all of its dependent packets, including
+    // their original receive times. Never replay an already displayed frame.
+    const queue = this.videoQueue;
+    const needsKeyframe = this.needsKeyframe;
+    const lostReferences = !this.firstDraw;
+    this.useWasm = true;
+    void this.loadVideoDecoder();
+    this.videoQueue = queue;
+    this.needsKeyframe = needsKeyframe;
+    if (queue.length || lostReferences) this.skipToKeyframe();
   }
 
   handlePeerInfo(pi: message.PeerInfo) {
@@ -805,10 +844,13 @@ export default class Connection {
 
   private resetVideo() {
     this.video?.abort();
+    clearTimeout(this.videoTimeout);
+    this.videoTimeout = undefined;
     this.video = undefined;
-    this._videoDecoder = undefined;
-    this.pendingVideo = undefined;
+    this.decodeBatch = undefined;
+    this.videoQueue = [];
     this.needsKeyframe = false;
+    this.refreshAfter = 0;
     this.firstDraw = true;
   }
 
@@ -822,18 +864,32 @@ export default class Connection {
     this.resetVideo();
     this.video = new AbortController();
     const { signal } = this.video;
+    if (!this.useWasm) {
+      this.decodeBatch = nativeVp9(signal, () => {
+        if (!signal.aborted && !this.useWasm) this.fallbackVideo();
+      });
+      if (this.decodeBatch) return;
+      this.useWasm = true;
+    }
     const timeout = setTimeout(() => {
-      if (!signal.aborted && !this._videoDecoder) this.videoError();
+      if (!signal.aborted && !this.decodeBatch) this.videoError();
     }, 15000);
     signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     try {
-      const decoder = await loadVp9(signal);
+      const decoder = await loadVp9(signal, guestMode || webViewer);
       if (signal.aborted) return;
-      this._videoDecoder = decoder;
-      const pending = this.pendingVideo;
-      this.pendingVideo = undefined;
-      if (pending) this.handleVideoFrame(pending.frame, pending.receivedAt);
-      if (this.needsKeyframe) this.refresh();
+      this.decodeBatch = (frames, done) => {
+        let pending = frames.length;
+        for (const frame of frames) {
+          // OGV transfers the buffer to its worker. Do not detach a shared
+          // protobuf message when it contains several encoded frames.
+          decoder.processFrame(frame.data.slice().buffer, (ok: boolean) => {
+            if (!signal.aborted && --pending === 0) done(ok ? decoder.frameBuffer : undefined);
+          });
+        }
+      };
+      this.refreshAfterGap();
+      this.decodeNext();
     } catch {
       if (!signal.aborted) this.videoError();
     } finally {

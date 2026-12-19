@@ -83,6 +83,148 @@ test("Login retries preserve a nonzero, exactly encoded session ID", async () =>
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const video = { vp9s: { frames: [{ data: new Uint8Array([1]), key: true }] } };
+const delta = { vp9s: { frames: [{ data: new Uint8Array([2]), key: false }] } };
+
+async function viewerDecoder(path = "/webguest/") {
+  const instances = [], timers = new Map(), drawn = [], sent = [], wasm = [];
+  const window = {
+    VideoDecoder: class {
+      constructor(callbacks) {
+        this.callbacks = callbacks;
+        this.chunks = [];
+        this.closed = 0;
+        instances.push(this);
+      }
+      configure(config) { this.config = config; }
+      decode(chunk) { this.chunks.push(chunk); }
+      emit(index) {
+        let released = 0;
+        this.callbacks.output({ timestamp: this.chunks[index].timestamp, close() { released++; } });
+        assert.equal(released, 1);
+      }
+      close() { this.closed++; }
+    },
+    EncodedVideoChunk: class { constructor(init) { Object.assign(this, init); } },
+    OGVLoader: { loadClass(_, resolve) {
+      resolve(async () => ({
+        init(ready) { ready(); },
+        processFrame(buffer, done) { wasm.push(new Uint8Array(buffer)[0]); done(true); },
+        frameBuffer: "wasm",
+        close() {},
+      }));
+    } },
+    YUVCanvas: {},
+  };
+  const { Client } = await loadClient("connection", { msgbox() {}, pushEvent() {} }, {
+    window, location: new URL("http://localhost" + path),
+    setTimeout(callback, ms) { timers.set(callback, ms); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+  });
+  const client = new Client();
+  client._ws = { sendMessage: ({ misc }) => sent.push(misc), close() {} };
+  client.setDraw((image, time) => drawn.push([image.nativeFrame?.timestamp ?? image, time]));
+  await client.loadVideoDecoder();
+  const counts = () => [sent.filter(m => m.video_received).length, sent.filter(m => m.refresh_video).length];
+  return { client, instances, drawn, timers, counts, wasm };
+}
+
+test("Native VP9 decodes each packet in order, draws only the final output and frees stale frames", async () => {
+  for (const path of ["/webguest/", "/webclient/viewer.html"]) {
+    const { client, instances, drawn, timers, counts, wasm } = await viewerDecoder(path);
+    const [first] = instances;
+    assert.equal(first.config.optimizeForLatency, true);
+    client.handleVideoFrame({ vp9s: { frames: [...video.vp9s.frames, ...delta.vp9s.frames] } }, 12);
+    client.handleVideoFrame(delta, 13);
+    assert.deepEqual(first.chunks.map(c => c.type), ["key", "delta"]);
+    assert.equal(first.chunks[0].data, video.vp9s.frames[0].data);
+    first.emit(0);
+    assert.deepEqual(drawn, []);
+    first.emit(1);
+    assert.equal(first.chunks.length, 3);
+    client.handleMisc({ switch_display: { display: 1 } });
+    first.emit(2);
+    first.callbacks.error();
+    const second = instances[1];
+    client.handleVideoFrame(video, 16);
+    second.emit(0);
+    client.handleVideoFrame(delta);
+    client.close();
+    second.emit(1);
+    assert.deepEqual(drawn, [[2, 12], [1, 16]]);
+    assert.deepEqual(counts(), [2, 0]);
+    assert.deepEqual(wasm, []);
+    assert.deepEqual(instances.map(d => d.closed), [1, 1]);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("A stalled native decoder replays its pending keyframe and dependent packets once in WASM", async () => {
+  const { client, instances: [decoder], drawn, timers, counts, wasm } = await viewerDecoder();
+  client.handleVideoFrame(video, 17);
+  client.handleVideoFrame(delta, 19);
+  const [[timeout, ms]] = timers;
+  assert.equal(ms, 2000);
+  timeout();
+  decoder.emit(0);
+  decoder.callbacks.error();
+  await tick();
+  assert.deepEqual(wasm, [1, 2]);
+  assert.deepEqual(drawn, [["wasm", 17], ["wasm", 19]]);
+  assert.deepEqual(counts(), [2, 0]);
+  assert.equal(decoder.closed, 1);
+  assert.equal(timers.size, 0);
+  client.close();
+});
+
+test("Mid-stream native failure waits for a new keyframe before resuming in WASM", async () => {
+  const { client, instances: [decoder], drawn, counts, wasm } = await viewerDecoder();
+  client.handleVideoFrame(video, 1);
+  decoder.emit(0);
+  client.handleVideoFrame(delta, 2);
+  decoder.callbacks.error();
+  await tick();
+  client.handleVideoFrame(delta, 3);
+  assert.deepEqual(counts(), [3, 1]);
+  assert.deepEqual(wasm, []);
+  client.handleVideoFrame(video, 4);
+  client.handleVideoFrame(delta, 5);
+  assert.deepEqual(wasm, [1, 2]);
+  assert.deepEqual(drawn, [[1, 1], ["wasm", 4], ["wasm", 5]]);
+  assert.deepEqual(counts(), [5, 1]);
+  client.close();
+});
+
+test("An asynchronous decoder failure between batches cannot reuse lost references", async () => {
+  const { client, instances: [decoder], drawn, counts, wasm } = await viewerDecoder();
+  client.handleVideoFrame(video, 1);
+  decoder.emit(0);
+  decoder.callbacks.error();
+  await tick();
+  assert.deepEqual(counts(), [1, 1]);
+  client.handleVideoFrame(delta, 2);
+  client.handleVideoFrame(video, 3);
+  assert.deepEqual(wasm, [1]);
+  assert.deepEqual(drawn, [[1, 1], ["wasm", 3]]);
+  assert.deepEqual(counts(), [3, 1]);
+  client.close();
+});
+
+test("A stalled viewer bounds the queue, acknowledges excess batches and refreshes once a slot opens", async () => {
+  const { client, instances: [decoder], drawn, counts } = await viewerDecoder();
+  client.handleVideoFrame(video, 1);
+  for (let time = 2; time <= 50; time++) client.handleVideoFrame(delta, time);
+  assert.equal(decoder.chunks.length, 1);
+  assert.deepEqual(counts(), [46, 0]);
+  for (let index = 0; index < 4; index++) decoder.emit(index);
+  client.handleVideoFrame(delta, 51);
+  assert.deepEqual(counts(), [51, 1]);
+  assert.equal(decoder.chunks.length, 4);
+  client.handleVideoFrame(video, 52);
+  decoder.emit(4);
+  assert.deepEqual(drawn.map(([, time]) => time), [1, 2, 3, 4, 52]);
+  assert.deepEqual(counts(), [52, 1]);
+  client.close();
+});
 
 test("VP9 cold start buffers one batch, requests a refresh after overflow and releases on close", async () => {
   const sent = [], drawn = [];
@@ -253,5 +395,136 @@ test("Web and guest viewers enable input only after drawing the selected display
     draw("closed", 51);
     assert.deepEqual(draws, ["A", "A refreshed", "B"]);
     assert.deepEqual(keys, ["a", "a"]);
+  }
+});
+
+test("Web and guest viewers coalesce only absolute mouse hover and order it before input", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const nodes = new Map(), timers = new Map(), sent = [];
+    let draw, now = 0, id = 0, reads = 0;
+    const node = key => {
+      if (!nodes.has(key)) nodes.set(key, {
+        dataset: {}, focus() {}, setPointerCapture() {}, replaceChildren() {},
+        querySelector: node, querySelectorAll: () => [],
+        addEventListener(name, callback) { this[name] = callback; },
+      });
+      return nodes.get(key);
+    };
+    const window = Object.assign(node("window"), {
+      YUVCanvas: { attach: () => ({ drawFrame() {} }) },
+      setTimeout(fn, ms) { timers.set(++id, { fn, at: now + ms }); return id; },
+      clearTimeout(key) { timers.delete(key); },
+    });
+    const document = Object.assign(node("document"), { documentElement: { style: {} }, getElementById: node });
+    class Connection {
+      setDraw(callback) { draw = callback; }
+      setMsgbox() {}
+      start() {}
+      switchDisplay() {}
+      close() {}
+      inputMouse(mask, x, y) { sent.push([mask, x, y]); }
+      inputKey(name, down) { sent.push([name, down]); }
+      inputString(value) { sent.push([value]); }
+    }
+    await loadClient("guest-viewer", {}, {
+      Connection, window, document, location: new URL("http://localhost" + path),
+      navigator: { language: "en" }, Option: class {}, matchMedia: () => ({}),
+      sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
+      localStorage: { getItem: key => key === "lumapier.web.session"
+        ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
+      performance: { now: () => now },
+    });
+    const emit = (name, payload) => window.onGlobalEvent(JSON.stringify({ name, ...payload }));
+    const canvas = node("#guest-canvas");
+    canvas.getBoundingClientRect = () => { reads++; return { left: 0, top: 0, width: 1000, height: 100 }; };
+    const event = x => ({ pointerType: "mouse", pointerId: 1, buttons: 0, isPrimary: true,
+      clientX: x, clientY: 20, preventDefault() {} });
+    const move = (x, options) => canvas.pointermove({ ...event(x), ...options });
+    const advance = time => {
+      now = time;
+      for (const [key, timer] of timers) {
+        if (timer.at <= now) { timers.delete(key); timer.fn(); }
+      }
+    };
+    const display = { x: -100, y: 5, width: 1001, height: 101 };
+    emit("peer_info", { displays: JSON.stringify([display, { ...display, x: 100 }]) });
+    move(0);
+    draw({}, now);
+    assert.equal(sent.length, 0);
+
+    // 1000 Hz for one second. Count both layout reads and protocol messages.
+    for (let i = 0; i < 1000; i++) {
+      advance(i);
+      move(i);
+      assert.ok(timers.size <= 1);
+    }
+    advance(1000);
+    assert.deepEqual([reads, sent.length, timers.size], [251, 251, 0]);
+    assert.deepEqual(sent[0], [0, -100, 25]);
+    assert.deepEqual(sent.at(-1), [0, 899, 25]);
+    sent.length = 0;
+    // A busy event loop can deliver a newer position before a due timer runs.
+    move(90);
+    now += 5;
+    move(91);
+    advance(1010);
+    assert.deepEqual(sent.splice(0), [[0, -9, 25]]);
+    move(100);
+    move(101);
+    move(102);
+    assert.deepEqual(sent, [[0, 0, 25]]);
+    canvas.pointerdown(event(103));
+    move(104, { buttons: 1 });
+    move(105, { buttons: 1 });
+    canvas.pointerup(event(106));
+    assert.deepEqual(sent.splice(0), [[0, 0, 25], [0, 2, 25], [0, 3, 25], [9, 3, 25],
+      [0, 4, 25], [0, 5, 25], [0, 6, 25], [10, 6, 25]]);
+    move(110); move(111);
+    canvas.wheel({ ...event(0), deltaY: 1 });
+    move(112); move(113);
+    canvas.keydown({ ...event(0), key: "a" });
+    canvas.keyup({ ...event(0), key: "a" });
+    move(114); move(115);
+    canvas.paste({ ...event(0), clipboardData: { getData: () => "text" } });
+    move(116); move(117);
+    node("#guest-text-input").compositionend({ target: { value: "文字" } });
+    assert.deepEqual(sent.splice(0), [[0, 10, 25], [0, 11, 25], [3, 0, -1], [0, 12, 25],
+      [0, 13, 25], ["a", true], ["a", false], [0, 14, 25], [0, 15, 25], ["text"],
+      [0, 16, 25], [0, 17, 25], ["文字"]]);
+    for (const options of [{ pointerType: "touch" }, { pointerType: "pen" }, { shiftKey: true },
+      { isPrimary: false }, { buttons: 2 }]) {
+      move(120); move(121); move(122, options); move(123, options);
+      assert.deepEqual(sent.splice(0).map(m => m[1]), [20, 21, 22, 23]);
+    }
+    document.pointerLockElement = canvas;
+    move(124); move(125);
+    document.pointerLockElement = null;
+    assert.deepEqual(sent.splice(0).map(m => m[1]), [24, 25]);
+    for (const reset of [canvas.blur, window.blur, window.resize, document.pointerlockchange, () => {
+      document.hidden = true;
+      document.visibilitychange();
+      document.hidden = false;
+    }, () => {
+      emit("permission", { keyboard: "false" });
+      move(132);
+      emit("permission", { keyboard: "true" });
+    }]) {
+      move(130); move(131);
+      reset();
+      advance(now + 10);
+      assert.deepEqual(sent.splice(0), [[0, 30, 25]]);
+    }
+    move(140); move(141);
+    node("#guest-display").value = "1";
+    node("#guest-display").change();
+    emit("switch_display", { display: "1" });
+    move(142);
+    draw({}, now);
+    advance(now + 10);
+    move(143); move(144);
+    window.pagehide();
+    advance(now + 10);
+    assert.deepEqual(sent, [[0, 40, 25], [0, 243, 25]]);
+    assert.equal(timers.size, 0);
   }
 });

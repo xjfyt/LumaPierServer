@@ -65,6 +65,17 @@ jobs:
           while IFS= read -r file; do
             git show ":./$file" | cmp - "$build/$file"
           done < "$build/tracked"
+          echo "WEB_BUILD=$build" >> "$GITHUB_ENV"
+
+      - name: Play synthetic VP9 in Chrome and verify WebCodecs and WASM recovery
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix tools/console-smoke --ignore-scripts --no-audit --no-fund
+          CHROME_BIN=$(command -v google-chrome)
+          export CHROME_BIN
+          node tools/console-smoke/viewer-vp9.mjs "$WEB_BUILD"
 
       - name: Test and build the console UI
         shell: bash

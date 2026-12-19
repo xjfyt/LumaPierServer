@@ -20,9 +20,31 @@
 | `assets/fonts/NotoSansSC-Regular.otf` | `a2b93e6c2db05d6bbbf6f27d413ec73269735b7b679019c8a5aa9670ff0ffbf2` |
 | `assets/fonts/NotoSansSC-LICENSE.txt` | `6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2` |
 
+本仓库构建的会话脚本按 Git 的 LF 文件内容校验。缓存标识为 `lumapier-0.1.0-5`，独立于发行标签。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `js/dist/index.js` | `1d74a44ddaf8e364a218eec2f2c64a76daac721df0dfa91339b17e85b1988d61` |
+| `js/dist/vendor.js` | `bf769604079186d86e2f8f854da1642ae53fc7cdc7c9af91fdafab52ec8f42e5` |
+
 ## 三、更新与验证
 
 1. 刷新上游 Flutter 编译产物时，保留 `main.dart.js` 对本地 CanvasKit 和字体的引用。当前编译包仅启用本地简中字体回退，其他文字中未被本地字体覆盖的字符可能显示为方框。
 2. 保留入口中移除 Firebase 初始化、页面统计及公共服务器延迟探测的改动。服务地址优先使用显式配置，未配置时默认使用本站主机。
-3. 将 `js/` 复制到仓库外的空目录，用 Node.js 24 依次执行 `npm ci --ignore-scripts`、`node --test connection.test.cjs` 和 `npm run build`。对比并同步 `dist/` 里的运行脚本，在 `flutter_service_worker.js` 中按 Git 的 LF 文件内容更新已有条目的 MD5，在 `index.html` 中递增缓存版本。请勿把依赖目录嵌入服务端。
+3. 将 `js/` 复制到仓库外的空目录，用 Node.js 24 依次执行 `npm ci --ignore-scripts`、`node --test connection.test.cjs` 和 `npm run build`。对比并同步 `dist/` 里的运行脚本及上表校验值，在 `index.html` 和 `guest.html` 中同步递增缓存版本，最后在 `flutter_service_worker.js` 中按 Git 的 LF 文件内容更新已有条目的 MD5。请勿把依赖目录嵌入服务端。
 4. 在空白浏览器环境中仅允许本站 HTTP 流量，打开 `/webclient/`，核对首帧能看到远程 ID 输入框。检查控制台无加载异常，且打开空白入口时没有外部请求或 WebSocket 连接。
+5. 保留上一版经典入口的 Service Worker 和旧脚本缓存，再加载新版普通会话与访客入口。两者都应请求带新版本号的 `js/dist/index.js`。访问 `/webclient/index.html` 后检查新 Service Worker 已激活，旧脚本不再命中。
+
+## 四、网页会话与本机复验
+
+普通会话 `/webclient/viewer.html` 和访客会话 `/webguest/` 优先用 WebCodecs 解码 VP9，直接绘制并释放输出帧。浏览器缺少该能力、原生解码出错或一批数据 2 秒内没有输出时，会按需从本站加载 OGV、YUV Canvas 和 VP9 WASM。经典版继续使用 OGV。切屏或断开时关闭旧解码器，迟到的输出不会覆盖新画面。
+
+网页按批次确认视频，批内依次解码并绘制最后一帧。启动阶段保留首批，正常播放最多排队 4 批，包含正在解码的批次，每批最多 32 个包。遇到缺帧时请求关键帧，等新关键帧到达后再继续处理依赖它的差分帧。普通无按键、无修饰键的绝对鼠标悬停以 4 毫秒为目标间隔保留最新位置。两类入口的单测均模拟每秒 1,000 次移动，布局读取与发送各为 251 次。拖动、触控、笔和指针锁保持原有事件顺序。
+
+需要对比两条播放路径时，在 `tools/console-smoke/` 执行 `npm ci --ignore-scripts`，将 `CHROME_BIN` 指向支持 VP9 编解码的 Chromium 可执行文件。回到服务端仓库根目录执行以下命令，其中 `WEB_BUILD` 是第三节中已安装依赖、包含 `src/` 和 `package.json` 的临时目录。
+
+```sh
+node tools/console-smoke/viewer-vp9.mjs "$WEB_BUILD"
+```
+
+脚本用内存构建替换会话启动过程，拦截 HTTP 和 WebSocket，在隔离浏览器中生成 1280×720 视频。普通和访客入口各验证原生解码、强制 WASM、首批失败、播放中失败和无输出超时。检查首尾像素、画布尺寸、绘制数、回执数和回退资源请求。正常路径各播放 61 帧，单列首帧耗时，后 60 帧记录从收到数据到绘制的中位数及 P95。`taskMs` 为 Chromium 主线程任务累计时间。计时仅供本机对比，不含实际网络延迟，无法反映整机 CPU 占用。

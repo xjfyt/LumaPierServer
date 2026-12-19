@@ -13,7 +13,7 @@
 | [RustDesk 客户端与开源服务端](projects/rustdesk.md) | 原版兼容、信令基线、上游更新与构建。 |
 | [RustDesk Server Pro](projects/rustdesk-server-pro.md) | 功能清单 P01–P33、菜单与交互、兼容矩阵。 |
 | [CrossDesk](projects/crossdesk.md) | 桌面设备视图、可选预览与协作。 |
-| [TailRemote](projects/tailremote.md) | 首帧分段计时、分发包体积核对。 |
+| [TailRemote](projects/tailremote.md) | 浏览器原生解码、过期帧处理、输入合并与分项体积。 |
 | [KuKu Remote](projects/kuku-remote.md) | 设备关注、连接路径与首帧确认。 |
 | [CrossDesk Server](projects/crossdesk-server.md) | 后台设备列表、状态墙、运营与维护。 |
 | [dockers-x RustDesk Console](projects/dockers-x-console.md) | 主后端、控制台、数据迁移与管理 API。 |

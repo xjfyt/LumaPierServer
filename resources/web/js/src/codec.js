@@ -21,7 +21,72 @@
 */
 import { simd } from "wasm-feature-detect";
 
-export async function loadVp9(signal) {
+// One batch is in flight. Its packets can share a PTS, so tag the last output
+// locally instead of flushing the decoder (which would require a new keyframe).
+export function nativeVp9(signal, onError) {
+  if (!window.VideoDecoder || !window.EncodedVideoChunk) return;
+  let decoder, present;
+  let last = 0;
+  function close() {
+    present = undefined;
+    if (decoder && decoder.state !== "closed") decoder.close();
+  }
+  try {
+    decoder = new window.VideoDecoder({
+      output(frame) {
+        try {
+          if (signal.aborted || !present || frame.timestamp !== last) return;
+          const done = present;
+          present = undefined;
+          done({ nativeFrame: frame });
+        } finally {
+          frame.close();
+        }
+      },
+      error: onError,
+    });
+    decoder.configure({ codec: "vp09.00.10.08", optimizeForLatency: true });
+  } catch {
+    close();
+    return;
+  }
+  signal.addEventListener("abort", close, { once: true });
+  return (frames, done) => {
+    let timestamp = last;
+    last += frames.length;
+    present = done;
+    for (const frame of frames) {
+      decoder.decode(new window.EncodedVideoChunk({
+        type: frame.key ? "key" : "delta",
+        timestamp: ++timestamp,
+        data: frame.data,
+      }));
+    }
+  };
+}
+
+let fallbackScripts;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+}
+
+export async function loadVp9(signal, lazy = false) {
+  if (lazy) {
+    // Share the downloads if the display changes during startup. Never share
+    // a worker or decoder state between displays.
+    fallbackScripts ??= Promise.all([
+      window.OGVLoader || loadScript("ogvjs-1.8.6/ogv.js"),
+      window.YUVCanvas || loadScript("yuv-canvas-1.2.6.js"),
+    ]);
+    await fallbackScripts;
+    if (signal.aborted) return;
+  }
   // Multithreading is used only if `options.threading` is true. 
   // This requires browser support for the new `SharedArrayBuffer` and `Atomics` APIs, 
   // currently available in Firefox and Chrome with experimental flags enabled.

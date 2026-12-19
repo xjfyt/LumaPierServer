@@ -1,6 +1,7 @@
 import Connection from "./connection";
 import { guestLaunch, guestMode, webLaunch, webViewer } from "./guest";
 import type { DisplayInfo } from "./message";
+import { createPointerMoves } from "./pointer-moves";
 
 const en = {
   title: "Guest remote desktop",
@@ -98,7 +99,7 @@ type GuestWindow = Window & {
   onGlobalEvent?: (event: string) => void;
   init?: () => Promise<void>;
   YUVCanvas: {
-    attach(canvas: HTMLCanvasElement): { drawFrame(frame: unknown): void };
+    attach(canvas: HTMLCanvasElement, options?: { webGL: boolean }): { drawFrame(frame: unknown): void };
   };
 };
 
@@ -191,7 +192,8 @@ function startViewer(root: HTMLElement) {
   }
 
   const connection = new Connection();
-  const video = browser.YUVCanvas.attach(canvas);
+  let context: CanvasRenderingContext2D | null = null;
+  let video: ReturnType<GuestWindow["YUVCanvas"]["attach"]> | undefined;
   const pressed = new Set<string>();
   let displays: DisplayInfo[] = [];
   let screen = 0;
@@ -203,6 +205,7 @@ function startViewer(root: HTMLElement) {
   let ended = false;
   let keyboard = true;
   let clipboard = true;
+  const moves = createPointerMoves(event => pointer(event, 0));
 
   peer.textContent = target;
   fullscreen.hidden = !document.fullscreenEnabled;
@@ -216,6 +219,7 @@ function startViewer(root: HTMLElement) {
     if (ended) return;
     ended = true;
     active = false;
+    moves.cancel();
     window.clearTimeout(slowTimer);
     if (timing) timing.hidden = true;
     pressed.clear();
@@ -231,12 +235,14 @@ function startViewer(root: HTMLElement) {
   }
 
   function updateInput() {
+    if (!keyboard) moves.cancel();
     if (!active) return;
     if (textInput) textInput.hidden = !keyboard || !matchMedia("(pointer: coarse)").matches;
     show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
   }
 
   function waitForFrame() {
+    moves.cancel();
     for (const name of pressed) connection.inputKey(name, false, false, false, false, false, false);
     pressed.clear();
     active = false;
@@ -268,6 +274,7 @@ function startViewer(root: HTMLElement) {
     if (ended) return;
     const event = JSON.parse(raw) as Record<string, string>;
     if (event.name === "peer_info") {
+      moves.cancel();
       displays = JSON.parse(event.displays || "[]") as DisplayInfo[];
       screen = Number(event.current_display) || 0;
       display.replaceChildren(...displays.map((item, index) =>
@@ -317,7 +324,19 @@ function startViewer(root: HTMLElement) {
   });
   connection.setDraw((frame, receivedAt) => {
     if (ended || requestedScreen !== undefined || (!active && waitingSince === undefined)) return;
-    video.drawFrame(frame);
+    // Acquire a context only after decoding. The same canvas must retain
+    // pointer capture and focus if a later native frame requires WASM.
+    if (typeof frame === "object" && "nativeFrame" in frame) {
+      const image = frame.nativeFrame;
+      context ??= canvas.getContext("2d", { alpha: false, desynchronized: true });
+      if (!context) throw new Error("Canvas unavailable");
+      if (canvas.width !== image.displayWidth) canvas.width = image.displayWidth;
+      if (canvas.height !== image.displayHeight) canvas.height = image.displayHeight;
+      context.drawImage(image, 0, 0);
+    } else {
+      video ??= browser.YUVCanvas.attach(canvas, context ? { webGL: false } : undefined);
+      video.drawFrame(frame);
+    }
     if (active || waitingSince === undefined) return;
     window.clearTimeout(slowTimer);
     if (timing) {
@@ -348,6 +367,7 @@ function startViewer(root: HTMLElement) {
   });
   disconnect.addEventListener("click", () => end("closed"));
   document.addEventListener("fullscreenchange", () => {
+    moves.cancel();
     fullscreen.textContent = document.fullscreenElement ? text.exit : text.fullscreen;
   });
   fullscreen.addEventListener("click", () => {
@@ -363,8 +383,9 @@ function startViewer(root: HTMLElement) {
     connection.switchDisplay(requestedScreen);
   });
 
-  const pointer = (event: PointerEvent, type: number) => {
+  function pointer(event: PointerEvent, type: number) {
     if (!active || !keyboard) return;
+    if (type) moves.flush();
     const geometry = displays[screen];
     if (!geometry) return;
     const rect = canvas.getBoundingClientRect();
@@ -377,9 +398,11 @@ function startViewer(root: HTMLElement) {
     const button = event.button === 1 ? 4 : event.button === 2 ? 2 : 1;
     connection.inputMouse(0, x, y, ...modifiers);
     if (type) connection.inputMouse(type | (button << 3), x, y, ...modifiers);
-  };
+  }
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
-  canvas.addEventListener("pointermove", (event) => pointer(event, 0));
+  canvas.addEventListener("pointermove", (event) => {
+    if (active && keyboard) moves.move(event);
+  });
   canvas.addEventListener("pointerdown", (event) => {
     if (!active || !keyboard) return;
     event.preventDefault();
@@ -392,6 +415,7 @@ function startViewer(root: HTMLElement) {
   canvas.addEventListener("wheel", (event) => {
     if (!active || !keyboard) return;
     event.preventDefault();
+    moves.flush();
     const step = (value: number) => value ? (value > 0 ? -1 : 1) : 0;
     connection.inputMouse(3, step(event.deltaX), step(event.deltaY));
   }, { passive: false });
@@ -403,12 +427,14 @@ function startViewer(root: HTMLElement) {
         (event.key.length === 1 || /^F([1-9]|1[0-2])$/.test(event.key) ? event.key : "");
       if (!name) return;
       event.preventDefault();
+      moves.flush();
       if (type === "keydown") pressed.add(name);
       else pressed.delete(name);
       connection.inputKey(name, type === "keydown", false, event.altKey, event.ctrlKey, event.shiftKey, event.metaKey);
     });
   }
   canvas.addEventListener("blur", () => {
+    moves.cancel();
     if (!active) return;
     for (const name of pressed) connection.inputKey(name, false, false, false, false, false, false);
     pressed.clear();
@@ -416,17 +442,23 @@ function startViewer(root: HTMLElement) {
   canvas.addEventListener("paste", (event) => {
     if (!active || !keyboard || !clipboard) return;
     event.preventDefault();
+    moves.flush();
     const value = event.clipboardData?.getData("text");
     if (value) connection.inputString(value);
   });
   const sendMobileText = (event: Event) => {
     const field = event.target as HTMLTextAreaElement;
     if (!active || !keyboard || (event as InputEvent).isComposing) return;
+    moves.flush();
     if (field.value) connection.inputString(field.value);
     field.value = "";
   };
   textInput?.addEventListener("input", sendMobileText);
   textInput?.addEventListener("compositionend", sendMobileText);
+  window.addEventListener("blur", moves.cancel);
+  window.addEventListener("resize", moves.cancel);
+  document.addEventListener("pointerlockchange", moves.cancel);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) moves.cancel(); });
   window.addEventListener("pagehide", () => end("closed"), { once: true });
 
   const start = async () => {
