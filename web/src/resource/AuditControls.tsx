@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { Select } from "@cloudflare/kumo/components/select";
-import { DownloadSimple } from "@phosphor-icons/react";
+import { CaretDown, DownloadSimple, Funnel } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { InlineMessage } from "../components/InlineMessage";
 import { GroupSelect } from "../components/GroupSelect";
@@ -120,6 +120,10 @@ export function ResourceFilters({
 }) {
   const { t } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
+  const fleet = definitions.some((field) => field.name === "inspection");
+  const filterId = useId();
+  const activeCount = definitions.filter((field) => filters[field.name]).length;
+  const [mobileOpen, setMobileOpen] = useState(activeCount > 0);
   const advanced = definitions.filter((field) => field.advanced);
   const selectedCount = advanced.filter((field) => filters[field.name]).length;
   const [expanded, setExpanded] = useState(selectedCount > 0);
@@ -130,10 +134,18 @@ export function ResourceFilters({
     }}>{t("clearFilters")}</Button>
   );
   return (
-    <div ref={panel} className="admin-filter-panel mb-4 rounded-xl border border-kumo-line p-4">
-      <div className={timeZone
+    <div ref={panel} className={`admin-filter-panel mb-4 rounded-xl border border-kumo-line p-4 ${fleet ? "max-sm:py-1.5" : ""}`}>
+      {fleet && (
+        <button type="button" className="flex min-h-11 w-full items-center gap-2 text-left text-sm font-medium sm:hidden"
+          aria-expanded={mobileOpen} aria-controls={filterId} onClick={() => setMobileOpen(!mobileOpen)}>
+          <Funnel size={17} aria-hidden />{t("fleetFilterPanel")}
+          {activeCount > 0 && <span className="rounded-md bg-kumo-tint px-2 text-xs text-kumo-link">{activeCount}</span>}
+          <CaretDown size={15} aria-hidden className={`ml-auto ${mobileOpen ? "rotate-180" : ""}`} />
+        </button>
+      )}
+      <div id={filterId} className={timeZone
         ? "grid items-end gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr))]"
-        : "flex flex-wrap items-end gap-3"}>
+        : `flex flex-wrap items-end gap-3 ${fleet ? mobileOpen ? "max-sm:pb-2" : "max-sm:hidden" : ""}`}>
         {definitions.map((filter) => {
           if (filter.advanced && !expanded) return null;
           const isWide = filter.name === "q" || filter.name === "path";
@@ -146,7 +158,8 @@ export function ResourceFilters({
             ]
             : [];
           return (
-            <div key={filter.name} className={isWide ? "min-w-0 basis-full sm:basis-60" : "min-w-0 basis-[calc(50%-0.375rem)] sm:basis-44"}>
+            <div key={filter.name} data-fleet-filter={fleet ? filter.name : undefined}
+              className={isWide ? "min-w-0 basis-full sm:basis-60" : "min-w-0 basis-[calc(50%-0.375rem)] sm:basis-44"}>
               {filter.type === "user_group" || (filter.type === "device_group" && showDeviceGroups) ? (
                 <GroupSelect filter device={filter.type === "device_group"} value={filters[filter.name] ?? ""}
                   onChange={(value) => setFilter(filter.name, value)} />
@@ -164,7 +177,7 @@ export function ResourceFilters({
                 </Select>
               ) : (
                 <Input
-                  label={t(filter.label)}
+                  label={t(filter.name === "id" && filters.exact_id ? "fleetExactId" : filter.label)}
                   type={filter.type === "date" ? "date" : filter.type === "device_group" ? "number" : "text"}
                   inputMode={filter.name === "token_id" ? "numeric" : undefined}
                   min={filter.type === "device_group" ? 0 : undefined}

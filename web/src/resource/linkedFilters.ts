@@ -1,5 +1,7 @@
+import { inspections } from "../lib/fleetViews";
+
 const links: Record<string, string[]> = {
-  peers: ["id", "online", "group_id"],
+  peers: ["id", "online", "group_id", "inspection"],
   address_book: ["id"],
   users: ["group_id"],
   active_connection: ["peer_id"],
@@ -24,11 +26,13 @@ export function linkedFilters(resource: string, params: URLSearchParams) {
     if (name === "token_id" && !validDeploymentTokenId(value)) continue;
     if (["user_id", "group_id", "conn_id"].includes(name) && !/^\d+$/.test(value)) continue;
     if (name === "online" && value !== "true" && value !== "false") continue;
+    if (name === "inspection" && !inspections.some((option) => option.value === value)) continue;
     if (name === "from" || name === "to") {
       const date = new Date(value);
       if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) continue;
     }
     filters[name] = value;
+    if (resource === "peers" && name === "id") filters.exact_id = "true";
     if (["peer_id", "from_peer", "device"].includes(name) && params.get(`exact_${name}`) === "true") {
       filters[`exact_${name}`] = "true";
     }

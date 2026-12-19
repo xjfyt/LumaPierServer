@@ -13,7 +13,9 @@ import {
 import { DeploymentTokenActions } from "../components/DeploymentTokenActions";
 import { DeviceAuditId } from "../components/DeviceAuditId";
 import { deviceSummaryColumns } from "../components/DeviceSummary";
+import { groupPresenceColumns } from "../components/DeviceGroupPresence";
 import { devicePresence } from "../lib/devicePresence";
+import { inspections } from "../lib/fleetViews";
 import { LoginPlatformCell } from "../components/LoginPlatformCell";
 import { OAuthProviderActions } from "../components/OAuthProviderActions";
 import { PeerInfoDrawer } from "../components/PeerInfoDrawer";
@@ -540,6 +542,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
   {
     name: "device_groups",
     titleKey: "deviceGroups",
+    descriptionKey: "groupPresenceHint",
     api: "/api/admin/device_group",
     rowActions: (row, t) => (
       <>
@@ -548,8 +551,13 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
       </>
     ),
     columns: [
-      { key: "id", label: "id" },
-      { key: "name", label: "name" },
+      { key: "name", label: "name", render: (row) => (
+        <div className="max-w-48 [overflow-wrap:anywhere]">
+          <div className="font-medium">{String(row.name)}</div>
+          <span className="text-xs text-kumo-subtle">#{String(row.id)}</span>
+        </div>
+      ) },
+      ...groupPresenceColumns,
       { key: "created_at", label: "createdAt" },
     ],
     fields: [{ name: "name", label: "name", type: "text" }],
@@ -819,7 +827,11 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     api: "/api/admin/peer",
     idField: "row_id",
     canCreate: false,
-    filters: DEVICE_FILTERS,
+    filters: [
+      ...DEVICE_FILTERS.filter((field) => !field.advanced),
+      { name: "inspection", label: "fleetInspection", type: "select", options: inspections },
+      ...DEVICE_FILTERS.filter((field) => field.advanced),
+    ],
     columns: [
       peerIdentityCol("admin"),
       ...deviceSummaryColumns,

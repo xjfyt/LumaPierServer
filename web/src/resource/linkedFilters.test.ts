@@ -20,8 +20,21 @@ it("links to the right side of each audit and ignores invalid dates", () => {
 it("preserves the existing device and strategy links", () => {
   const params = new URLSearchParams("id=100&target_type=user&target_id=42");
   expect(linkedFilters("address_book", params)).toEqual({ id: "100" });
-  expect(linkedFilters("peers", params)).toEqual({ id: "100" });
+  const peers = linkedFilters("peers", params);
+  expect(peers).toEqual({ id: "100", exact_id: "true" });
+  expect(editFilter(peers, "id", "100")).toEqual({ id: "100" });
   expect(linkedFilters("strategy_assignments", params)).toEqual({ target_type: "user", target_id: "42" });
+});
+
+it("accepts only supported inspection links in the administrative device directory", () => {
+  for (const inspection of ["offline", "unreported", "stale", "disabled", "ungrouped"]) {
+    const params = new URLSearchParams({ inspection, online: "false", view: "watch", row_ids: "2" });
+    expect(linkedFilters("peers", params)).toEqual({ inspection, online: "false" });
+    for (const other of ["my_peer", "accessible_peer", "audit_conn"]) {
+      expect(linkedFilters(other, params)).toEqual({});
+    }
+  }
+  expect(linkedFilters("peers", new URLSearchParams("inspection=invalid&exact_id=true"))).toEqual({});
 });
 
 it("preserves exact drawer filters for lists and exports until the linked field is edited", () => {

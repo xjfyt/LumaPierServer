@@ -1,3 +1,5 @@
+import { operationsEn, operationsZhCN } from "./locales/operations";
+import { fleetViewsEn, fleetViewsZhCN } from "./locales/fleetViews";
 import { fleetCardsEn, fleetCardsZhCN } from "./locales/fleetCards";
 import { browserTrustMessages } from "./locales/browserTrust";
 import i18n from "i18next";
@@ -23,6 +25,8 @@ import { diagnosticMessages } from "./locales/diagnostics";
 import { notificationTracking } from "./locales/notificationTracking";
 
 const en: Record<string, string> = {
+  ...operationsEn,
+  ...fleetViewsEn,
   ...fleetCardsEn,
   ...roleMessages.en,
   ...diagnosticMessages.en,
@@ -1165,6 +1169,8 @@ const en: Record<string, string> = {
 };
 
 const zhCN: Record<string, string> = {
+  ...operationsZhCN,
+  ...fleetViewsZhCN,
   ...fleetCardsZhCN,
   ...roleMessages["zh-CN"],
   ...diagnosticMessages["zh-CN"],

@@ -1,0 +1,72 @@
+import type { FilterDef } from "../resource/types";
+
+export const inspections = [
+  { value: "offline", label: "fleetInspectionOffline" },
+  { value: "unreported", label: "fleetInspectionUnreported" },
+  { value: "stale", label: "fleetInspectionStale" },
+  { value: "disabled", label: "fleetInspectionDisabled" },
+  { value: "ungrouped", label: "fleetInspectionUngrouped" },
+];
+
+export const FLEET_VIEW_LIMIT = 12;
+export const FLEET_NAME_LIMIT = 32;
+export type FleetMode = "table" | "wall" | "watch";
+export interface FleetView {
+  name: string;
+  mode: FleetMode;
+  filters: Record<string, string>;
+}
+
+export function fleetStorageKey(account: string | undefined, role: string) {
+  return account && (role === "admin" || role === "devices")
+    ? `lumapier:fleet-views:v1:${role}:${account}` : null;
+}
+
+export function initialDeviceMode(resource: string, view: string | null, canWatch: boolean): FleetMode {
+  if (resource === "peers" && canWatch && view === "watch") return "watch";
+  if (resource === "accessible_peer" && view === null) return "wall";
+  return view === "wall" && ["peers", "my_peer", "accessible_peer"].includes(resource) ? "wall" : "table";
+}
+
+// Only store explicit peer search inputs. Never serialize the list request,
+// selected IDs, returned rows or any future filters without reviewing them.
+const supported = new Set([
+  "id", "hostname", "alias", "online", "inspection", "group_id",
+  "username", "ip", "os", "version", "order_by", "order",
+]);
+
+export function validFleetFilters(value: unknown, fields: FilterDef[]): value is FleetView["filters"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value).every(([key, text]) => {
+    if (key === "exact_id") return text === "true" && Object.hasOwn(value, "id");
+    if (!supported.has(key) || typeof text !== "string" || !text.trim() || text.length > 128) return false;
+    const field = fields.find((item) => item.name === key);
+    if (!field) return false;
+    if (key === "group_id" && (!/^\d{1,10}$/.test(text) || Number(text) > 2147483647)) return false;
+    if (field.type === "select") return field.options?.some((item) => String(item.value) === text) ?? false;
+    return !field.type || field.type === "text" || field.type === "device_group";
+  });
+}
+
+export function parseFleetViews(raw: string | null, fields: FilterDef[]): FleetView[] {
+  if (!raw) return [];
+  const views: FleetView[] = [];
+  try {
+    const items: unknown = JSON.parse(raw);
+    if (!Array.isArray(items)) return [];
+    for (const item of items) {
+      if (views.length === FLEET_VIEW_LIMIT) break;
+      if (!item || typeof item !== "object") continue;
+      const { name, mode, filters } = item;
+      // An obsolete or restricted field must invalidate the whole view.
+      // Keeping the remaining fields could silently broaden the result.
+      if (typeof name !== "string" || !name.trim() || name.length > FLEET_NAME_LIMIT ||
+          views.some((view) => view.name === name.trim()) ||
+          !["table", "wall", "watch"].includes(mode) || !validFleetFilters(filters, fields)) continue;
+      views.push({ name: name.trim(), mode, filters });
+    }
+  } catch {
+    return [];
+  }
+  return views;
+}

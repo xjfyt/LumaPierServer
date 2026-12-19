@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
+import { DeviceGroupToolbar } from "../components/DeviceGroupPresence";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
@@ -14,7 +15,9 @@ import { AvatarPreview } from "../components/AvatarPreview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeviceStatusWall } from "../components/DeviceStatusWall";
 import { useDeviceWatch } from "../components/DeviceWatch";
+import { FleetViews } from "../components/FleetViews";
 import { deviceWatchParams } from "../lib/deviceWatch";
+import { fleetStorageKey, initialDeviceMode, type FleetMode } from "../lib/fleetViews";
 import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
@@ -47,6 +50,7 @@ import { editFilter, linkedFilters, validDeploymentTokenId } from "./linkedFilte
 interface ListResult {
   list: Record<string, unknown>[];
   as_of?: number;
+  inspection?: string;
   total: number;
   page: number;
   page_size: number;
@@ -165,13 +169,11 @@ export function ResourcePage({
   const displayTimeZone = auditTimeZone ?? (adminConfig.data?.timezone?.trim() || undefined);
 
   const [searchParams] = useSearchParams();
-  const linkedDeviceId = ["peers", "address_book"].includes(cfg.name)
-    ? searchParams.get("id")
-    : null;
+  const linkedDeviceId = cfg.name === "address_book" ? searchParams.get("id") : null;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [filters, setFilters] = useState(() => linkedFilters(cfg.name, searchParams));
-  const exactDeviceId = Boolean(linkedDeviceId && filters.id === linkedDeviceId);
+  const exactDeviceId = filters.exact_id === "true" || Boolean(linkedDeviceId && filters.id === linkedDeviceId);
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
   const invalidDates = Boolean(auditTimeZone) && invalidAuditRange(draft);
@@ -210,33 +212,43 @@ export function ResourcePage({
 
   const sessionId = getAuthSessionId();
   const tracksPresence = ["peers", "my_peer", "accessible_peer"].includes(cfg.name);
+  const groupPresence = cfg.name === "device_groups";
   const watch = useDeviceWatch(watchAccount);
-  const [deviceView, setDeviceView] = useState<"table" | "wall" | "watch">(tracksPresence &&
-    (searchParams.get("view") === "wall" || (cfg.name === "accessible_peer" && !searchParams.has("view"))) ? "wall" : "table");
+  const [deviceView, setDeviceView] = useState<FleetMode>(() => initialDeviceMode(cfg.name, searchParams.get("view"), Boolean(watch)));
+  const fleetKey = cfg.name === "peers" && watch ? fleetStorageKey(watchAccount, accessScope) : null;
+  const [appliedView, setAppliedView] = useState(0);
   const showWall = deviceView !== "table";
   const watching = deviceView === "watch";
   const watchParams = watching && watch ? deviceWatchParams(watch.ids) : undefined;
   const emptyWatch = watching && !watchParams;
-  const { data, error, isLoading, refetch, dataUpdatedAt } = useQuery({
+  const { data, error, isLoading, isFetching, refetch, dataUpdatedAt } = useQuery({
     // The empty watch needs a different cache key from the unfiltered table.
     queryKey: [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize, watching ? watch?.ids : null],
     enabled: !invalidDates && !invalidTokenId && !emptyWatch,
-    gcTime: watching ? 0 : undefined,
-    refetchInterval: tracksPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
-    refetchOnWindowFocus: tracksPresence,
+    gcTime: watching || filters.inspection ? 0 : undefined,
+    refetchInterval: tracksPresence || groupPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
+    refetchOnWindowFocus: tracksPresence || groupPresence,
     // Unchanged heartbeats still need to age out on each successful poll.
     notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "dataUpdatedAt"] : undefined,
     queryFn: async ({ signal }) => {
       const result = await apiGet<ListResult>(`${cfg.api}/list`, {
         page,
         page_size: pageSize,
-        exact_id: exactDeviceId || undefined,
         ...activeFilters,
+        include_presence: groupPresence || undefined,
+        exact_id: exactDeviceId || undefined,
         ...watchParams,
       }, signal);
+      if (groupPresence && filters.name && !result.as_of) {
+        throw new Error(t("fleetInspectionUnsupported"));
+      }
       // Older servers can ignore row_ids and return an unrelated page.
       if (watching && (!result.as_of || result.list.some((row) => !watch?.ids.includes(Number(row.row_id))))) {
         throw new Error(t("deviceWatchUnsupported"));
+      }
+      // Avoid presenting an unfiltered list for a batch action on an older server.
+      if (filters.inspection && result.inspection !== filters.inspection) {
+        throw new Error(t("fleetInspectionUnsupported"));
       }
       return result;
     },
@@ -310,11 +322,16 @@ export function ResourcePage({
     onSuccess: () => void qc.invalidateQueries({ queryKey: [cfg.name] }),
   });
 
+  const list = filters.inspection && error ? [] : data?.list ?? [];
   const rows = tracksPresence && data?.as_of
-    ? data.list.map((row): Record<string, unknown> => ({ ...row, as_of: data.as_of }))
-    : data?.list ?? [];
+    ? list.map((row): Record<string, unknown> => ({ ...row, as_of: data.as_of }))
+    : list;
   const move = useGroupMove(accessScope === "admin" && !showWall ? cfg.name : "", rows,
     draft !== filters || isLoading || Boolean(error));
+  const switchView = (mode: FleetMode) => {
+    if (mode !== deviceView) move?.clearSelection();
+    setDeviceView(mode);
+  };
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   useEffect(() => {
@@ -327,7 +344,7 @@ export function ResourcePage({
   const actionColumnPin = compactRows ? undefined : "right";
 
   return (
-    <div>
+    <div className={fleetKey ? "fleet-directory" : undefined}>
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{t(cfg.titleKey)}</h1>
@@ -359,23 +376,35 @@ export function ResourcePage({
           </div>
         )}
         {tracksPresence && (
-          <div role="group" aria-label={t("deviceView")} className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
-              <Button variant="ghost" aria-pressed={!showWall} onClick={() => setDeviceView("table")}
+          <div className="fleet-tools flex min-w-0 flex-wrap items-center gap-2">
+            <div role="group" aria-label={t("deviceView")}
+              className="fleet-switch inline-flex min-w-0 flex-wrap gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
+              <Button variant="ghost" aria-pressed={!showWall} onClick={() => switchView("table")}
                 className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                 <Rows size={16} aria-hidden />{t("deviceTable")}
               </Button>
-              <Button variant="ghost" aria-pressed={deviceView === "wall"} onClick={() => setDeviceView("wall")}
+              <Button variant="ghost" aria-pressed={deviceView === "wall"} onClick={() => switchView("wall")}
                 className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                 <SquaresFour size={16} aria-hidden />{t("deviceWall")}
               </Button>
               {watch && (
-                <Button variant="ghost" aria-pressed={watching} onClick={() => setDeviceView("watch")}
+                <Button variant="ghost" aria-pressed={watching} onClick={() => switchView("watch")}
                   className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                   <Star size={16} aria-hidden />{t("deviceWatchWall")}
                 </Button>
               )}
             </div>
+            {fleetKey && (
+              <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} filters={draft} fields={cfg.filters ?? []}
+                apply={(view) => {
+                  move?.clearSelection();
+                  setPage(1);
+                  setFilters(view.filters);
+                  setDraft(view.filters);
+                  setDeviceView(view.mode);
+                  setAppliedView((version) => version + 1);
+                }} />
+            )}
             <Button variant="secondary" disabled={isLoading || emptyWatch} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
               <ArrowClockwise size={16} aria-hidden />
             </Button>
@@ -383,8 +412,10 @@ export function ResourcePage({
         )}
       </header>
 
+      {groupPresence && <DeviceGroupToolbar value={draft.name ?? ""} change={(name) => setFilter("name", name)}
+        pending={isFetching || draft !== filters} refresh={() => void refetch()} asOf={data?.as_of} zone={displayTimeZone} />}
       {Boolean(cfg.filters?.length) && (
-        <ResourceFilters definitions={cfg.filters ?? []} filters={draft} setFilter={setFilter}
+        <ResourceFilters key={appliedView} definitions={cfg.filters ?? []} filters={draft} setFilter={setFilter}
           clearFilters={clearFilters} timeZone={auditTimeZone} setAuditRange={setAuditRange}
           showDeviceGroups={cfg.name === "peers" && accessScope === "admin"} />
       )}
@@ -420,7 +451,8 @@ export function ResourcePage({
       <div className="admin-surface overflow-hidden rounded-xl border border-kumo-line">
         {showWall ? (
           !error && rows.length > 0 && (
-            <DeviceStatusWall rows={rows} updatedAt={data?.as_of ? data.as_of * 1000 : dataUpdatedAt} timeZone={displayTimeZone}
+            <DeviceStatusWall key={JSON.stringify([deviceView, page, pageSize, filters, appliedView])}
+              rows={rows} updatedAt={data?.as_of ? data.as_of * 1000 : dataUpdatedAt} timeZone={displayTimeZone}
               renderWatch={watch?.button} renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
           )
         ) : (

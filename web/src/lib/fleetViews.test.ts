@@ -1,0 +1,56 @@
+import { expect, it } from "vitest";
+import type { FilterDef } from "../resource/types";
+import {
+  FLEET_NAME_LIMIT, FLEET_VIEW_LIMIT, fleetStorageKey, initialDeviceMode, inspections,
+  parseFleetViews, validFleetFilters,
+} from "./fleetViews";
+
+const fields: FilterDef[] = [
+  { name: "id", label: "id" },
+  { name: "group_id", label: "group", type: "device_group" },
+  { name: "online", label: "online", type: "select", options: [{ value: "false", label: "offline" }] },
+  { name: "inspection", label: "check", type: "select", options: inspections },
+];
+
+it("limits local device views to one account and role", () => {
+  expect(fleetStorageKey("A", "admin")).toBeTruthy();
+  expect(fleetStorageKey("A", "admin")).not.toBe(fleetStorageKey("A", "devices"));
+  expect(fleetStorageKey("A", "admin")).not.toBe(fleetStorageKey("a", "admin"));
+  expect(fleetStorageKey(undefined, "admin")).toBeNull();
+  expect(fleetStorageKey("A", "member")).toBeNull();
+});
+
+it("opens watch links only where stars are available and keeps the member wall default", () => {
+  expect(initialDeviceMode("peers", "watch", true)).toBe("watch");
+  expect(initialDeviceMode("peers", "watch", false)).toBe("table");
+  expect(initialDeviceMode("peers", "wall", true)).toBe("wall");
+  expect(initialDeviceMode("accessible_peer", null, false)).toBe("wall");
+  for (const resource of ["my_peer", "users", "accessible_peer"]) {
+    expect(initialDeviceMode(resource, "watch", true)).toBe("table");
+  }
+});
+
+it("restores exact matches and inspection intersections, never watch membership or credentials", () => {
+  const filters = { id: "001", exact_id: "true", online: "false", group_id: "0", inspection: "stale" };
+  const view = { name: "Support", mode: "watch", filters };
+  const stored = JSON.stringify([{ ...view, name: " Support ", row_ids: "1", token: "extra" }, view]);
+  expect(parseFleetViews(stored, fields)).toEqual([view]);
+  expect(parseFleetViews(stored, fields.filter((field) => field.name !== "group_id"))).toEqual([]);
+  expect(parseFleetViews(stored, fields.map((field) => field.name === "group_id"
+    ? { ...field, type: "select", options: [{ label: "Current", value: 7 }] } : field))).toEqual([]);
+  expect(validFleetFilters({}, fields)).toBe(true);
+  for (const extra of [{ id: "" }, { group_id: "-1" }, { group_id: "2147483648" }, { inspection: "old" },
+    { online: true }, { exact_id: "false" }, { id: "x".repeat(129) }, { row_ids: "3" }, { token: "x" }]) {
+    expect(validFleetFilters({ ...filters, ...extra }, [...fields, { name: "token", label: "token" }])).toBe(false);
+  }
+  expect(validFleetFilters({ exact_id: "true" }, fields)).toBe(false);
+});
+
+it("ignores corrupt and duplicate entries and bounds stored names and total views", () => {
+  for (const raw of ["{", "true", "null", "[null,3,{}]", null]) expect(parseFleetViews(raw, fields)).toEqual([]);
+  const valid = { mode: "table", name: "one", filters: {} };
+  const invalid = [{ mode: "abc" }, { name: " " }, { name: "a".repeat(FLEET_NAME_LIMIT + 1) }, { filters: [] }];
+  const extras = Array.from({ length: FLEET_VIEW_LIMIT }, (_, i) => ({ ...valid, name: String(i) }));
+  const items = [...invalid.map((changes) => ({ ...valid, ...changes })), valid, valid, ...extras];
+  expect(parseFleetViews(JSON.stringify(items), fields)).toEqual([valid, ...extras.slice(0, -1)]);
+});

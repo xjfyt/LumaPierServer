@@ -1,8 +1,12 @@
+import { operationsRu } from "./operations";
+import { fleetViewsRu } from "./fleetViews";
 import { fleetCardsRu } from "./fleetCards";
 import { roleMessages } from "../features/roles/messages";
 import { diagnosticMessages } from "./diagnostics";
 // Keys must match the English dictionary in ../i18n.ts.
 export const ru: Record<string, string> = {
+  ...operationsRu,
+  ...fleetViewsRu,
   ...fleetCardsRu,
   ...roleMessages.ru,
   ...diagnosticMessages.ru,
