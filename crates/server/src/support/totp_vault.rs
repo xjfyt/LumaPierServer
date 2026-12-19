@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write as _},
     path::Path,
 };
@@ -116,7 +116,7 @@ fn provision_key(path: &Path) -> anyhow::Result<()> {
             Err(error) => return Err(error.into()),
         }
         #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
     let _ = fs::remove_file(temporary);

@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io,
     path::Path,
 };
@@ -102,7 +102,7 @@ impl Profiles {
             drop(file);
             fs::rename(&temporary, path)?;
             #[cfg(unix)]
-            File::open(directory)?.sync_all()?;
+            fs::File::open(directory)?.sync_all()?;
             Ok(())
         })();
         if result.is_err() {

@@ -282,15 +282,15 @@ fn load(path: &Path) -> Result<StoredSettings, OperationError> {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(OperationError::Storage);
             }
+            #[cfg(unix)]
             Ok(metadata) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o777 != 0o700 {
-                        return Err(OperationError::Storage);
-                    }
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o777 != 0o700 {
+                    return Err(OperationError::Storage);
                 }
             }
+            #[cfg(not(unix))]
+            Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(OperationError::Storage),
         }
@@ -303,15 +303,15 @@ fn load(path: &Path) -> Result<StoredSettings, OperationError> {
             return Err(OperationError::Storage)
         }
         Err(_) => return Err(OperationError::Storage),
+        #[cfg(unix)]
         Ok(metadata) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o777 != 0o600 {
-                    return Err(OperationError::Storage);
-                }
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o777 != 0o600 {
+                return Err(OperationError::Storage);
             }
         }
+        #[cfg(not(unix))]
+        Ok(_) => {}
     }
     let mut contents = Vec::new();
     File::open(path)
@@ -329,15 +329,7 @@ fn load(path: &Path) -> Result<StoredSettings, OperationError> {
 fn persist(path: &Path, settings: &StoredSettings) -> Result<(), OperationError> {
     let directory = path.parent().ok_or(OperationError::Storage)?;
     if !directory.exists() {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder
-            .create(directory)
-            .map_err(|_| OperationError::Storage)?;
+        crate::support::create_private_dir(directory).map_err(|_| OperationError::Storage)?;
     }
     let metadata = fs::symlink_metadata(directory).map_err(|_| OperationError::Storage)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {

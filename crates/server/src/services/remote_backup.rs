@@ -408,13 +408,7 @@ pub(crate) fn start(config: &Config, settings: Settings, scheduled: bool) -> any
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
-    let mut directory = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory.create(WORK)?;
+    crate::support::create_private_dir(WORK)?;
     let mut run = Run {
         started_at: now,
         finished_at: None,

@@ -16,6 +16,17 @@ pub mod webclient_config;
 
 static CONFIG_PERSISTENCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Create a new working directory in one step. Existing paths must fail.
+pub(crate) fn create_private_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(path)
+}
+
 fn persist_config_file(path: &std::path::Path, updated: &str) -> anyhow::Result<()> {
     use anyhow::Context as _;
     use std::{fs::OpenOptions, io::Write as _};
@@ -64,6 +75,25 @@ mod tests {
         record_storage_config::{RecordStorageConfigForm, RecordStorageConfigStore},
         webclient_config::{WebClientConfig, WebClientConfigStore},
     };
+
+    #[test]
+    fn work_directory_must_be_fresh_and_owned_by_this_run() {
+        let path = std::env::temp_dir().join(format!("console-work-{}", uuid::Uuid::new_v4()));
+        super::create_private_dir(&path).unwrap();
+        let result = super::create_private_dir(&path);
+        let metadata = std::fs::metadata(&path).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(metadata.permissions().mode() & 0o077, 0);
+        }
+    }
 
     #[tokio::test]
     async fn invalid_patched_yaml_preserves_config_and_settings() {

@@ -2,7 +2,7 @@
 //! assemble the shared [`AppState`]. Mirrors the Go
 //! `InitGlobal` / `DatabaseAutoUpdate` / `Migrate` flow.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -347,17 +347,14 @@ pub(crate) async fn backup_sqlite(destination: &Path) -> anyhow::Result<BackupMa
         "Console SQLite database is missing or is not a regular file"
     );
 
-    let mut directory = DirBuilder::new();
     let mut files = OpenOptions::new();
     files.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        directory.mode(0o700);
+        use std::os::unix::fs::OpenOptionsExt;
         files.mode(0o600);
     }
-    directory
-        .create(destination)
+    crate::support::create_private_dir(destination)
         .context("could not create a new backup directory")?;
 
     let result = async {
