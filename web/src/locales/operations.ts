@@ -4,6 +4,16 @@ export const operationsZhCN = {
   groupAllOnline: "全部在线",
   groupPresenceHint: "按组名搜索，点击数量查看设备。离线不含从未上报的设备，巡检条件可能重叠。",
   groupNameSearch: "搜索设备组",
+  trendRange: "统计时段",
+  trendTotal: "会话合计",
+  trendAverage: "日均",
+  trendPeak: "单日最高",
+  trendInvalid: "每日数据缺失或日期不连续，请重新加载。",
+  trendMismatch: "未能加载 {{requested}} 天数据，当前显示 {{actual}} 天。可重新选择时段。",
+  trendDays: "{{days}} 天",
+  trendExport: "导出每日汇总 CSV",
+  trendDate: "日期",
+  trendTable: "每日明细",
 };
 
 export const operationsEn: typeof operationsZhCN = {
@@ -12,6 +22,16 @@ export const operationsEn: typeof operationsZhCN = {
   groupAllOnline: "All online",
   groupPresenceHint: "Search by group name. Select a count to view devices. Offline excludes devices that never reported. Checks can overlap.",
   groupNameSearch: "Find a device group",
+  trendRange: "Reporting period",
+  trendTotal: "Total sessions",
+  trendAverage: "Daily average",
+  trendPeak: "Daily peak",
+  trendInvalid: "Daily data is missing or dates are not consecutive. Reload the report.",
+  trendMismatch: "Could not load {{requested}} days. Showing {{actual}} days. Select a period to retry.",
+  trendDays: "{{days}} days",
+  trendExport: "Export daily totals as CSV",
+  trendDate: "Date",
+  trendTable: "Daily details",
 };
 
 export const operationsRu: typeof operationsZhCN = {
@@ -20,4 +40,14 @@ export const operationsRu: typeof operationsZhCN = {
   groupAllOnline: "Все в сети",
   groupPresenceHint: "Поиск по имени группы. Нажмите на число для просмотра устройств. К офлайн относятся только ранее подключавшиеся устройства. Категории могут пересекаться.",
   groupNameSearch: "Поиск группы устройств",
+  trendRange: "Период",
+  trendTotal: "Всего сеансов",
+  trendAverage: "В среднем за день",
+  trendPeak: "Максимум за день",
+  trendInvalid: "Нет данных за отдельные дни или нарушен порядок дат. Обновите отчёт.",
+  trendMismatch: "Не удалось загрузить {{requested}} дн. Показано {{actual}} дн. Выберите период повторно.",
+  trendDays: "{{days}} дней",
+  trendExport: "Скачать статистику по дням в CSV",
+  trendDate: "Дата",
+  trendTable: "Данные по дням",
 };

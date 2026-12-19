@@ -11,7 +11,11 @@ export function formatDateTime(value: unknown, timeZone?: string) {
   }
 
   const trimmed = value.trim();
-  const iso = trimmed.includes("T") ? trimmed : `${trimmed.replace(" ", "T")}Z`;
+  // The API serializes naive UTC timestamps with either a space (entities) or
+  // a T (chrono summaries). Date would treat the latter as browser-local time.
+  const normalized = trimmed.replace(/^(\d{4}-\d\d-\d\d) /, "$1T");
+  const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/.test(normalized)
+    ? normalized + "Z" : normalized;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return value;
   return formatDate(date, timeZone);
