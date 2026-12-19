@@ -2740,6 +2740,7 @@ pub async fn tag_delete(
 #[derive(Deserialize, Default)]
 pub struct PeerQuery {
     pub row_ids: Option<String>,
+    pub inspection: Option<String>,
     #[serde(default)]
     pub page: Option<u64>,
     #[serde(default)]
@@ -2773,6 +2774,8 @@ impl PeerQuery {
         user_id: Option<i32>,
         scope: Option<services::peer::DirectoryScope<'_>>,
     ) -> Result<services::peer::PeerListResult, sea_orm::DbErr> {
+        use services::peer::{DirectoryScope, Inspection};
+
         let f = services::peer::PeerFilters {
             user_id,
             time_ago: self.time_ago,
@@ -2787,6 +2790,7 @@ impl PeerQuery {
         let size = self.page_size.unwrap_or(0);
         if scope.is_none()
             && self.row_ids.is_none()
+            && self.inspection.is_none()
             && self.group_id.is_none()
             && self.online.is_none()
             && self.version.is_none()
@@ -2813,8 +2817,23 @@ impl PeerQuery {
                 ))
             }
         };
+        let personal = user_id.is_some() || matches!(&scope, Some(DirectoryScope::Accessible(_)));
+        let inspection = if let Some(value) = self.inspection {
+            if personal {
+                return Err(sea_orm::DbErr::Custom(
+                    "Unsupported device inspection".into(),
+                ));
+            }
+            // Parse here to preserve the console's business error envelope.
+            Some(
+                serde_json::from_value::<Inspection>(Value::String(value))
+                    .map_err(|_| sea_orm::DbErr::Custom("Invalid device inspection".into()))?,
+            )
+        } else {
+            None
+        };
         let row_ids = if let Some(raw) = self.row_ids {
-            if user_id.is_some() || matches!(&scope, Some(services::peer::DirectoryScope::Accessible(_))) {
+            if personal {
                 return Err(sea_orm::DbErr::Custom("Unsupported device row filter".into()));
             }
             let mut ids = Vec::new();
@@ -2833,6 +2852,7 @@ impl PeerQuery {
         };
         let directory = services::peer::DirectoryFilter {
             row_ids,
+            inspection,
             scope,
             group_id: self.group_id,
             online: self.online,
@@ -2868,10 +2888,14 @@ pub(super) async fn peer_list_response(
             row
         })
         .collect();
-    resp::success(json!({
+    let mut data = json!({
         "list": rows, "page": result.page, "total": result.total,
         "page_size": result.page_size, "as_of": result.as_of,
-    }))
+    });
+    if let Some(inspection) = result.inspection {
+        data["inspection"] = json!(inspection);
+    }
+    resp::success(data)
 }
 
 pub async fn peer_list(

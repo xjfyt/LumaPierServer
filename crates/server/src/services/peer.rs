@@ -42,6 +42,7 @@ pub async fn erase_user_id(db: &DatabaseTransaction, user_id: i32) -> Result<(),
 
 pub struct PeerListResult {
     pub as_of: i64,
+    pub(crate) inspection: Option<Inspection>,
     pub list: Vec<peer::Model>,
     pub page: i64,
     pub page_size: i64,
@@ -65,6 +66,7 @@ pub async fn list_by_user_ids(
         .await?;
     Ok(PeerListResult {
         as_of: chrono::Utc::now().timestamp(),
+        inspection: None,
         list,
         page: page as i64,
         page_size: page_size as i64,
@@ -92,6 +94,7 @@ pub async fn list(
         .await?;
     Ok(PeerListResult {
         as_of: chrono::Utc::now().timestamp(),
+        inspection: None,
         list,
         page: page as i64,
         page_size: page_size as i64,
@@ -309,8 +312,37 @@ async fn accessible_devices(
         .add(visible))
 }
 
+/// Keep the overview totals and their device-list drilldowns on the same predicates.
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Inspection {
+    Offline,
+    Unreported,
+    Stale,
+    Disabled,
+    Ungrouped,
+}
+
+impl Inspection {
+    pub(crate) fn condition(self, as_of: i64) -> Condition {
+        let inactive = |seconds: i64| {
+            Condition::all()
+                .add(peer::Column::LastOnlineTime.gt(0))
+                .add(peer::Column::LastOnlineTime.lt(as_of - seconds))
+        };
+        match self {
+            Self::Offline => inactive(super::overview::ONLINE_WINDOW_SECONDS),
+            Self::Unreported => Condition::all().add(peer::Column::LastOnlineTime.lte(0)),
+            Self::Stale => inactive(7 * 86_400),
+            Self::Disabled => Condition::all().add(peer::Column::Status.eq(user::STATUS_DISABLED)),
+            Self::Ungrouped => Condition::all().add(peer::Column::GroupId.eq(0)),
+        }
+    }
+}
+
 pub(crate) struct DirectoryFilter<'a> {
     pub row_ids: Option<Vec<i32>>,
+    pub inspection: Option<Inspection>,
     pub scope: Option<DirectoryScope<'a>>,
     pub group_id: Option<i32>,
     pub online: Option<bool>,
@@ -357,7 +389,7 @@ pub(crate) async fn list_filtered_in_groups(
     let (page, page_size) = paginate(page, page_size);
     let mut q = peer::Entity::find();
     let as_of = chrono::Utc::now().timestamp();
-    let (sort, order) = if let Some(filters) = directory {
+    let (sort, order, inspection) = if let Some(filters) = directory {
         if let Some(ids) = filters.row_ids {
             q = q.filter(peer::Column::RowId.is_in(ids));
         }
@@ -385,10 +417,13 @@ pub(crate) async fn list_filtered_in_groups(
         if let Some(os) = filters.os.filter(|v| !v.is_empty()) {
             q = q.filter(peer::Column::Os.contains(os));
         }
-        (filters.sort, filters.order)
+        (filters.sort, filters.order, filters.inspection)
     } else {
-        (peer::Column::RowId, Order::Asc)
+        (peer::Column::RowId, Order::Asc, None)
     };
+    if let Some(filter) = inspection {
+        q = q.filter(filter.condition(as_of));
+    }
     if let Some(uid) = f.user_id {
         q = q.filter(peer::Column::UserId.eq(uid));
     }
@@ -438,6 +473,7 @@ pub(crate) async fn list_filtered_in_groups(
         .await?;
     Ok(PeerListResult {
         as_of,
+        inspection,
         list,
         page: page as i64,
         page_size: page_size as i64,

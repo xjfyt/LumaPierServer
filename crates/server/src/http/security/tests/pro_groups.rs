@@ -223,6 +223,7 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
     assert_eq!(body["data"]["list"][0]["id"], "device-2");
     assert_eq!(body["data"]["list"][0]["group_name"], "Lab");
     assert!(body["data"]["as_of"].as_i64().is_some_and(|at| at > 0));
+    assert!(body["data"].get("inspection").is_none());
     let shown = body["data"]["list"][0]["row_id"].as_i64().unwrap();
     let hidden = peer::Entity::find().filter(peer::Column::Id.eq("device-4"))
         .one(&state.db).await.unwrap().unwrap().row_id;
@@ -239,6 +240,9 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
         ("group_id=2", 0),
         ("group_id=0", 0),
         ("online=false", 1),
+        ("inspection=offline", 0),
+        ("inspection=unreported", 1),
+        ("inspection=ungrouped", 0),
         ("version=1.4", 0),
     ] {
         let (_, body) = json_request(
@@ -271,6 +275,69 @@ async fn directory_filters_and_sorting_stay_within_the_assigned_device_groups() 
     assert_eq!(body["data"]["total"], 1, "{body}");
     assert_eq!(body["data"]["list"][0]["id"], "device-4");
     assert_eq!(body["data"]["list"][0]["group_name"], "");
+}
+
+#[tokio::test]
+async fn inspection_keeps_unreported_devices_separate_and_intersects_directory_filters() {
+    let state = fixture().await;
+    let now = chrono::Utc::now().timestamp();
+    let mut rows = vec![];
+    for (id, last, status) in [
+        ("recent", now - 3600, 1),
+        ("stale", now - 8 * 86_400, 1),
+        ("blocked", now, 2),
+    ] {
+        let row = peer::ActiveModel {
+            id: Set(id.into()),
+            last_online_time: Set(last),
+            status: Set(status),
+            group_id: Set(1),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        rows.push(row.row_id);
+    }
+    let path = "/api/admin/peer/list?inspection=";
+    let only_recent = format!("offline&row_ids={}", rows[0]);
+    for (filter, expected) in [
+        ("offline", vec!["recent", "stale"]),
+        (only_recent.as_str(), vec!["recent"]),
+        ("offline&online=true", vec![]),
+        ("stale&online=false", vec!["stale"]),
+        ("stale&group_id=0", vec![]),
+        ("disabled&online=true", vec!["blocked"]),
+        ("ungrouped", vec!["device-1"]),
+        ("unreported", vec!["device-1"]),
+    ] {
+        let url = format!("{path}{filter}");
+        let (_, result) = json_request(&state, "GET", &url, Value::Null, Some("token-3")).await;
+        assert_eq!(result["data"]["total"], expected.len(), "{url}: {result}");
+        assert_eq!(
+            result["data"]["inspection"],
+            filter.split('&').next().unwrap()
+        );
+        let ids: Vec<_> = result["data"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{url}");
+    }
+    for (url, token) in [
+        ("/api/admin/peer/list?inspection=unknown", "token-3"),
+        ("/api/admin/peer/list?inspection=", "token-3"),
+        ("/api/admin/my/peer/list?inspection=offline", "token-2"),
+        (
+            "/api/admin/my/peer/accessible/list?inspection=disabled",
+            "token-2",
+        ),
+    ] {
+        let (_, result) = json_request(&state, "GET", url, Value::Null, Some(token)).await;
+        assert_eq!(result["code"], 101, "{url}: {result}");
+    }
 }
 
 #[tokio::test]
