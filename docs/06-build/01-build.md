@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — [构建环境](../../Dockerfile)、[镜像打包](../../deploy/package.sh)、[镜像工作流](../../.github/workflows/lumapier-images.yml)、[启动器分发](../../deploy/install-client.sh)、[发布预检](../../tools/github-release.py)<br>
 > **维护提示** — 变更锁文件、运行依赖、信令版本、包格式、持续集成或发布条件时同步验证。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（仅核对管理台入口，原部署验证为 2026-12-13）
 
 ## 一、开发构建
 
@@ -104,7 +104,7 @@ python3 tools/verify-proxy.py --qa-prefix 381
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 ```
 
-将生成的 `LumaPier-Windows-x64.zip` 与 `.zip.sha256` 两个文件单独复制到服务器可信目录。在服务器部署目录执行 `bash install-client.sh /path/to/trusted-package`。管理台通过只读挂载识别基础包。管理员从欢迎页可分别下载 JSON 或带配置 ZIP。
+将生成的 `LumaPier-Windows-x64.zip` 与 `.zip.sha256` 两个文件单独复制到服务器可信目录。在服务器部署目录执行 `bash install-client.sh /path/to/trusted-package`。管理台通过只读挂载识别基础包。完整管理员在「运行总览」的「客户端接入」中可分别下载 JSON 或带配置 ZIP。
 
 导出的 ZIP 写入 `profiles/local.json`，仅含 `host`、`relay`、`api` 和 `key`，不嵌入账号和密码。后台校验基础包的摘要、条目和大小。浏览器核对下载摘要。导出后还需核对服务器身份，尤其是非本机使用回环 API 时的转发设置。不要把已预配置的包发布到公共仓库。
 

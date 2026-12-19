@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
 > **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（仅核对管理台入口，原部署验证为 2026-12-13）
 
 ## 一、端口
 
@@ -29,7 +29,7 @@ ssh -N -T -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:21119:127.0.0.1:21119 operator@desk.example.org
 ```
 
-多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查欢迎页地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
+多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查「运行总览」中「客户端接入」的地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
 
 在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、两条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
 
@@ -71,7 +71,7 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 | 信令公钥 | 部署挂载的公钥文件。更换身份会影响全部已配置客户端，常规升级请保留原身份 |
 
 1. 需要调整正式地址时，先记录现有配置。按第三节改部署参数，重新创建应用容器并检查 `/health`。单纯重启进程不会更新容器环境。
-2. 在使用服务端默认值的浏览器重新打开设置。检查欢迎区地址和公钥，并[测试 HTTPS 与 WSS](02-proxy.md)。若浏览器仍在使用上次测试地址，先清除本地覆盖。
+2. 在使用服务端默认值的浏览器重新打开设置。检查「客户端接入」中的地址和公钥，并[测试 HTTPS 与 WSS](02-proxy.md)。若浏览器仍在使用上次测试地址，先清除本地覆盖。
 3. 临时测试可仅保存到当前浏览器，在经典版 `/webclient/index.html` 验证。切换到服务端页签查看设置不会清除本地覆盖，其他设备不受影响。没有可写字段时，服务端保存按钮不可用。
 
 主分支的 `/webclient/` 使用本站客户端账号，连接时只读取部署方提供的信令配置。控制台、经典版和新版网页的登录各自独立。排查时请确认打开的是哪一个入口。

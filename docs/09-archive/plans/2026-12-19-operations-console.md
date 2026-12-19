@@ -1,9 +1,9 @@
 # 管理台巡检与界面实施计划
 
-> **状态** — DRAFT · 本轮交付范围<br>
+> **状态** — ARCHIVED · 已在主分支实现，尚未发布<br>
 > **对应代码** — `crates/server/src/services/overview.rs`、`crates/server/src/services/peer.rs`、`web/src/`<br>
-> **维护提示** — 验收后在[主分支回归范围](../../08-progress/05-current.md)登记验证结果与限制。<br>
-> **最后验证** — 2026-12-19（现有页面、路由和数据字段）
+> **维护提示** — 当前操作见[管理台使用说明](../../04-modules/01-console.md)，验证结果与限制见[主分支回归范围](../../08-progress/05-current.md)。<br>
+> **最后验证** — 2026-12-19（隔离 PostgreSQL、Chromium、Windows 工作区）
 
 ## 一、日常操作
 
