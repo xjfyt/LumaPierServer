@@ -1,9 +1,9 @@
-# LumaPier 服务端文档中心
+# LumaPierServer 文档中心
 
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `crates/`、`web/`、`deploy/`、`tools/`<br>
 > **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19
 
 先读[安装与首次连接](02-getting-started/01-deploy.md)。运维从[备份恢复](05-maintenance/01-recovery.md)开始，评估能否替代现有系统请读[逐项验收](08-progress/01-acceptance.md)。
 
@@ -26,7 +26,7 @@
 
 ## 二、对照资料
 
-[Windows 工具与客户端源码](https://github.com/xjfyt/lumapier)由客户端仓维护。以下中文专题沿用上游文件名，按 LumaPier 现行实现补充适用条件。安装、升级和恢复请先读上表中的 02 和 05 章。
+[Windows 工具与客户端源码](https://github.com/xjfyt/LumaPier)由客户端仓维护。以下中文专题沿用上游文件名，按 LumaPier 现行实现补充适用条件。安装、升级和恢复请先读上表中的 02 和 05 章。
 
 | 需要核对的内容 | 中文专题 |
 | --- | --- |

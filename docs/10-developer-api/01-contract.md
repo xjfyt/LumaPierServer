@@ -142,12 +142,12 @@
 
 ## 三、重现原版脚本联调
 
-使用一个全新的独立部署目录，端口前缀 251，主库 PostgreSQL。测试机隔离且回环可访问，已克隆受信的 [RustDesk 基线脚本](https://github.com/xjfyt/lumapier/tree/c0640735cf9efd83924f974d0eda8e614519b7ba/res)。测试会创建管理员、合成账号、设备及策略，并在测试组内修改和删除记录。
+使用一个全新的独立部署目录，端口前缀 251，主库 PostgreSQL。测试机隔离且回环可访问，已克隆受信的 [RustDesk 基线脚本](https://github.com/xjfyt/LumaPier/tree/c0640735cf9efd83924f974d0eda8e614519b7ba/res)。测试会创建管理员、合成账号、设备及策略，并在测试组内修改和删除记录。
 
 ```bash
 python3 -m venv /tmp/lumapier-qa-env
 /tmp/lumapier-qa-env/bin/python -m pip install requests==2.34.2 tzdata
-/tmp/lumapier-qa-env/bin/python tools/smoke_console.py --empty-qa-port 25114 --rustdesk-res ../lumapier/res
+/tmp/lumapier-qa-env/bin/python tools/smoke_console.py --empty-qa-port 25114 --rustdesk-res ../LumaPier/res
 ```
 
 脚本检查回环、高端口和空库状态。仅在已隔离的测试网络，存在名为 `lumapier-qa-mail`、端口 1025、禁止向外投递的收件器时，首次运行附加 `--qa-mail-sink`。默认跳过邀请，完整验证时使用另一个全新实例。原始脚本以进程内入口执行，账号和临时会话不出现在操作系统命令行或结果中。

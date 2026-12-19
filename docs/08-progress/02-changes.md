@@ -52,7 +52,7 @@
 
 ## 四、客户端与回归边界
 
-[客户端变更](https://github.com/xjfyt/lumapier/compare/f8c0e7424c33d368f6ebae2a379c55099064316f...c0640735cf9efd83924f974d0eda8e614519b7ba)新增独立的 Windows 接入工具。已有 README、中文文档、AGENTS、工作流和问题模板变动用于引导分叉仓用户及避免自动触发上游发布。Rust、Flutter、原生协议和子模块引用没有改动。已安装原版的用户可沿用原配置路径。
+[客户端变更](https://github.com/xjfyt/LumaPier/compare/f8c0e7424c33d368f6ebae2a379c55099064316f...c0640735cf9efd83924f974d0eda8e614519b7ba)新增独立的 Windows 接入工具。已有 README、中文文档、AGENTS、工作流和问题模板变动用于引导分叉仓用户及避免自动触发上游发布。Rust、Flutter、原生协议和子模块引用没有改动。已安装原版的用户可沿用原配置路径。
 
 回归验证分为 Linux 工作区、PostgreSQL 初始化与脚本、管理台、Web 客户端及 Windows 原版运行。结果与局限见[验收记录](01-acceptance.md)。
 

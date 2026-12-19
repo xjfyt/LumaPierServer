@@ -10,13 +10,13 @@ import sys
 import time
 from zipfile import ZipFile
 
-REPO = "xjfyt/lumapier-server"
+REPO = "xjfyt/LumaPierServer"
 BRANCH = "main"
 WORKFLOWS = {"images": "lumapier-images.yml", "checks": "lumapier.yml"}
 MANIFEST = Path(".github/lumapier-release.json")
 BETA = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.([0-9]+)")
 NOTES = Path("docs/08-progress/04-beta9.md")
-TITLE = "LumaPier 服务端"
+TITLE = "LumaPierServer"
 
 
 def require(ok, message):

@@ -35,8 +35,8 @@ git archive "$revision" -- LICENSE deploy/{.gitattributes,.gitignore,prepare.sh,
     docs/assets/{backup,backup-failure}.png | tar -x -C "$bundle"
 printf '%s\n' "$tag" >"$bundle/deploy/image.txt"
 printf '%s\n' "$revision" >"$bundle/REVISION"
-printf '# LumaPier 服务端 · Linux %s\n\n## 一、安装\n\n[离线部署与校验](docs/02-getting-started/02-offline.md) · [对应源码](https://github.com/xjfyt/lumapier-server/tree/%s)\n\n## 二、维护\n\n[配置与巡检](docs/README.md) · [备份、升级和恢复](docs/05-maintenance/01-recovery.md)\n' "$arch" "$revision" >"$bundle/README.md"
-printf '# LumaPier 离线手册\n\n## 一、首次部署\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [HTTPS 和 WSS](03-config/02-proxy.md)\n\n## 二、日常维护\n\n[巡检与容量](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
+printf '# LumaPierServer · Linux %s\n\n## 一、安装\n\n[离线部署与校验](docs/02-getting-started/02-offline.md) · [对应源码](https://github.com/xjfyt/LumaPierServer/tree/%s)\n\n## 二、维护\n\n[配置与巡检](docs/README.md) · [备份、升级和恢复](docs/05-maintenance/01-recovery.md)\n' "$arch" "$revision" >"$bundle/README.md"
+printf '# LumaPierServer 离线手册\n\n## 一、首次部署\n\n[部署](02-getting-started/02-offline.md) · [配置](03-config/01-network.md) · [HTTPS 和 WSS](03-config/02-proxy.md)\n\n## 二、日常维护\n\n[巡检与容量](05-maintenance/02-operations.md) · [备份与恢复](05-maintenance/01-recovery.md)\n' >"$bundle/docs/README.md"
 docker image save "$tag" "$postgres" | gzip -1 >"$bundle/images.tar.gz"
 (cd "$bundle" && sha256sum images.tar.gz > images.tar.gz.sha256)
 tar -C "$stage" -cf - "$name" | gzip -1 >"$stage/$name.tar.gz"

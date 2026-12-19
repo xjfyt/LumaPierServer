@@ -18,6 +18,6 @@
 
 ## 三、变更记录
 
-2026-12-12 首次登记。[客户端仓](https://github.com/xjfyt/lumapier)保留基线及原生会话实现。已在 Windows 验证官方签名包，Linux 合成桌面和 Edge 会话记录见[验收表](../../08-progress/01-acceptance.md)。
+2026-12-12 首次登记。[客户端仓](https://github.com/xjfyt/LumaPier)保留基线及原生会话实现。已在 Windows 验证官方签名包，Linux 合成桌面和 Edge 会话记录见[验收表](../../08-progress/01-acceptance.md)。
 
 [返回借鉴总览](../00-overview.md)

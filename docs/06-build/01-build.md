@@ -46,8 +46,8 @@ bash deploy/offline.sh
 
 ### 1、持续集成
 
-- [工作区检查](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier.yml) 在 Linux 和 Windows 分别执行文档、前端与 Rust 测试。Linux 还用一次性 PostgreSQL 运行接口回归。
-- [镜像作业](https://github.com/xjfyt/lumapier-server/actions/workflows/lumapier-images.yml) 使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 分开构建 x86_64 和 ARM64。对应 [Docker 多架构构建](https://docs.docker.com/build/ci/github-actions/multi-platform/) 的原生运行器方案。修改构建输入并推送主分支，或在 Actions 里手动启动。
+- [工作区检查](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier.yml) 在 Linux 和 Windows 分别执行文档、前端与 Rust 测试。Linux 还用一次性 PostgreSQL 运行接口回归。
+- [镜像作业](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier-images.yml) 使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 分开构建 x86_64 和 ARM64。对应 [Docker 多架构构建](https://docs.docker.com/build/ci/github-actions/multi-platform/) 的原生运行器方案。修改构建输入并推送主分支，或在 Actions 里手动启动。
 - 每台机器都重新导入归档，核对镜像上的完整提交号和 `io.lumapier.hbbs.routing-sha256`，验证启动、数据库类型、客户端脚本、隔离邮件与回调接收器、Web 资源、备份与恢复。各架构作业限时 150 分钟，通过后上传该架构的部署包和校验文件。
 - 两个原生作业都通过后，`index` 作业才取回本次运行的两份制品，限时 30 分钟。它生成单独的双架构应用镜像。三种制品均保留 14 天。日常构建不发布版本，不向外部镜像仓库推送。
 - 上游 `build.yml` 用于手动编译独立服务，缺少完整部署所需的信令和数据库镜像。
@@ -98,7 +98,7 @@ python3 tools/verify-proxy.py --qa-prefix 381
 
 ## 三、分发 Windows x64 启动器
 
-在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/01-windows.md)执行以下命令。
+在可信 Windows x64 主机按[客户端文档](https://github.com/xjfyt/LumaPier/blob/master/docs/06-build/01-windows.md)执行以下命令。
 
 ```powershell
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
@@ -152,12 +152,12 @@ cargo test --locked -p rustdesk-console \
 
 清单的 `version` 使用 `v主版本.次版本.补丁号-beta.N`，各段都填数字。后续版本在 `docs/08-progress/` 中新增一份 `两位序号-betaN.md`，例如 `v0.1.0-beta.10` 对应文件名末尾的 `-beta10.md`。同一 beta 序号只能匹配一份说明。保留历史文件，按[文档约定](../00-doc-rules.md)更新索引。正文须写明完整版本号，至少包含「一、」和「二、」两章。
 
-用 Markdown 直接链接 `https://github.com/xjfyt/lumapier-server/releases/download/<版本>/<文件名>` 下的六个文件，包含两份部署包 `.tar.gz`、各自的 `.tar.gz.sha256`、`BUILDINFO.json` 和 `SHA256SUMS`。说明本身生成第七个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
+用 Markdown 直接链接 `https://github.com/xjfyt/LumaPierServer/releases/download/<版本>/<文件名>` 下的六个文件，包含两份部署包 `.tar.gz`、各自的 `.tar.gz.sha256`、`BUILDINFO.json` 和 `SHA256SUMS`。说明本身生成第七个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
 
 ### 3、先预检再发布
 
 1. 在仓库根目录执行 `python3 -B tools/test_github_release.py` 离线检查规则。仅修改发布工具、相关测试或[发布工作流](../../.github/workflows/lumapier-release.yml)时，主分支作业只做脚本回归，不重新下载历史制品。
-2. 将清单和对应说明一起推送到 `main`，或在该分支手动运行「LumaPier 预发行版」。确认 `stage` 步骤已执行并成功。预检检查构建来源、受检查路径的提交差异、两份未过期外层归档的大小和摘要、包内文件清单和内层摘要、应用及数据库镜像的标签和架构、应用提交号与说明链接。
+2. 将清单和对应说明一起推送到 `main`，或在该分支手动运行「LumaPierServer 预发行版」。确认 `stage` 步骤已执行并成功。预检检查构建来源、受检查路径的提交差异、两份未过期外层归档的大小和摘要、包内文件清单和内层摘要、应用及数据库镜像的标签和架构、应用提交号与说明链接。
 3. 仅在取得该版本发布授权、主分支预检成功后，给已检查的提交推送与 `version` 一致的标签。标签作业重跑回归和预检，通过 [GitHub CLI](https://cli.github.com/manual/gh_api) 调用[发布接口](https://docs.github.com/en/rest/releases/releases#create-a-release)创建草稿。待列表中同标签草稿与返回的编号相符，才上传并核对七份附件，最后标为预发行版，不设为最新稳定版。
 4. 再次核对公开页附件名、字节数和摘要。`BUILDINFO.json` 的 `revision` 记录发行提交，`runs.images.commit` 记录镜像构建提交。中断重跑时仅补传草稿缺失项。已有文件不一致或上传未完成时先核对草稿，不覆盖已有附件。
 

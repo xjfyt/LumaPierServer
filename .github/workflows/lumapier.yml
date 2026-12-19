@@ -1,4 +1,4 @@
-name: LumaPier checks
+name: LumaPierServer checks
 
 on:
   push:

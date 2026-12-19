@@ -9,8 +9,8 @@
 
 | 层 | 当前组件 | 边界 |
 | --- | --- | --- |
-| Windows 接入 | [LumaPier 启动器 0.1.0](https://github.com/xjfyt/lumapier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
-| 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带 LumaPier 启动器的基础包。 |
+| Windows 接入 | [LumaPier 启动器 0.1.0](https://github.com/xjfyt/LumaPier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
+| 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/LumaPier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带 LumaPier 启动器的基础包。 |
 | 管理台 | React、Kumo、TypeScript 和 Rust Axum | 管理员通过 `/_admin/` 管理身份、授权和日志，客户端走 `/api/`。 |
 | 网页远控 | [新版入口与经典版](../02-getting-started/01-deploy.md) | 主分支的 `/webclient/` 使用客户端账号。选择设备后在当前标签页一次性跳转至 `/webclient/viewer.html`。`/webclient/index.html` 保留经典版。访客授权独立。 |
 | 管理后台 | [dockers-x Console 0.2.66 基线](https://github.com/dockers-x/rustdesk-console/tree/15a73c145a9cadd194c00d6494da66a8bb01adb6) | 为兼容上游，二进制仍名为 `rustdesk-console`，健康接口中的 revision 用于区分 LumaPier 构建。 |

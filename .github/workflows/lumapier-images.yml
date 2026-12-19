@@ -1,4 +1,4 @@
-name: LumaPier Docker images
+name: LumaPierServer Docker images
 
 on:
   push:
@@ -66,8 +66,8 @@ jobs:
       - name: Check out the compatible client scripts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          repository: xjfyt/lumapier
-          ref: 41fb7b97178c0d233849f3e8679b048f061f1ced
+          repository: xjfyt/LumaPier
+          ref: 30cd5e2edb5726c119c20fbdc804a4830739c06d
           persist-credentials: false
           sparse-checkout: res
           path: client-scripts

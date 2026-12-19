@@ -140,9 +140,9 @@
 
 独立 Nginx 代理实测通过 HTTPS 与两条 WSS 升级。新版会话页在隔离 Linux 桌面上经人工批准，随后浏览器解码 1440 × 900 画面。断开后可见最近连接并能正常注销。
 
-[双架构离线复验](https://github.com/xjfyt/lumapier-server/actions/runs/50004814747)中，amd64 完成离线安装与恢复。arm64 构建完成，PostgreSQL 已就绪，应用容器在探针执行前反复重启。 `deploy/health.sh` 区分 API 和信令端口的探针失败。 `deploy/package.sh` 在最终镜像内检查三个服务进程的版本命令。 `deploy/start.sh` 记录退出的进程和状态码，`tools/verify-image.sh` 在清理临时容器前只保留启动诊断。
+[双架构离线复验](https://github.com/xjfyt/LumaPierServer/actions/runs/50004814747)中，amd64 完成离线安装与恢复。arm64 构建完成，PostgreSQL 已就绪，应用容器在探针执行前反复重启。 `deploy/health.sh` 区分 API 和信令端口的探针失败。 `deploy/package.sh` 在最终镜像内检查三个服务进程的版本命令。 `deploy/start.sh` 记录退出的进程和状态码，`tools/verify-image.sh` 在清理临时容器前只保留启动诊断。
 
-[镜像内启动检查](https://github.com/xjfyt/lumapier-server/actions/runs/50007470647)发现 arm64 的 `hbbs` 缺少 `libssl.so.3`。 `deploy/Dockerfile` 在运行镜像中安装 `libssl3`，已有启动检查继续用于两种架构。
+[镜像内启动检查](https://github.com/xjfyt/LumaPierServer/actions/runs/50007470647)发现 arm64 的 `hbbs` 缺少 `libssl.so.3`。 `deploy/Dockerfile` 在运行镜像中安装 `libssl3`，已有启动检查继续用于两种架构。
 
 本轮还在独立 PostgreSQL 实例完成了新版网页登录、已分配设备、窄屏深色视图、撤权刷新与退出测试。使用含两个合成用户与一个控制角色的 294 备份，先恢复至空目录再升级到 295。再次备份并在另一空目录恢复，核对 55 张表、用户、角色、设备、会话审计的数量与信令公钥一致。
 
@@ -206,5 +206,13 @@
 | 已离线 | 6.73 | 8.83 |
 
 含预热共 72 次响应对账通过。6,000 台在线、7,500 台离线、1,500 台未上报。2,250 台长期离线属于离线数，750 台禁用与上述分类可重叠。7 天和 30 天桌面会话合计分别为 21,000 和 90,000。没有旧版本同条件对照、并发压测或生产环境数据。
+
+## 十、网页会话、品牌与小主机部署
+
+- [网页连接入口](../../web/src/connect/main.tsx)在登录和二次验证后保留待确认的目标，提供账号校验、目录加载重试与按账号清空最近记录。手动确认与远端批准分别保留。
+- [网页解码和回退](../../resources/web/VENDOR.md)同时服务普通和访客会话。WebCodecs 按输出绘制，OGV 按需加载。中断、切屏时使旧解码结果失效。经典版保留原解码器。[TailRemote 对照](../07-inspired/projects/tailremote.md)记录适用范围与复验方法。
+- 管理台默认显示 LumaPierServer，原有自定义标题和图标保留。同步默认欢迎文字、事务邮件、命令帮助、镜像来源与 API 文档。发布包前缀、容器名、监控指标键、数据路径和已绑定验证器兼容旧版。客户端展示名为 LumaPier。
+- [部署模板](../../deploy/compose.yaml)支持分别设置应用与数据库的 CPU 和内存上限。准备脚本下调超出本机核数的默认值，已有站点按[升级步骤](../05-maintenance/01-recovery.md)处理。初始化、备份和自签客户端设置共用新目录创建逻辑，保留原有 Unix 权限。
+- 本机生产网页构建通过，前端 124 项、Rust 445 项通过，Rust 另有 3 项按环境跳过。隔离 PostgreSQL 17.12 验证 9 份兼容脚本中的 64/65 项，余下的 SMTP 邀请由镜像任务覆盖。管理台 Chromium、登录转网页和会话撤销流程通过。另检验 108 组管理台布局及 108 组模拟网页入口布局。屏幕测试使用本机合成画面，没有连接用户设备。
 
 [返回文档中心](../README.md)

@@ -37,12 +37,12 @@
 
 | 仓库 | 任务 | 记录 |
 | --- | --- | --- |
-| 服务端 | 工作区检查，Linux 和 Windows 均已核对 | [49015485022](https://github.com/xjfyt/lumapier-server/actions/runs/49015485022) |
-| 服务端 | amd64、arm64 分别在原生运行器构建、导入离线镜像，65 种脚本操作和备份恢复均通过。amd64 另做浏览器与备份失败重试检查 | [49015484992](https://github.com/xjfyt/lumapier-server/actions/runs/49015484992) |
-| 客户端 | Windows x64 启动器打包、签名来源与 107 个文件核验通过 | [49013166548](https://github.com/xjfyt/lumapier/actions/runs/49013166548) |
-| 客户端 | 原生多平台构建及独立复验按架构列入[客户端构建记录](https://github.com/xjfyt/lumapier/blob/v0.1.0-beta.9/docs/06-build/02-source.md) | [49011212867](https://github.com/xjfyt/lumapier/actions/runs/49011212867) |
+| 服务端 | 工作区检查，Linux 和 Windows 均已核对 | [49015485022](https://github.com/xjfyt/LumaPierServer/actions/runs/49015485022) |
+| 服务端 | amd64、arm64 分别在原生运行器构建、导入离线镜像，65 种脚本操作和备份恢复均通过。amd64 另做浏览器与备份失败重试检查 | [49015484992](https://github.com/xjfyt/LumaPierServer/actions/runs/49015484992) |
+| 客户端 | Windows x64 启动器打包、签名来源与 107 个文件核验通过 | [49013166548](https://github.com/xjfyt/LumaPier/actions/runs/49013166548) |
+| 客户端 | 原生多平台构建及独立复验按架构列入[客户端构建记录](https://github.com/xjfyt/LumaPier/blob/v0.1.0-beta.9/docs/06-build/02-source.md) | [49011212867](https://github.com/xjfyt/LumaPier/actions/runs/49011212867) |
 
-服务端标签指向 `b391d365acc0`。[发布预检](https://github.com/xjfyt/lumapier-server/actions/runs/49017199832)和[提交复测](https://github.com/xjfyt/lumapier-server/actions/runs/49017199824)均通过。首次创建草稿后列表尚未显示该版本，[重跑发布作业](https://github.com/xjfyt/lumapier-server/actions/runs/49017831917)复用原草稿完成发布。重新从[公开下载页](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)取回的 7 份附件共 371,754,357 字节，两份离线包及各自校验文件均与待发文件一致。另核对了中文说明、构建记录和总清单。
+服务端标签指向 `b391d365acc0`。[发布预检](https://github.com/xjfyt/LumaPierServer/actions/runs/49017199832)和[提交复测](https://github.com/xjfyt/LumaPierServer/actions/runs/49017199824)均通过。首次创建草稿后列表尚未显示该版本，[重跑发布作业](https://github.com/xjfyt/LumaPierServer/actions/runs/49017831917)复用原草稿完成发布。重新从[公开下载页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.9)取回的 7 份附件共 371,754,357 字节，两份离线包及各自校验文件均与待发文件一致。另核对了中文说明、构建记录和总清单。
 
 ## 二、beta.9 联调与边界复核
 
@@ -83,7 +83,7 @@
 
 ### 4、原生客户端与网页端实测
 
-使用[客户端预发行版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)中的 Linux x64 DEB（`67559e8d35e2`）、本版 amd64 服务端（`9857ec900535`）与独立 PostgreSQL 17.10。登记测试与配对测试分别使用空库。所有账号、桌面和文件仅用于验收。配对服务没有向宿主机发布端口。
+使用[客户端预发行版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)中的 Linux x64 DEB（`67559e8d35e2`）、本版 amd64 服务端（`9857ec900535`）与独立 PostgreSQL 17.10。登记测试与配对测试分别使用空库。所有账号、桌面和文件仅用于验收。配对服务没有向宿主机发布端口。
 
 | 操作 | 实际观察 |
 | --- | --- |

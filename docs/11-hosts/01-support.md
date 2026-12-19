@@ -26,7 +26,7 @@ beta.9 的 Linux 主控端在 Xvfb 与 Openbox 中运行。精简容器缺少活
 
 beta.8 的直连基线使用两个独立容器、合成账号及模拟座席。浏览器验收使用 Edge。各轮的终端与传输路径分开记录。
 
-Windows 为客户端验收机器，同时作为服务端代码兼容性检查平台。首轮服务端自测的 MMDB 目录同步、录像路径分隔符和带问号的 WAL 备份目录问题已修复。当前交付 Linux 容器。客户端构建提交、每种架构的实际运行器及验收方式见[多平台构建手册](https://github.com/xjfyt/lumapier/blob/master/docs/06-build/02-source.md)。
+Windows 为客户端验收机器，同时作为服务端代码兼容性检查平台。首轮服务端自测的 MMDB 目录同步、录像路径分隔符和带问号的 WAL 备份目录问题已修复。当前交付 Linux 容器。客户端构建提交、每种架构的实际运行器及验收方式见[多平台构建手册](https://github.com/xjfyt/LumaPier/blob/master/docs/06-build/02-source.md)。
 
 [查看合成设备墙的窄屏示例](../assets/devices-mobile.png)
 

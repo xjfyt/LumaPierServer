@@ -2,7 +2,8 @@ FROM rust:1.96.0-bookworm AS files
 FROM debian:bookworm-slim
 ARG BUILD_REVISION=local
 ARG ROUTING_SHA256
-LABEL org.opencontainers.image.source="https://github.com/xjfyt/lumapier-server" \
+LABEL org.opencontainers.image.title="LumaPierServer" \
+      org.opencontainers.image.source="https://github.com/xjfyt/LumaPierServer" \
       io.lumapier.hbbs.routing-sha256="$ROUTING_SHA256" \
       org.opencontainers.image.revision="$BUILD_REVISION"
 RUN apt-get update \
