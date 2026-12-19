@@ -1756,11 +1756,16 @@ async fn seed(
         return Ok(());
     }
 
-    tracing::info!("Admin Username Is: {}", config.admin.username);
-    tracing::info!("Admin password loaded from config/env.");
+    let username = services::user::setup_username(&config.admin.username)
+        .context("Initial administrator username is incompatible with the login form")?;
+    anyhow::ensure!(
+        config.admin.password.len() >= 4,
+        "Initial administrator password is too short for the login form"
+    );
+    tracing::info!("Initial administrator loaded from configuration.");
     let hash = password::encrypt_password(&config.admin.password)?;
     let admin = user::ActiveModel {
-        username: Set(config.admin.username.clone()),
+        username: Set(username),
         nickname: Set("Admin".to_string()),
         status: Set(user::STATUS_ENABLE),
         is_admin: Set(Some(true)),
@@ -2050,6 +2055,65 @@ mod tests {
         assert_eq!(admin.username, "admin");
         assert!(admin.is_admin());
         assert!(crate::support::password::verify_password(&admin.password, "change-me").0);
+    }
+
+    #[test]
+    fn setup_username_checks_login_limits_after_formatting() {
+        use services::user::setup_username;
+        assert_eq!(
+            setup_username("  Team Admin ").as_deref(),
+            Some("teamadmin")
+        );
+        assert_eq!(setup_username(" 管 理 ").as_deref(), Some("管理"));
+        assert!(setup_username(" a  ").is_none());
+        assert!(setup_username("a\nb").is_none());
+        assert!(setup_username(&"a".repeat(256)).is_some());
+        assert!(setup_username(&"a".repeat(257)).is_none());
+        assert!(setup_username(&"İ".repeat(100)).is_none());
+    }
+
+    #[tokio::test]
+    async fn first_admin_retries_bad_settings_and_matches_password_login() {
+        let db = memory_db().await;
+        let i18n = I18n::load("en");
+        let mut cfg = test_config("local-fixture");
+        cfg.admin.force_change_password = true;
+        initialize_database(&db, &cfg, None).await.unwrap();
+        for (username, password) in [("A ", "local-fixture"), ("Team Admin", "abc")] {
+            cfg.admin.username = username.into();
+            cfg.admin.password = password.into();
+            assert!(migrate_and_seed(&db, &cfg, &i18n, "en").await.is_err());
+            assert!(first_run_seed_marker(&db).await.unwrap().is_some());
+            assert_eq!(user::Entity::find().count(&db).await.unwrap(), 0);
+            assert_eq!(group::Entity::find().count(&db).await.unwrap(), 0);
+        }
+
+        cfg.admin.password = "local-fixture".into();
+        migrate_and_seed(&db, &cfg, &i18n, "en").await.unwrap();
+        let admin = services::user::info_by_username_password(
+            &db,
+            &cfg,
+            &cfg.admin.username,
+            &cfg.admin.password,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(admin.username, "teamadmin");
+        assert!(admin.is_admin() && admin.must_change_password);
+        assert!(first_run_seed_marker(&db).await.unwrap().is_none());
+        cfg.admin.username = "Different".into();
+        migrate_and_seed(&db, &cfg, &i18n, "en").await.unwrap();
+        assert_eq!(user::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(
+            user::Entity::find()
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .username,
+            "teamadmin"
+        );
     }
 
     #[test]

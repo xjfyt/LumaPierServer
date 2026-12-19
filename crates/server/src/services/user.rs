@@ -542,6 +542,16 @@ pub(crate) fn format_username(username: &str) -> String {
     username.replace(' ', "").to_lowercase()
 }
 
+/// The initial account must be usable through the normal password-login form.
+pub(crate) fn setup_username(username: &str) -> Option<String> {
+    let username = username.trim();
+    let canonical = format_username(username);
+    (username.len() <= 256
+        && (2..=256).contains(&canonical.len())
+        && !canonical.chars().any(char::is_control))
+    .then_some(canonical)
+}
+
 pub async fn is_username_exists(db: &DatabaseConnection, username: &str) -> Result<bool, DbErr> {
     Ok(info_by_username(db, username).await?.is_some())
 }
@@ -562,13 +572,13 @@ pub async fn create(
     db: &DatabaseConnection,
     mut model: user::Model,
 ) -> Result<user::Model, String> {
+    model.username = format_username(&model.username);
     if is_username_exists(db, &model.username)
         .await
         .map_err(|e| e.to_string())?
     {
         return Err("UsernameExists".to_string());
     }
-    model.username = format_username(&model.username);
     let password = std::mem::take(&mut model.password);
     model.password = tokio::task::spawn_blocking(move || encrypt_password(&password))
         .await

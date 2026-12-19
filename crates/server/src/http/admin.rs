@@ -562,8 +562,10 @@ pub async fn setup_initialize(
     if services::user::has_admin(&state.db).await.unwrap_or(true) {
         return resp::fail(101, state.tr(&lang, "SetupAlreadyInitialized"));
     }
-    let username = f.username.trim();
-    if username.len() < 2 || f.password.len() < 4 {
+    let Some(username) = services::user::setup_username(&f.username) else {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    };
+    if f.password.len() < 4 {
         return resp::fail(101, state.tr(&lang, "ParamsError"));
     }
     if f.password != f.confirm_password {
@@ -571,7 +573,7 @@ pub async fn setup_initialize(
     }
     let model = user::Model {
         id: 0,
-        username: username.to_string(),
+        username,
         email: f.email.trim().to_string(),
         password: f.password,
         nickname: f.nickname.trim().to_string(),
