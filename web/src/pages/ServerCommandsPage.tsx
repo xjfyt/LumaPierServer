@@ -57,6 +57,8 @@ interface RelayPoolView {
 interface RelayPoolSaveResult {
   pool: RelayPoolView;
   response: string;
+  sync_status?: "sent" | "failed" | "skipped";
+  sync_error?: string | null;
 }
 
 interface RelayServerCheck {
@@ -96,6 +98,37 @@ function relayLines(value: string) {
     .join("\n");
 }
 
+export function relayCheckForDraft(draft: string, check: {
+  variables?: string;
+  data?: RelayServerCheck[];
+  error: Error | null;
+}) {
+  return check.variables === relayLines(draft) ? check : undefined;
+}
+
+export function RelaySyncNotice({ result, onRetry }: {
+  result: RelayPoolSaveResult;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  const failed = result.sync_status === "failed";
+  const message = failed ? t("relayPoolSyncFailed")
+    : result.sync_status === "sent" ? t("relayPoolSyncSent")
+    : !result.pool.persisted ? t("relayPoolCleared")
+    : result.response || t("operationSuccess");
+  return (
+    <div className="mt-3 grid gap-2 break-words text-sm" role={failed ? "alert" : "status"}>
+      <span className={failed ? "text-kumo-danger" : "text-kumo-default"}>{message}</span>
+      {failed && result.sync_error && <span className="text-xs text-kumo-subtle">{result.sync_error}</span>}
+      {failed && result.pool.persisted && (
+        <Button className="justify-self-start" variant="secondary" onClick={onRetry}>
+          {t("relayPoolRetrySaved")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function parseAlwaysUseRelay(value?: string | null) {
   const normalized = (value ?? "").toLowerCase();
   return normalized.includes("true") || normalized.includes("y");
@@ -113,8 +146,7 @@ export function ServerCommandsPage() {
   const [sendError, setSendError] = useState("");
   const [rulesOpen, setRulesOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [relayServers, setRelayServers] = useState("");
-  const [relayChecks, setRelayChecks] = useState<RelayServerCheck[]>([]);
+  const [relayDraft, setRelayDraft] = useState<string>();
   const [alwaysUseRelay, setAlwaysUseRelay] = useState(false);
   const [controlMessage, setControlMessage] = useState("");
   const [controlError, setControlError] = useState("");
@@ -155,10 +187,8 @@ export function ServerCommandsPage() {
     setAlwaysUseRelay(parseAlwaysUseRelay(structured.data.always_use_relay));
   }, [structured.data]);
 
-  useEffect(() => {
-    if (!relayPool.data) return;
-    setRelayServers(relayPool.data.persisted ? relayPool.data.servers.join("\n") : "");
-  }, [relayPool.data]);
+  const savedServers = relayPool.data?.servers.join("\n") ?? "";
+  const relayServers = relayDraft ?? savedServers;
 
   const save = useMutation({
     mutationFn: () =>
@@ -197,38 +227,36 @@ export function ServerCommandsPage() {
     },
   });
 
+  // Reset detaches the previous mutation observer. Late successes and failures
+  // cannot publish stale checks, even after the draft changes A -> B -> A.
+  const checkRelayServers = useMutation({
+    mutationFn: (value: string) =>
+      apiPost<RelayServerCheck[]>("/api/admin/rustdesk/relayServers/check", { value }),
+  });
+  const currentCheck = relayCheckForDraft(relayServers, checkRelayServers);
+  const relayChecks = currentCheck?.data ?? [];
+
   const updateRelayServers = useMutation({
-    mutationFn: (value?: string) =>
+    mutationFn: ({ value, retry = false }: { value: string; retry?: boolean }) =>
       apiPatch<RelayPoolSaveResult>("/api/admin/rustdesk/relayServers", {
-        value: value ?? relayServers,
+        value, report_sync: true, retry_saved: retry,
       }),
-    onSuccess: (res) => {
+    onMutate: () => {
+      checkRelayServers.reset();
+      setControlMessage("");
       setControlError("");
-      setControlMessage(res.response || t("operationSuccess"));
-      setRelayServers(res.pool.persisted ? res.pool.servers.join("\n") : "");
-      setRelayChecks([]);
+    },
+    onSuccess: (res) => {
+      qc.setQueryData(["rustdesk-relay-pool"], res.pool);
+      setRelayDraft(undefined);
+      setControlMessage(res.response);
       void relayPool.refetch();
       void structured.refetch();
     },
-    onError: (err) => {
-      const ae = err as ApiError;
-      setControlError(ae.message || t("operationFailed"));
-    },
-  });
-
-  const checkRelayServers = useMutation({
-    mutationFn: (value: string) =>
-      apiPost<RelayServerCheck[]>("/api/admin/rustdesk/relayServers/check", {
-        value,
-      }),
-    onSuccess: (res) => {
-      setRelayChecks(res);
-      setControlError("");
-      setControlMessage(t("relayPoolCheckComplete"));
-    },
-    onError: (err) => {
-      const ae = err as ApiError;
-      setControlError(ae.message || t("operationFailed"));
+    onError: () => {
+      // A lost HTTP response cannot tell us which step completed.
+      void relayPool.refetch();
+      void structured.refetch();
     },
   });
 
@@ -335,8 +363,12 @@ export function ServerCommandsPage() {
           </div>
           <Button
             variant="secondary"
-            onClick={() => void structured.refetch()}
-            loading={structured.isFetching}
+            onClick={() => {
+              checkRelayServers.reset();
+              void relayPool.refetch();
+              void structured.refetch();
+            }}
+            loading={structured.isFetching || relayPool.isFetching}
           >
             {t("queryServerState")}
           </Button>
@@ -348,11 +380,11 @@ export function ServerCommandsPage() {
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold">{t("relayPool")}</h3>
-                    <Badge variant={relayPool.data?.persisted ? "success" : "secondary"}>
-                      {relayPool.data?.persisted
-                        ? t("relayPoolPersisted")
-                        : t("relayPoolDefault")}
-                    </Badge>
+                    {relayPool.data && (
+                      <Badge variant="secondary">
+                        {relayPool.data.persisted ? t("relayPoolPersisted") : t("relayPoolDefault")}
+                      </Badge>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -373,10 +405,16 @@ export function ServerCommandsPage() {
                   aria-label={t("relayServersValue")}
                   className="min-h-32 w-full rounded-lg border border-kumo-line bg-kumo-elevated px-3 py-2 font-mono text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand"
                   value={relayServers}
+                  disabled={updateRelayServers.isPending || !relayPool.data}
                   placeholder={"relay-a.example.com\n192.0.2.20:21117"}
-                  onBlur={() => setRelayServers((value) => relayLines(value))}
+                  onBlur={() => {
+                    if (relayDraft !== undefined) setRelayDraft(relayLines(relayDraft));
+                  }}
                   onChange={(e) => {
-                    setRelayServers(e.target.value);
+                    checkRelayServers.reset();
+                    updateRelayServers.reset();
+                    setRelayDraft(e.target.value);
+                    setControlMessage("");
                     setControlError("");
                   }}
                 />
@@ -387,44 +425,42 @@ export function ServerCommandsPage() {
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button
                   variant="secondary"
-                  disabled={!relayLines(relayServers) || checkRelayServers.isPending}
+                  disabled={!relayLines(relayServers) || checkRelayServers.isPending || updateRelayServers.isPending}
                   loading={checkRelayServers.isPending}
-                  onClick={() => {
-                    const next = relayLines(relayServers);
-                    if (!next) {
-                      setControlError(t("relayPoolEmptyCheck"));
-                      return;
-                    }
-                    setRelayServers(next);
-                    checkRelayServers.mutate(next);
-                  }}
+                  onClick={() => checkRelayServers.mutate(relayLines(relayServers))}
                 >
                   {t("checkRelayServers")}
                 </Button>
                 <Button
-                  disabled={!status[ID_TARGET]}
+                  disabled={!relayLines(relayServers) || updateRelayServers.isPending}
                   loading={updateRelayServers.isPending}
-                  onClick={() => {
-                    const next = relayLines(relayServers);
-                    setRelayServers(next);
-                    updateRelayServers.mutate(next);
-                  }}
+                  onClick={() => updateRelayServers.mutate({ value: relayLines(relayServers) })}
                 >
                   {t("applyRelayServers")}
                 </Button>
                 <Button
                   variant="secondary"
-                  disabled={!status[ID_TARGET] || updateRelayServers.isPending}
-                  onClick={() => {
-                    setRelayServers("");
-                    updateRelayServers.mutate("");
-                  }}
+                  disabled={!relayPool.data?.persisted || updateRelayServers.isPending}
+                  onClick={() => updateRelayServers.mutate({ value: "" })}
                 >
                   {t("restoreRelayDefault")}
                 </Button>
               </div>
+              {relayPool.error && (
+                <p className="mt-3 break-words text-sm text-kumo-danger" role="alert">{relayPool.error.message}</p>
+              )}
+              {updateRelayServers.error && (
+                <p className="mt-3 break-words text-sm text-kumo-danger" role="alert">{updateRelayServers.error.message}</p>
+              )}
+              {currentCheck?.error && (
+                <p className="mt-3 break-words text-sm text-kumo-danger" role="alert">{currentCheck.error.message}</p>
+              )}
+              {updateRelayServers.data && updateRelayServers.data.pool.value === relayPool.data?.value && (
+                <RelaySyncNotice result={updateRelayServers.data}
+                  onRetry={() => updateRelayServers.mutate({ value: savedServers, retry: true })} />
+              )}
               {relayChecks.length > 0 && (
-                <div className="mt-3 rounded-lg border border-kumo-line bg-kumo-elevated">
+                <div role="status" className="mt-3 rounded-lg border border-kumo-line bg-kumo-elevated">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-kumo-line px-3 py-2">
                     <span className="text-sm font-medium">
                       {t("relayPoolCheckResults")}
@@ -461,7 +497,7 @@ export function ServerCommandsPage() {
                   {t("relayPoolCurrentRuntime")}
                 </div>
                 <div className="mt-2 min-h-10 break-words rounded-md border border-kumo-line bg-kumo-elevated px-3 py-2 font-mono text-xs">
-                  {structured.data?.relay_servers?.trim() || "—"}
+                  {structured.isFetching || structured.error ? "—" : structured.data?.relay_servers?.trim() || "—"}
                 </div>
               </div>
               <div className="rounded-lg border border-kumo-line bg-kumo-base p-4">

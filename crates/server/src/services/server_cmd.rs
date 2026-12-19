@@ -80,6 +80,22 @@ pub struct RelayPoolView {
     pub persisted: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RelaySyncStatus {
+    Sent,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelayPoolUpdate {
+    pub pool: RelayPoolView,
+    pub response: String,
+    pub sync_status: RelaySyncStatus,
+    pub sync_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RelayServerCheck {
     pub server: String,
@@ -326,19 +342,42 @@ pub async fn save_and_sync_relay_pool(
     db: &DatabaseConnection,
     config: &Config,
     input: &str,
-) -> Result<(RelayPoolView, String), String> {
+    retry_saved: bool,
+) -> Result<RelayPoolUpdate, String> {
     let _guard = acquire_relay_configuration_lock(config)?;
     let servers = normalize_relay_pool(input)?;
     crate::services::geo_relay::validate_relay_pool_change(db, &servers).await?;
-    let view = save_relay_pool(db, input).await?;
-    if !view.persisted {
-        return Ok((
-            view,
-            "relay pool override removed; hbbs runtime configuration was not changed".to_string(),
-        ));
+    let pool = if retry_saved {
+        // Never restore a stale draft over another administrator's changes.
+        let saved = load_relay_pool(db).await.map_err(|e| e.to_string())?;
+        if !saved.persisted || saved.servers != servers {
+            return Err("saved relay pool changed; refresh before retrying".to_owned());
+        }
+        saved
+    } else {
+        save_relay_pool(db, input).await?
+    };
+    if !pool.persisted {
+        return Ok(RelayPoolUpdate {
+            pool,
+            response: "relay pool override removed; hbbs runtime configuration was not changed"
+                .to_owned(),
+            sync_status: RelaySyncStatus::Skipped,
+            sync_error: None,
+        });
     }
-    let response = sync_relay_pool(config, &view.servers).await?;
-    Ok((view, response))
+    // A successful command exchange does not prove the live value. The UI reads
+    // it separately via structured_status, including after an ambiguous timeout.
+    let (sync_status, response, sync_error) = match sync_relay_pool(config, &pool.servers).await {
+        Ok(reply) => (RelaySyncStatus::Sent, reply, None),
+        Err(error) => (RelaySyncStatus::Failed, String::new(), Some(error)),
+    };
+    Ok(RelayPoolUpdate {
+        pool,
+        response,
+        sync_status,
+        sync_error,
+    })
 }
 
 pub async fn sync_saved_relay_pool(db: &DatabaseConnection, config: &Config) -> Result<(), String> {
@@ -643,6 +682,66 @@ mod tests {
     #[test]
     fn relay_pool_rejects_urls() {
         assert!(normalize_relay_pool("https://relay.example.com:21117").is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_relay_sync_can_retry_only_the_current_saved_pool() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let backend = db.get_database_backend();
+        let table = Schema::new(backend).create_table_from_entity(system_setting::Entity);
+        db.execute(backend.build(&table)).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.rustdesk.key_file = dir.path().join("example.pub").display().to_string();
+        config.admin.id_server_port = 0;
+
+        let result = save_and_sync_relay_pool(&db, &config, "one.example", false)
+            .await
+            .unwrap();
+        assert_eq!(result.sync_status, RelaySyncStatus::Failed);
+        assert!(result.sync_error.is_some());
+        assert_eq!(
+            load_relay_pool(&db).await.unwrap().value,
+            "one.example:21117"
+        );
+        assert!(
+            save_and_sync_relay_pool(&db, &config, "stale.example", true)
+                .await
+                .is_err()
+        );
+
+        db.execute_unprepared(
+            "CREATE TRIGGER no_rewrite BEFORE UPDATE ON system_settings BEGIN SELECT RAISE(ABORT, 'retry wrote settings'); END;",
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        config.admin.id_server_port = i32::from(listener.local_addr().unwrap().port()) + 1;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let expected = b"relay-servers one.example:21117";
+            let mut buf = vec![0; expected.len()];
+            socket.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf[..], expected);
+            socket.write_all(b"ack").await.unwrap();
+        });
+        let retry = save_and_sync_relay_pool(&db, &config, "one.example", true)
+            .await
+            .unwrap();
+        assert_eq!(retry.sync_status, RelaySyncStatus::Sent);
+        assert_eq!(retry.response, "ack");
+        server.await.unwrap();
+
+        let cleared = save_and_sync_relay_pool(&db, &config, "", false)
+            .await
+            .unwrap();
+        assert_eq!(cleared.sync_status, RelaySyncStatus::Skipped);
+        assert!(!load_relay_pool(&db).await.unwrap().persisted);
+        assert!(save_and_sync_relay_pool(&db, &config, "one.example", true)
+            .await
+            .is_err());
     }
 
     #[test]

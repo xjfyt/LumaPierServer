@@ -4786,6 +4786,10 @@ pub async fn rustdesk_relay_pool(State(state): State<AppState>, _user: AdminUser
 pub struct RelayServersForm {
     #[serde(default)]
     pub value: String,
+    #[serde(default)]
+    pub report_sync: bool,
+    #[serde(default)]
+    pub retry_saved: bool,
 }
 
 pub async fn rustdesk_check_relay_pool(
@@ -4804,8 +4808,20 @@ pub async fn rustdesk_update_relay_servers(
     _user: AdminUser,
     Json(f): Json<RelayServersForm>,
 ) -> Response {
-    match services::server_cmd::save_and_sync_relay_pool(&state.db, &state.config, &f.value).await {
-        Ok((pool, response)) => resp::success(json!({ "pool": pool, "response": response })),
+    match services::server_cmd::save_and_sync_relay_pool(
+        &state.db,
+        &state.config,
+        &f.value,
+        f.retry_saved,
+    )
+    .await
+    {
+        Ok(update) if f.report_sync => resp::success(update),
+        // Existing clients interpret code 0 as a successful command exchange.
+        Ok(update) => match update.sync_error {
+            Some(error) => resp::fail(101, error),
+            None => resp::success(json!({ "pool": update.pool, "response": update.response })),
+        },
         Err(e) => resp::fail(101, e),
     }
 }
