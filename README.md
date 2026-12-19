@@ -1,6 +1,6 @@
 # LumaPierServer 远程协助服务端
 
-[下载预发布版](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.9) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/LumaPier) · [开源许可](LICENSE)
+[下载预发布版](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/LumaPier) · [开源许可](LICENSE)
 
 ## 一、项目简介
 
@@ -8,7 +8,7 @@ LumaPierServer 为 LumaPier 提供自托管的远程协助服务。管理台集�
 
 **当前为 0.1 试用版。** 管理后台使用 PostgreSQL 17，hbbs 的设备注册索引保留 SQLite。原生客户端已在隔离桌面验证直连、中继和管理员断开。与官方 Pro 的差异按[逐项验收表](docs/08-progress/01-acceptance.md)登记。浏览器远控和跨平台打包请先看[平台状态](docs/11-hosts/01-support.md)。
 
-主分支更新了网页远控、管理台及会话限制。打开 `/webclient/`，使用客户端账号登录，再输入设备 ID 或选择获准的设备。原入口保留在页脚「经典版」。下图为当前源码界面，已发布的 beta.9 仍是原版入口。详见[网页连接步骤](docs/02-getting-started/01-deploy.md)及[本轮回归范围](docs/08-progress/05-current.md)。
+[beta.10](docs/08-progress/06-beta10.md) 包含新版网页远控、管理台、会话限制和远程输入修复。打开 `/webclient/`，使用客户端账号登录，再输入设备 ID 或选择获准的设备。原入口保留在页脚「经典版」。详见[网页连接步骤](docs/02-getting-started/01-deploy.md)及[本轮回归范围](docs/08-progress/05-current.md)。
 
 ![LumaPier 网页远控，浅色模式](docs/assets/web-client.jpg)
 
@@ -16,7 +16,7 @@ LumaPierServer 为 LumaPier 提供自托管的远程协助服务。管理台集�
 
 ### 1、使用离线镜像
 
-在 Linux 主机运行 `docker version --format '{{.Server.Arch}}'`，根据结果从[预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.9)下载对应的两份附件。先按[离线部署和校验](docs/02-getting-started/02-offline.md)核对摘要与平台。包内含应用、网页、信令、中继、PostgreSQL 镜像和中文手册。
+在 Linux 主机运行 `docker version --format '{{.Server.Arch}}'`，根据结果从[预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10)下载对应的两份附件。先按[离线部署和校验](docs/02-getting-started/02-offline.md)核对摘要与平台。包内含应用、网页、信令、中继、PostgreSQL 镜像和中文手册。
 
 | 主机架构 | 下载归档和同名校验文件 |
 | --- | --- |
@@ -39,10 +39,10 @@ curl -fsS http://127.0.0.1:21114/health
 
 ## 三、接入和日常使用
 
-打开[本机管理台](http://127.0.0.1:21114/_admin/)创建首位管理员。当前主分支默认可以用账号和密码登录，二次验证可在「账号安全」中启用。已发布的 beta.9 默认要求管理员绑定验证器。管理台默认仅监听本机。远端部署请先阅读[端口和转发](docs/03-config/01-network.md)及[反向代理、HTTPS 和 WSS](docs/03-config/02-proxy.md)，再设置对外地址。
+打开[本机管理台](http://127.0.0.1:21114/_admin/)创建首位管理员。beta.10 新站默认可以用账号和密码登录，二次验证可在「账号安全」中启用。从 beta.9 升级时保留既有验证策略。管理台默认仅监听本机。远端部署请先阅读[端口和转发](docs/03-config/01-network.md)及[反向代理、HTTPS 和 WSS](docs/03-config/02-proxy.md)，再设置对外地址。
 
 1. 建立用户、用户组和设备组，在设备详情确认归属。按[使用手册](docs/04-modules/01-console.md)区分后台管理、连接权限和会话中的控制限制。
-2. 客户端选择[对应平台版本](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。
+2. 客户端选择[对应平台版本](https://github.com/xjfyt/LumaPier/releases)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。
 3. 先测试一台已获同意的设备。完成连接后，核对策略回报、连接审计、文件审计和撤权效果。
 
 ## 四、备份和升级
