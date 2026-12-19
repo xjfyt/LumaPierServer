@@ -1,7 +1,7 @@
 // Run only against the disposable QA service. No browser data, screenshots or account details are exported.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { json } from "node:stream/consumers";
+import { json, text } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import { TOTP } from "otpauth";
 import { chromium } from "playwright-core";
@@ -108,6 +108,84 @@ async function initialize(page) {
     console.log("PASS  mobile setup QR rendered locally");
   }
   console.log("PASS  administrator setup and welcome");
+}
+
+async function verifyOverview(page) {
+  const dataAfter = async (path, key, value, target) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => {
+        const url = new URL(r.url());
+        return url.pathname === "/api/admin/" + path && url.searchParams.get(key) === value;
+      }),
+      target.click(),
+    ]);
+    const result = await response.json();
+    assert.equal(result.code, 0);
+    return result.data;
+  };
+  stage = "daily activity and local CSV";
+  const chart = page.getByRole("group", { name: "桌面会话", exact: true }).getByRole("link");
+  await chart.nth(6).waitFor();
+  assert.equal(await chart.count(), 7);
+  assert.equal(await button(page, "7 天").getAttribute("aria-pressed"), "true");
+  const { activity } = await dataAfter("overview", "days", "30", button(page, "30 天"));
+  assert.equal(activity.length, 30);
+  await chart.nth(29).waitFor();
+  await chart.last().focus();
+  await page.keyboard.press("Home");
+  assert.equal(await chart.first().evaluate((el) => document.activeElement === el), true);
+  await page.keyboard.press("ArrowRight");
+  const day = activity[1].day;
+  assert.equal(await page.locator(".daily-chart a:focus").getAttribute("href"), `#/audit_conn?from=${day}&to=${day}`);
+  assert.equal(await page.getByText("会话合计", { exact: false }).count(), 1);
+  await button(page, "登录账号").click();
+  assert.equal(await page.getByText("会话合计", { exact: false }).count(), 0);
+  await button(page, "桌面会话").click();
+  const [csv] = await Promise.all([page.waitForEvent("download"), button(page, "导出每日汇总 CSV").click()]);
+  try {
+    assert.equal(csv.suggestedFilename(), `activity-${activity[0].day}-${activity.at(-1).day}.csv`);
+    const [header, ...lines] = (await text(await csv.createReadStream())).trim().split(/\r?\n/);
+    assert.equal(header, '"日期","桌面会话","主控设备","被控设备","登录账号"');
+    assert.deepEqual(lines, activity.map(({ day, sessions, controllers, devices, logins }) =>
+      [day, sessions, controllers, devices, logins].join(",")));
+  } finally {
+    await csv.delete();
+  }
+  stage = "keyboard search and escape";
+  await page.keyboard.press("Control+k");
+  const search = dialog(page).getByRole("combobox");
+  await search.fill("关注墙");
+  await dialog(page).getByRole("option", { name: /关注墙/, selected: true }).waitFor();
+  await search.press("Escape");
+  await dialog(page).waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).hash, "#/overview");
+
+  stage = "device check and saved filter restoration";
+  const data = await dataAfter("peer/list", "inspection", "stale", page.getByRole("link", { name: /离线超过 7 天/ }));
+  assert.ok(data.inspection === "stale" && data.total === 0);
+  const empty = page.getByText("没有匹配的记录", { exact: true });
+  await empty.waitFor();
+  const views = page.getByRole("button", { name: /^常用视图/ });
+  await views.click();
+  await field(dialog(page), "为当前视图命名").fill("巡检");
+  await finish(page);
+  await dataAfter("peer/list", "inspection", null, button(page, "清除筛选"));
+  await page.getByText("暂无数据", { exact: true }).waitFor();
+  await views.click();
+  await dataAfter("peer/list", "inspection", "stale", button(dialog(page), "应用视图「巡检」"));
+  await dialog(page).waitFor({ state: "hidden" });
+  await empty.waitFor();
+  await page.getByText("离线超过 7 天", { exact: true }).waitFor();
+  stage = "repeated navigation to the same watch wall URL";
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Control+k");
+    await search.fill("关注墙");
+    await search.press("Enter");
+    await dialog(page).waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "关注墙", exact: true, pressed: true }).waitFor();
+    await button(page, "列表").click();
+  }
+  console.log("PASS  7 and 30 day activity, local CSV, keyboard search, device check and saved view");
 }
 
 async function verifyBackup(page, bytes) {
@@ -483,6 +561,7 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: chrome });
   const page = await newPage(browser);
   await initialize(page);
+  await verifyOverview(page);
   if (process.env.LUMAPIER_QA_BACKUP_BYTES) {
     await verifyBackup(page, process.env.LUMAPIER_QA_BACKUP_BYTES);
     await verifyStorage(page);

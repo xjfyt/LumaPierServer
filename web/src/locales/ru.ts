@@ -218,7 +218,7 @@ export const ru: Record<string, string> = {
   orgAccounts: "Пользователи и группы",
   auditRecords: "Журналы и аудит",
   systemOps: "Настройки",
-  overview: "Добро пожаловать",
+  overview: "Обзор",
   consoleVersion: "Версия LumaPier",
   diagnostics: "Диагностика",
   diagnosticsHint: "Выполнить проверки только для чтения: база данных, API, настройки WebClient и порты команд RustDesk.",

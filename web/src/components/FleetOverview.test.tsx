@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
+import { FleetChecks, FleetPresence, presenceSegments } from "./FleetOverview";
 import { groupPresenceColumns } from "./DeviceGroupPresence";
 import { ActivityTrend } from "./ActivityTrend";
 
@@ -40,6 +41,27 @@ it("labels the actual period and disables export if the server ignores the selec
   expect(html).toContain("trendMismatch");
   expect(html).toMatch(/aria-label="trendRange"[^>]*><button[^>]*aria-pressed="true"/);
   expect(html).toMatch(/aria-label="trendExport"[^>]*disabled/);
+});
+
+it("separates mutually exclusive presence counts from overlapping checks and links to each filter", () => {
+  const html = renderToStaticMarkup(<MemoryRouter>
+    <FleetPresence totals={totals} /><FleetChecks totals={totals} />
+  </MemoryRouter>);
+  expect(presenceSegments(totals)?.map((item) => item.count)).toEqual([6, 3, 1]);
+  expect(html).toContain("60%");
+  for (const filter of ["online=true", ...["offline", "unreported", "stale", "disabled", "ungrouped"].map((key) => "inspection=" + key)]) {
+    expect(html).toContain(`href="/peers?${filter}"`);
+  }
+  expect(html).not.toContain("online=false");
+});
+
+it("does not manufacture missing totals or display an online rate for an empty fleet", () => {
+  expect(presenceSegments({ devices: 5, online_devices: 2 })).toBeNull();
+  expect(presenceSegments({ ...totals, devices: 11 })).toBeNull();
+  const zero = { devices: 0, online_devices: 0, offline_devices: 0, no_heartbeat_devices: 0 };
+  const html = renderToStaticMarkup(<MemoryRouter><FleetPresence totals={zero} /></MemoryRouter>);
+  expect(html).toContain("—");
+  expect(html).not.toMatch(/NaN|Infinity|0%/);
 });
 
 it("keeps group scope for every count and distinguishes absent data from an empty group", () => {
