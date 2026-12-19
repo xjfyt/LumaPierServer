@@ -22,7 +22,7 @@
 | `GET /api/devices` | 脚本设备清单，在授权范围内完成数据库筛选、总数和分页。按组名查找时默认精确匹配，首尾百分号表示包含，单个减号表示空值 |
 | `POST /api/admin/connection-grants/preview` | 传 username、device_id，返回 allowed 和 reason。与运行时共用授权判断 |
 | `POST /api/server/authorize-connection` | 信令对目标 id 复核。返回 allowed，控制限制非空时附 control_permissions |
-| `GET /api/admin/overview` | 活动连接快照、用户和平台总量、近七日 activity。日期与 `/api/admin/config/admin` 的 `audit_timezone` 一致。部署默认为上海，无效或缺失时区按 UTC |
+| `GET /api/admin/overview` | 仅完整管理员。可传 `days=7`（默认）或 `days=30`，空值、重复或其他值返回业务码 101。成功响应禁止缓存。依赖旧版后台账号访问全站统计的调用方须核对权限 |
 | `GET /api/admin/backups` | 管理员读取 `database` 和 `deployment_backup`，响应禁止缓存。非 PostgreSQL 返回空摘要，旧字段 `sqlite` 继续保留 |
 | `POST /api/admin/diagnostics/run` | 完整管理员发起只读检查，PostgreSQL 部署可附带 `capacity`。默认阈值和字段见下文 |
 | `GET /api/admin/deployment_event/list` | 完整管理员按令牌编号和设备查询登记与分配记录。返回字段仅限 `id`、`token_id`、`peer_id`、`action`、`result`、`created_at` |
@@ -116,10 +116,29 @@
 |---|---|
 | `POST /api/heartbeat` | 成功响应加 `max_idle_seconds=45`，单位为秒。自编非 iOS 端取本地设置与上限的较小值。仍支持省略 `conns` 清空活跃快照。旧端可以忽略上限，空闲间隔超过 90 秒仍可能导致误离线 |
 | `POST /api/audit/conn` | 可选 `audit_instance` 为每次被控连接生成的非零 UUID，建立、补报和关闭共用，单条事件重试仍使用原 nonce。无效值会报错。旧记录保留空值，旧端同号且会话号也复用时难以区分重连与迟到事件。该字段不作为授权依据，不进入列表和 CSV |
-| `GET /api/admin/peer/list` | `row_ids` 可传 1 至 100 个逗号分隔的正 32 位行号，与设备组范围和现有筛选取交集，非法列表返回业务码 101。个人和可连接列表不接受该筛选。三类列表在 data 中返回与 list 同级的 UTC 秒数 `as_of` |
+| `GET /api/admin/peer/list` | `row_ids` 可传 1 至 100 个逗号分隔的正 32 位行号，`inspection` 可指定一种巡检条件。两者与设备组授权和其他筛选取交集，非法取值返回业务码 101。个人和可连接列表均不接受这两项。三类列表在 data 中返回与 list 同级的 UTC 秒数 `as_of` |
+| `GET /api/admin/device_group/list` | 完整管理员按组编号升序分页。`name` 去除首尾空白后按字面子串搜索，`%`、`_`、`!` 也按普通字符匹配。传 `include_presence=true` 时仅统计当页分组，返回 `data.as_of` 和各行 `presence`，成功响应禁止缓存。默认不查询设备统计 |
 | 活跃、连接、文件、告警列表及对应审计导出 | `exact_peer_id=true` 限定当前设备，连接与文件还可传 `exact_from_peer=true`，告警使用 `exact_device=true`。未传保留原模糊检索 |
 | `PATCH /api/admin/rustdesk/relayServers` | 完整管理员可随 value 提交 `report_sync=true`，返回 `sync_status` 为 sent、failed 或 skipped，并可查看 sync_error。已保存但下发失败时以相同值和 `retry_saved=true` 重试，值已变化会拒绝。未选择分项结果的旧请求保留原错误语义。下发成功仍须核对运行配置 |
 | `GET /api/admin/console-audit/preview` 与 `POST /api/admin/console-audit/cleanup` | 完整管理员预览、确认执行后分别查看 `receipts`。回执沿用所属日志保留设置，详见[清理说明](../04-modules/01-console.md)。旧记录缺少该计数时不猜测历史清理量 |
+
+### 8、运行总览与设备巡检
+
+总览 `totals.devices` 等于 `online_devices`、`offline_devices` 和 `no_heartbeat_devices` 之和。在线指最后心跳在查询时点前 90 秒内，含边界。各设备组的 `presence` 使用同样四项，另含 `stale_devices` 和 `disabled_devices`，空组各项为 0。各次请求独立取时，点击数量打开清单时可能已有新心跳。
+
+| `inspection` | 总览 `totals` 字段 | 规则 |
+| --- | --- | --- |
+| `offline` | `offline_devices` | 心跳时间为正且距今超过 90 秒。旧筛选 `online=false` 还包含未上报设备 |
+| `unreported` | `no_heartbeat_devices` | 心跳时间小于或等于 0 |
+| `stale` | `stale_devices` | 曾经上报且距今严格超过 7 × 24 小时，属于离线子集 |
+| `disabled` | `disabled_devices` | 设备访问已禁用，与在线状态无关 |
+| `ungrouped` | `ungrouped_devices` | 设备组编号为 0，仅出现在全站统计中 |
+
+指定巡检条件后，响应 `data.inspection` 回显生效值。旧服务可能忽略新增参数，界面不接受缺少对应回显的巡检结果，防止按未筛选的清单批量操作。未传时不增加该字段。
+
+总览 `activity` 以 `/api/admin/config/admin` 的 `audit_timezone` 划分自然日，部署默认上海，无效或缺失时区按 UTC。按日期升序返回截至查询时点的连续 7 或 30 天，包含今天，无事件的日期补零。每行含 `day`、`sessions`、`controllers`、`devices` 和 `logins`。旧服务可能始终返回 7 天，调用方需核对实际日期与长度。统计与导出规则见[管理台说明](../04-modules/01-console.md)。
+
+最近登录和最近连接各返回至多 6 行。登录总数、趋势及最近登录均排除已删除记录。`recent_logins[].display_name` 优先用当前昵称，回退到用户名。`recent_connections[].peer_name` 和 `from_name` 是当前目标及来源设备的别名或主机名，缺失时为空，不能用作历史身份依据。`end_status` 和 `duration_seconds` 与连接审计共用口径，结束状态为 `closed`、`active` 或 `unknown`，无法确认的耗时为 null。上述查询没有写入副作用，无需新增数据库迁移。
 
 ## 三、重现原版脚本联调
 

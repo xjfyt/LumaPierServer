@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import struct
 import time
+from urllib.parse import urlsplit
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -122,15 +123,39 @@ class Console:
                 check(len(report["checks"]) == sum(report["summary"].values()), "Wrong diagnostics count")
                 print("PASS  PostgreSQL database size and free space on six application mounts", flush=True)
         zone = ZoneInfo(self.admin("config/admin")["audit_timezone"])
-        before = datetime.now(zone).date()
-        activity = self.admin("overview")["activity"]
-        after = datetime.now(zone).date()
-        dates = [row["day"] for row in activity]
-        check(any(dates == [(day - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
-                  for day in (before, after)), "Overview days do not match the audit timezone")
-        check(any(row["logins"] > 0 for row in activity), "Administrator login missing from overview")
+        for action, days in [("overview", 7), ("overview?days=30", 30)]:
+            before = datetime.now(zone).date()
+            activity = self.admin(action)["activity"]
+            after = datetime.now(zone).date()
+            dates = [row["day"] for row in activity]
+            check(any(dates == [(day - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+                      for day in (before, after)), f"{action} days do not match the audit timezone")
+            check(any(row["logins"] > 0 for row in activity), "Administrator login missing from overview")
         self.initialized_here = True
-        print("PASS  setup, administrator login and seven days in the audit timezone", flush=True)
+        print("PASS  setup, administrator login and 7/30 days in the audit timezone", flush=True)
+
+    def verify_inspections(self, row_id, member_token):
+        member = Console(urlsplit(self.url).port)
+        member.token = member_token
+        check(member.request("/api/admin/overview?days=30", admin=True)["code"] == 401,
+              "Member received the administrative overview")
+        for action in ("overview?days=", "overview?days=31", "overview?days=7&days=30",
+                       "peer/list?inspection=", "peer/list?inspection=unknown"):
+            check(self.request("/api/admin/" + action, admin=True)["code"] == 101, f"{action} was accepted")
+
+        # The only device has reported sysinfo but has never sent a heartbeat.
+        totals = self.admin("overview?days=7")["totals"]
+        check(totals["devices"] == totals["no_heartbeat_devices"] == totals["ungrouped_devices"] == 1
+              and totals["online_devices"] == totals["offline_devices"] == totals["stale_devices"]
+              == totals["disabled_devices"] == 0, "Unexpected inventory before the first heartbeat")
+        for name in ("offline", "unreported", "stale", "disabled", "ungrouped"):
+            key = "no_heartbeat_devices" if name == "unreported" else name + "_devices"
+            listing = self.admin("peer/list?inspection=" + name)
+            check(listing.get("inspection") == name and listing["total"] == totals[key],
+                  f"{name} inspection disagrees with overview")
+        path = f"peer/list?row_ids={row_id}&inspection=unreported"
+        check(self.admin(path + "&online=false")["total"] == 1 and self.admin(path + "&online=true")["total"] == 0,
+              "Watch list, inspection and online filters did not intersect")
 
     def find(self, category, field, value):
         rows = self.admin(category + "/list?page=1&page_size=100")["list"]
@@ -189,7 +214,20 @@ class Console:
                                                    username="test-user", version=version))
         check(result == "SYSINFO_UPDATED", "Stock device report not accepted")
         row_id = self.find("peer", "id", device["id"])["row_id"]
+        self.verify_inspections(row_id, member_token)
         self.admin("peer/update", {"row_id": row_id, "user_id": owner_id, "group_id": device_group})
+        groups = self.admin(f"device_group/list?name={devices}&include_presence=true")
+        check(groups.get("as_of") and groups["total"] == 1 and groups["list"][0]["id"] == device_group,
+              "Group name lookup and presence snapshot did not agree")
+        counts = groups["list"][0]["presence"]
+        check(counts["devices"] == counts["no_heartbeat_devices"] == 1
+              and counts["online_devices"] == counts["offline_devices"] == counts["stale_devices"] == 0,
+              "Unexpected group totals before the first heartbeat")
+        check(self.admin(f"peer/list?group_id={device_group}&inspection=unreported")["total"] == 1,
+              "Cannot drill into the selected group")
+        check("presence" not in self.find("device_group", "name", devices),
+              "Default device group lookup returned dashboard data")
+        print("PASS  overview, device checks and optional per-group presence", flush=True)
         print("PASS  account, user group, device group, native login and inventory", flush=True)
 
         def allowed(token):
@@ -243,6 +281,10 @@ class Console:
         watched = self.admin(f"peer/list?row_ids={row_id},{row_id}&online=true")
         check(watched.get("as_of", 0) > 0 and watched["total"] == 1
               and watched["list"][0]["row_id"] == row_id, "Unexpected watch list snapshot")
+        totals = self.admin("overview")["totals"]
+        check(totals["online_devices"] == 1 and totals["ungrouped_devices"] == totals["no_heartbeat_devices"] == 0,
+              "Device assignment or heartbeat missing from overview")
+        print("PASS  overview access, device inspections and first heartbeat", flush=True)
         check(first["strategy"]["config_options"]["enable-clipboard"] == "N", "Missing policy payload")
         rev = first["modified_at"]
         check(not beat(rev)["strategy"]["config_options"], "Unchanged policy repeated")

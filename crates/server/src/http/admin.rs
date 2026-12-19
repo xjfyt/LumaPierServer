@@ -978,12 +978,34 @@ pub async fn config_app(State(state): State<AppState>, _user: BackendUser) -> Re
     resp::success(json!({ "web_client": state.config.app.web_client }))
 }
 
-pub async fn overview(State(state): State<AppState>, _user: BackendUser) -> Response {
-    match services::overview::load(&state.db, state.version.as_str(), state.start_time.as_str())
-        .await
+#[derive(Deserialize)]
+pub struct OverviewQuery {
+    #[serde(default)]
+    days: services::overview::ActivityPeriod,
+}
+
+pub async fn overview(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    AcceptLang(lang): AcceptLang,
+    query: Result<Query<OverviewQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return resp::fail(101, state.tr(&lang, "ParamsError"));
+    };
+    match services::overview::load(
+        &state.db,
+        state.version.as_str(),
+        state.start_time.as_str(),
+        query.days,
+    )
+    .await
     {
-        Ok(v) => resp::success(v),
-        Err(e) => resp::fail(101, e.to_string()),
+        Ok(v) => resp::no_store(resp::success(v)),
+        Err(error) => {
+            tracing::warn!(%error, "Could not load console overview");
+            resp::fail(101, state.tr(&lang, "OperationFailed"))
+        }
     }
 }
 

@@ -36,6 +36,20 @@ fn reference(target: Target, alias: String, hostname: String, note: String) -> D
     }
 }
 
+// Bound the SQL parameter count even when an API caller requests a large page.
+fn requested_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> HashSet<&'a str> {
+    let mut requested = HashSet::new();
+    for id in ids {
+        if !id.trim().is_empty() && id.len() <= 128 {
+            requested.insert(id);
+            if requested.len() == 200 {
+                break;
+            }
+        }
+    }
+    requested
+}
+
 pub(crate) async fn lookup<'a>(
     db: &DatabaseConnection,
     allowed: bool,
@@ -44,13 +58,7 @@ pub(crate) async fn lookup<'a>(
     if !allowed {
         return HashMap::new();
     }
-    // Bound the SQL parameter count even when an API caller requests a large page.
-    let mut seen = HashSet::new();
-    let requested: Vec<_> = ids
-        .into_iter()
-        .filter(|id| !id.trim().is_empty() && id.len() <= 128 && seen.insert(*id))
-        .take(200)
-        .collect();
+    let requested = requested_ids(ids);
     if requested.is_empty() {
         return HashMap::new();
     }
@@ -95,7 +103,7 @@ pub(crate) async fn lookup<'a>(
         .unwrap_or_default();
     let mut references: HashMap<_, _> = books
         .into_iter()
-        .filter(|(id, _, _, _)| seen.contains(id.as_str()))
+        .filter(|(id, _, _, _)| requested.contains(id.as_str()))
         .map(|(id, alias, hostname, note)| {
             (id, reference(Target::AddressBook, alias, hostname, note))
         })
@@ -104,11 +112,32 @@ pub(crate) async fn lookup<'a>(
     let missing = requested
         .into_iter()
         .filter(|id| !references.contains_key(*id))
-        .collect::<Vec<_>>();
-    if missing.is_empty() {
-        return references;
+        .collect();
+    references.extend(current_devices(db, missing).await.unwrap_or_default());
+    references
+}
+
+/// Resolve current device names only. Do not consult personal address books.
+pub(super) async fn current_names<'a>(
+    db: &DatabaseConnection,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>, sea_orm::DbErr> {
+    let devices = current_devices(db, requested_ids(ids)).await?;
+    Ok(devices
+        .into_iter()
+        .filter_map(|(id, device)| device.name.map(|name| (id, name)))
+        .collect())
+}
+
+async fn current_devices(
+    db: &DatabaseConnection,
+    requested: HashSet<&str>,
+) -> Result<HashMap<String, DeviceReference>, sea_orm::DbErr> {
+    if requested.is_empty() {
+        return Ok(HashMap::new());
     }
     use peer::Column as PeerColumn;
+    let backend = db.get_database_backend();
     let peer_id = super::exact_device_id(backend, PeerColumn::Id);
     let selected_rows = Query::select()
         .expr(Func::coalesce([
@@ -122,9 +151,9 @@ pub(crate) async fn lookup<'a>(
         .from(peer::Entity)
         .and_where_option(
             (backend == DatabaseBackend::MySql)
-                .then(|| PeerColumn::Id.is_in(missing.iter().copied())),
+                .then(|| PeerColumn::Id.is_in(requested.iter().copied())),
         )
-        .and_where(peer_id.clone().is_in(missing))
+        .and_where(peer_id.clone().is_in(requested.iter().copied()))
         .add_group_by([peer_id.into()])
         .to_owned();
     let devices = peer::Entity::find()
@@ -135,20 +164,17 @@ pub(crate) async fn lookup<'a>(
         .filter(PeerColumn::RowId.in_subquery(selected_rows))
         .into_tuple::<(String, String, String)>()
         .all(db)
-        .await
-        .unwrap_or_default();
-    references.extend(
-        devices
-            .into_iter()
-            .filter(|(id, _, _)| seen.contains(id.as_str()))
-            .map(|(id, alias, hostname)| {
-                (
-                    id,
-                    reference(Target::Device, alias, hostname, String::new()),
-                )
-            }),
-    );
-    references
+        .await?;
+    Ok(devices
+        .into_iter()
+        .filter(|(id, _, _)| requested.contains(id.as_str()))
+        .map(|(id, alias, hostname)| {
+            (
+                id,
+                reference(Target::Device, alias, hostname, String::new()),
+            )
+        })
+        .collect())
 }
 
 #[derive(Serialize)]

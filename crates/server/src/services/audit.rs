@@ -222,8 +222,8 @@ impl FromQueryResult for ConnReport {
 pub(crate) struct ConnAuditRow {
     #[serde(flatten)]
     pub row: audit_conn::Model,
-    end_status: &'static str,
-    duration_seconds: Option<i64>,
+    pub(super) end_status: &'static str,
+    pub(super) duration_seconds: Option<i64>,
     #[serde(skip)]
     closed_at: Option<NaiveDateTime>,
 }
@@ -366,19 +366,30 @@ pub(crate) async fn conn_list_with_details(
         search.page_size.unwrap_or_default(),
     );
     let total = query.clone().count(db).await? as i64;
-    let reports = conn_reports(query)
-        .order_by_desc(audit_conn::Column::Id)
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .into_model::<ConnReport>()
-        .all(db)
-        .await?;
+    let rows = conn_rows_with_details(db, query, (page - 1) * page_size, page_size).await?;
     Ok(::entity::ListResult::new(
-        reports.into_iter().map(ConnAuditRow::from).collect(),
+        rows,
         page as i64,
         page_size as i64,
         total,
     ))
+}
+
+/// The overview needs the same status and duration without counting all audits again.
+pub(super) async fn conn_rows_with_details(
+    db: &DatabaseConnection,
+    query: Select<audit_conn::Entity>,
+    offset: u64,
+    limit: u64,
+) -> Result<Vec<ConnAuditRow>, DbErr> {
+    let reports = conn_reports(query)
+        .order_by_desc(audit_conn::Column::Id)
+        .offset(offset)
+        .limit(limit)
+        .into_model::<ConnReport>()
+        .all(db)
+        .await?;
+    Ok(reports.into_iter().map(ConnAuditRow::from).collect())
 }
 
 pub(crate) async fn conn_list(

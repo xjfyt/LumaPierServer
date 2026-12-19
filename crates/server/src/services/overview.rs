@@ -1,22 +1,32 @@
 //! Admin overview aggregation for the console landing page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect,
+    QueryFilter, QuerySelect,
 };
 use serde::Serialize;
 
-use entity::{address_book, audit_conn, audit_file, login_log, peer, share_record, user};
+use entity::{address_book, audit_conn, audit_file, peer, share_record, user};
 
-use super::active_connection;
+use super::{active_connection, audit, audit_devices, login_log, peer::Inspection};
 mod activity;
 
 pub(crate) const ONLINE_WINDOW_SECONDS: i64 = 90;
 const RECENT_LIMIT: u64 = 6;
+
+/// Restrict the number of audit calendar days (and SQL buckets) to the UI choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub enum ActivityPeriod {
+    #[default]
+    #[serde(rename = "7")]
+    Week = 7,
+    #[serde(rename = "30")]
+    ThirtyDays = 30,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Overview {
@@ -37,6 +47,11 @@ pub struct OverviewTotals {
     pub admins: u64,
     pub devices: u64,
     pub online_devices: u64,
+    pub offline_devices: u64,
+    pub no_heartbeat_devices: u64,
+    pub stale_devices: u64,
+    pub disabled_devices: u64,
+    pub ungrouped_devices: u64,
     pub active_connections: u64,
     pub address_books: u64,
     pub share_records: u64,
@@ -55,6 +70,7 @@ pub struct NameCount {
 pub struct LoginSummary {
     pub id: i32,
     pub user_id: i32,
+    pub display_name: String,
     pub client: String,
     pub ip: String,
     pub r#type: String,
@@ -69,55 +85,107 @@ pub struct ConnectionSummary {
     pub conn_id: i64,
     pub peer_id: String,
     pub from_peer: String,
+    pub peer_name: String,
+    pub from_name: String,
+    pub end_status: &'static str,
+    pub duration_seconds: Option<i64>,
     pub ip: String,
     pub created_at: Option<sea_orm::prelude::DateTime>,
 }
 
-pub async fn load(
-    db: &DatabaseConnection,
-    version: &str,
-    start_time: &str,
-) -> Result<Overview, sea_orm::DbErr> {
-    let now = Utc::now().timestamp();
-    let online_since = now - ONLINE_WINDOW_SECONDS;
-    let fleet = fleet_summary(db, online_since).await?;
-
-    let recent_logins = login_log::Entity::find()
-        .order_by_desc(login_log::Column::Id)
+async fn recent_logins(db: &DatabaseConnection) -> Result<Vec<LoginSummary>, sea_orm::DbErr> {
+    let rows = login_log::query(Default::default())
         .limit(RECENT_LIMIT)
         .all(db)
-        .await?
+        .await?;
+    let ids: HashSet<_> = rows
+        .iter()
+        .map(|row| row.user_id)
+        .filter(|id| *id > 0)
+        .collect();
+    let names: HashMap<_, _> = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        user::Entity::find()
+            .select_only()
+            .columns([
+                user::Column::Id,
+                user::Column::Nickname,
+                user::Column::Username,
+            ])
+            .filter(user::Column::Id.is_in(ids))
+            .into_tuple::<(i32, String, String)>()
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|(id, nickname, username)| {
+                let name = if nickname.trim().is_empty() {
+                    username
+                } else {
+                    nickname
+                };
+                (id, name.trim().to_owned())
+            })
+            .collect()
+    };
+    Ok(rows
         .into_iter()
         .map(|row| LoginSummary {
             id: row.id,
             user_id: row.user_id,
+            display_name: names.get(&row.user_id).cloned().unwrap_or_default(),
             client: row.client,
             ip: row.ip,
             r#type: row.r#type,
             platform: row.platform,
             created_at: row.created_at,
         })
-        .collect();
+        .collect())
+}
 
-    let recent_connections = audit_conn::Entity::find()
-        .order_by_desc(audit_conn::Column::Id)
-        .limit(RECENT_LIMIT)
-        .all(db)
-        .await?
+async fn recent_connections(
+    db: &DatabaseConnection,
+) -> Result<Vec<ConnectionSummary>, sea_orm::DbErr> {
+    let rows =
+        audit::conn_rows_with_details(db, audit_conn::Entity::find(), 0, RECENT_LIMIT).await?;
+    let ids = rows
+        .iter()
+        .flat_map(|report| [report.row.peer_id.as_str(), report.row.from_peer.as_str()]);
+    let names = audit_devices::current_names(db, ids).await?;
+    Ok(rows
         .into_iter()
-        .map(|row| ConnectionSummary {
-            id: row.id,
-            action: row.action,
-            conn_id: row.conn_id,
-            peer_id: row.peer_id,
-            from_peer: row.from_peer,
-            ip: row.ip,
-            created_at: row.created_at,
+        .map(|report| {
+            let row = report.row;
+            ConnectionSummary {
+                id: row.id,
+                action: row.action,
+                conn_id: row.conn_id,
+                peer_name: names.get(&row.peer_id).cloned().unwrap_or_default(),
+                from_name: names.get(&row.from_peer).cloned().unwrap_or_default(),
+                peer_id: row.peer_id,
+                from_peer: row.from_peer,
+                end_status: report.end_status,
+                duration_seconds: report.duration_seconds,
+                ip: row.ip,
+                created_at: row.created_at,
+            }
         })
-        .collect();
+        .collect())
+}
+
+pub async fn load(
+    db: &DatabaseConnection,
+    version: &str,
+    start_time: &str,
+    period: ActivityPeriod,
+) -> Result<Overview, sea_orm::DbErr> {
+    let now = Utc::now();
+    let fleet = fleet_summary(db, now.timestamp()).await?;
+    let recent_logins = recent_logins(db).await?;
+    let recent_connections = recent_connections(db).await?;
 
     Ok(Overview {
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at: now.to_rfc3339(),
         version: version.to_string(),
         start_time: start_time.to_string(),
         uptime_seconds: uptime_seconds(start_time),
@@ -129,15 +197,20 @@ pub async fn load(
                 .await?,
             devices: fleet.devices,
             online_devices: fleet.online,
+            offline_devices: fleet.offline,
+            no_heartbeat_devices: fleet.no_heartbeat,
+            stale_devices: fleet.stale,
+            disabled_devices: fleet.disabled,
+            ungrouped_devices: fleet.ungrouped,
             active_connections: active_connection::count(db).await?,
             address_books: address_book::Entity::find().count(db).await?,
             share_records: share_record::Entity::find().count(db).await?,
-            login_logs: login_log::Entity::find().count(db).await?,
+            login_logs: login_log::visible().count(db).await?,
             audit_connections: audit_conn::Entity::find().count(db).await?,
             audit_files: audit_file::Entity::find().count(db).await?,
         },
         platforms: fleet.platforms,
-        activity: activity::week(db, Utc::now().naive_utc()).await?,
+        activity: activity::daily(db, now.naive_utc(), period).await?,
         recent_logins,
         recent_connections,
     })
@@ -160,54 +233,86 @@ fn platform_name(os: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
 struct FleetSummary {
     devices: u64,
     online: u64,
+    offline: u64,
+    no_heartbeat: u64,
+    stale: u64,
+    disabled: u64,
+    ungrouped: u64,
     platforms: Vec<NameCount>,
+}
+
+#[derive(sea_orm::FromQueryResult)]
+struct PlatformTotals {
+    os_name: String,
+    devices: i64,
+    online: i64,
+    offline: i64,
+    no_heartbeat: i64,
+    stale: i64,
+    disabled: i64,
+    ungrouped: i64,
 }
 
 async fn fleet_summary(
     db: &DatabaseConnection,
-    online_since: i64,
+    as_of: i64,
 ) -> Result<FleetSummary, sea_orm::DbErr> {
-    // Keep both totals in the same snapshot. MySQL's default text collation
+    // Keep all device counts in one snapshot. MySQL's default text collation
     // can merge OS strings that the Rust platform classifier treats differently.
     let os_key = match db.get_database_backend() {
         DatabaseBackend::MySql => Expr::cust("BINARY os"),
         _ => Expr::col(peer::Column::Os).into(),
     };
-    let online =
-        Expr::case(peer::Column::LastOnlineTime.gte(online_since), 1).finally(Option::<i32>::None);
+    let online = Expr::case(
+        peer::Column::LastOnlineTime.gte(as_of - ONLINE_WINDOW_SECONDS),
+        1,
+    )
+    .finally(Option::<i32>::None);
+    // Reuse the device list filters so every count has a matching drill-down.
+    let matching = |filter: Inspection| {
+        Func::count(Expr::case(filter.condition(as_of), 1).finally(Option::<i32>::None))
+    };
     let groups = peer::Entity::find()
         .select_only()
         .column_as(peer::Column::Os.min(), "os_name")
         .column_as(peer::Column::RowId.count(), "devices")
         .expr_as(Func::count(online), "online")
+        .expr_as(matching(Inspection::Offline), "offline")
+        .expr_as(matching(Inspection::Unreported), "no_heartbeat")
+        .expr_as(matching(Inspection::Stale), "stale")
+        .expr_as(matching(Inspection::Disabled), "disabled")
+        .expr_as(matching(Inspection::Ungrouped), "ungrouped")
         .group_by(os_key)
-        .into_tuple::<(String, i64, i64)>()
+        .into_model::<PlatformTotals>()
         .all(db)
         .await?;
-    let mut devices = 0;
-    let mut online = 0;
+    let mut fleet = FleetSummary::default();
     let mut counts = BTreeMap::new();
-    for (os, total, active) in groups {
-        devices += total as u64;
-        online += active as u64;
-        *counts.entry(platform_name(&os)).or_insert(0) += total as u64;
+    for group in groups {
+        fleet.devices += group.devices as u64;
+        fleet.online += group.online as u64;
+        fleet.offline += group.offline as u64;
+        fleet.no_heartbeat += group.no_heartbeat as u64;
+        fleet.stale += group.stale as u64;
+        fleet.disabled += group.disabled as u64;
+        fleet.ungrouped += group.ungrouped as u64;
+        *counts.entry(platform_name(&group.os_name)).or_insert(0) += group.devices as u64;
     }
-    let mut platforms: Vec<_> = counts
+    fleet.platforms = counts
         .into_iter()
         .map(|(name, count)| NameCount {
             name: name.to_owned(),
             count,
         })
         .collect();
-    platforms.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-    Ok(FleetSummary {
-        devices,
-        online,
-        platforms,
-    })
+    fleet
+        .platforms
+        .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    Ok(fleet)
 }
 
 pub fn uptime_seconds(start_time: &str) -> i64 {
@@ -256,14 +361,28 @@ mod tests {
         db.execute(backend.build(&Schema::new(backend).create_table_from_entity(peer::Entity)))
             .await
             .unwrap();
-        let empty = fleet_summary(&db, 100).await.unwrap();
+        let as_of = 1_000_000;
+        let empty = fleet_summary(&db, as_of).await.unwrap();
         assert_eq!(
             (empty.devices, empty.online, empty.platforms.len()),
             (0, 0, 0)
         );
-        db.execute_unprepared("INSERT INTO peers (os, last_online_time) VALUES ('Windows 10', 99), ('Windows 10', 100), ('Windows 11', 101), ('linux', 0), (' ', 0), ('FreeBSD', 0)").await.unwrap();
-        let summary = fleet_summary(&db, 100).await.unwrap();
-        assert_eq!((summary.devices, summary.online), (6, 2));
+        // The cutoffs are 999910 for online and 395200 for seven days ago.
+        db.execute_unprepared(
+            "INSERT INTO peers (os, last_online_time, status, group_id) VALUES
+                ('Windows 10', 999909, 1, 1), ('Windows 10', 999910, 2, 1),
+                ('Windows 11', 999911, 1, 0), ('linux', 395199, 1, 1),
+                ('linux', 395200, 2, 0), (' ', 0, 1, 0), ('FreeBSD', -1, 1, 0)",
+        )
+        .await
+        .unwrap();
+        let summary = fleet_summary(&db, as_of).await.unwrap();
+        assert_eq!((summary.devices, summary.online), (7, 2));
+        assert_eq!((summary.offline, summary.no_heartbeat), (3, 2));
+        assert_eq!(
+            (summary.stale, summary.disabled, summary.ungrouped),
+            (1, 2, 4)
+        );
         assert_eq!(
             summary.platforms,
             vec![
@@ -273,7 +392,7 @@ mod tests {
                 },
                 NameCount {
                     name: "Linux".to_string(),
-                    count: 1,
+                    count: 2,
                 },
                 NameCount {
                     name: "Other".to_string(),

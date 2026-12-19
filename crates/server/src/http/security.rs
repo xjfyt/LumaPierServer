@@ -164,6 +164,7 @@ pub(crate) async fn evaluate_connection(
 #[cfg(test)]
 mod tests {
     mod connection_rules;
+    mod overview;
     mod pro_groups;
     mod pro_operations;
     mod pro_roles;

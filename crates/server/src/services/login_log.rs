@@ -29,8 +29,12 @@ pub async fn list(
     list_query(db, page, page_size, query(filters)).await
 }
 
+pub(super) fn visible() -> Select<login_log::Entity> {
+    login_log::Entity::find().filter(login_log::Column::IsDeleted.eq(0))
+}
+
 pub(crate) fn query(filters: LoginLogFilters) -> Select<login_log::Entity> {
-    let mut q = login_log::Entity::find().filter(login_log::Column::IsDeleted.eq(0));
+    let mut q = visible();
     if let Some(uid) = filters.user_id {
         q = q.filter(login_log::Column::UserId.eq(uid));
     }

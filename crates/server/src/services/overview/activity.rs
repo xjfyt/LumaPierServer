@@ -7,6 +7,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 
+use super::ActivityPeriod;
 use crate::services::audit;
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -18,41 +19,43 @@ pub struct DailyActivity {
     logins: i64,
 }
 
-pub(super) async fn week(
+pub(super) async fn daily(
     db: &DatabaseConnection,
     now: NaiveDateTime,
+    period: ActivityPeriod,
 ) -> Result<Vec<DailyActivity>, DbErr> {
-    week_in_zone(db, now, audit::audit_timezone()).await
+    daily_in_zone(db, now, audit::audit_timezone(), period).await
 }
 
-async fn week_in_zone(
+async fn daily_in_zone(
     db: &DatabaseConnection,
     now: NaiveDateTime,
     zone: Tz,
+    period: ActivityPeriod,
 ) -> Result<Vec<DailyActivity>, DbErr> {
-    let first = now.and_utc().with_timezone(&zone).date_naive() - Duration::days(6);
+    let today = now.and_utc().with_timezone(&zone).date_naive();
+    let first = today - Duration::days(period as i64 - 1);
     let boundary = |date| audit::start_of_day(date, zone).map_err(|e| DbErr::Custom(e.into()));
     let since = boundary(first)?;
     // Local midnights can be 23 or 25 hours apart. Use the audit filters' UTC
     // boundaries so all backends agree without relying on database time zones.
     let mut bucket = CaseStatement::new();
-    for i in 0..6 {
-        let date = first + Duration::days(i);
+    let mut days = Vec::with_capacity(period as usize);
+    for date in first.iter_days().take(period as usize) {
+        days.push(DailyActivity {
+            day: date.to_string(),
+            ..Default::default()
+        });
+        if date == today {
+            break;
+        }
         let end = boundary(date + Duration::days(1))?;
         bucket = bucket.case(
             Expr::col(Alias::new("created_at")).lt(end),
             date.to_string(),
         );
     }
-    let bucket: SimpleExpr = bucket
-        .finally((first + Duration::days(6)).to_string())
-        .into();
-    let mut days: Vec<_> = (0..7)
-        .map(|i| DailyActivity {
-            day: (first + Duration::days(i)).to_string(),
-            ..Default::default()
-        })
-        .collect();
+    let bucket: SimpleExpr = bucket.finally(today.to_string()).into();
     let sessions = audit_conn::Entity::find()
         .select_only()
         .expr_as(bucket.clone(), "activity_day")
@@ -74,7 +77,7 @@ async fn week_in_zone(
             row.sessions = count;
         }
     }
-    let logins = login_log::Entity::find()
+    let logins = crate::services::login_log::visible()
         .select_only()
         .expr_as(bucket, "activity_day")
         .expr_as(Expr::cust("COUNT(DISTINCT user_id)"), "logins")
@@ -128,9 +131,10 @@ mod tests {
             .await
             .unwrap();
         }
-        for id in [1, 1, 2] {
+        for id in [1, 1, 2, 3] {
             login_log::ActiveModel {
                 user_id: Set(id),
+                is_deleted: Set(i32::from(id == 3)),
                 created_at: Set(Some(midnight)),
                 ..Default::default()
             }
@@ -139,7 +143,7 @@ mod tests {
             .unwrap();
         }
         let now = midnight + Duration::minutes(1);
-        let rows = week_in_zone(&db, now, chrono_tz::Asia::Shanghai)
+        let rows = daily_in_zone(&db, now, chrono_tz::Asia::Shanghai, ActivityPeriod::Week)
             .await
             .unwrap();
         assert_eq!(rows.len(), 7);
@@ -157,7 +161,9 @@ mod tests {
             (1, 2, 3, 2)
         );
 
-        let rows = week_in_zone(&db, now, Tz::UTC).await.unwrap();
+        let rows = daily_in_zone(&db, now, Tz::UTC, ActivityPeriod::Week)
+            .await
+            .unwrap();
         assert_eq!(rows[0].day, "2026-03-02");
         assert_eq!(rows[6].day, "2026-03-08");
         assert_eq!(
@@ -181,10 +187,43 @@ mod tests {
             .unwrap();
         }
         let now = "2026-03-09T04:00:00".parse().unwrap();
-        let rows = week_in_zone(&db, now, chrono_tz::America::New_York)
+        let rows = daily_in_zone(&db, now, chrono_tz::America::New_York, ActivityPeriod::Week)
             .await
             .unwrap();
         assert_eq!(rows[6].day, "2026-03-09");
         assert_eq!((rows[4].logins, rows[5].logins, rows[6].logins), (1, 4, 1));
+
+        // First and last dates are inclusive. The 30-day view also crosses the 23h day.
+        for (id, stamp) in [
+            (8, "2026-02-08T04:59:59"),
+            (9, "2026-02-08T05:00:00"),
+            (10, "2026-03-09T04:00:01"),
+        ] {
+            login_log::ActiveModel {
+                user_id: Set(id),
+                created_at: Set(Some(stamp.parse().unwrap())),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let month = daily_in_zone(
+            &db,
+            now,
+            chrono_tz::America::New_York,
+            ActivityPeriod::ThirtyDays,
+        )
+        .await
+        .unwrap();
+        assert_eq!(month.len(), 30);
+        assert_eq!(month[0].day, "2026-02-08");
+        assert_eq!(month[0].logins, 1);
+        assert!(month[1..23].iter().all(|day| day.logins == 0));
+        for (week, month) in rows.iter().zip(&month[23..]) {
+            assert_eq!(week.day, month.day);
+            assert_eq!(week.logins, month.logins);
+            assert_eq!(week.sessions, month.sessions);
+        }
     }
 }
