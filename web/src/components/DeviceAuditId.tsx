@@ -4,20 +4,8 @@ import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { CopySimple } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useOutletContext } from "react-router-dom";
+import { auditDevice } from "../lib/auditDevice";
 import { copyToClipboard } from "../lib/clipboard";
-
-type DeviceTarget = "address_book" | "device";
-
-function readDevice(value: unknown) {
-  if (!value || typeof value !== "object") return undefined;
-  const { target, name, note } = value as { target?: unknown; name?: unknown; note?: unknown };
-  if (target !== "address_book" && target !== "device") return undefined;
-  return {
-    target,
-    name: typeof name === "string" ? name.trim() : "",
-    note: typeof note === "string" ? note.trim() : "",
-  };
-}
 
 export function DeviceAuditId({
   id: value,
@@ -26,7 +14,7 @@ export function DeviceAuditId({
 }: {
   id: unknown;
   device?: unknown;
-  fallbackTarget?: DeviceTarget;
+  fallbackTarget?: "device";
 }) {
   const { t } = useTranslation();
   const canViewDevices = useOutletContext<boolean>() === true;
@@ -34,11 +22,10 @@ export function DeviceAuditId({
   const id = typeof value === "string" ? value : "";
   if (!id.trim()) return "—";
 
-  const reference = readDevice(device);
-  const target = canViewDevices ? reference?.target ?? fallbackTarget : undefined;
-  const primary = reference?.name || reference?.note || id;
+  const { canLink, primary, note } = auditDevice(id, device, canViewDevices, fallbackTarget);
   const copyLabel = `${t("copy")} ${t("deviceId")} ${id}`;
   const idClass = "block max-w-40 truncate font-mono text-sm tabular-nums";
+  const primaryClass = primary === id ? idClass : "block max-w-40 truncate text-sm font-medium";
   const copy = async () => {
     if (await copyToClipboard(id)) {
       toasts.add({ title: t("copied"), variant: "success" });
@@ -50,22 +37,22 @@ export function DeviceAuditId({
   return (
     <span className="audit-device-id inline-flex items-center gap-1">
       <span className="min-w-0">
-        {target ? (
+        {canLink ? (
           <Link
             render={
               <RouterLink to={{
-                pathname: target === "address_book" ? "/address_book" : "/peers",
+                pathname: "/peers",
                 search: new URLSearchParams({ id }).toString(),
               }} />
             }
-            className={primary === id ? idClass : "block max-w-40 truncate text-sm font-medium"}
-            title={[primary, reference?.note, t(target === "address_book" ? "addressBook" : "openDeviceInList")]
+            className={primaryClass}
+            title={[primary, note, t("openDeviceInList")]
               .filter((text, index, items) => text && items.indexOf(text) === index)
               .join("\n")}
           >
             {primary}
           </Link>
-        ) : <span className={idClass} title={id}>{id}</span>}
+        ) : <span className={primaryClass} title={primary}>{primary}</span>}
         {primary !== id && (
           <span className={`${idClass} text-kumo-subtle`} title={id}>{id}</span>
         )}
