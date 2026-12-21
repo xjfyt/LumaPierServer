@@ -68,7 +68,7 @@ export function FleetManagement({ filters, apply }: { filters: Filters; apply: (
     { label: t("fleetInspectionDisabled"), key: "disabled_devices", preset: { inspection: "disabled" }, icon: Prohibit },
   ];
   return (
-    <div role="group" aria-label={labels.presets} className="mb-3 flex flex-wrap gap-1.5">
+    <div role="group" aria-label={labels.presets} className="inventory-presets mb-3 flex flex-wrap gap-1.5">
       {choices.map(({ label, key, preset, icon: Icon, color }) => {
         const next = fleetPreset(filters, preset);
         const active = Object.keys(filters).length === Object.keys(next).length &&
@@ -87,19 +87,28 @@ export function FleetManagement({ filters, apply }: { filters: Filters; apply: (
   );
 }
 
+export function inventoryOwner(row: Record<string, unknown>, unassigned: string) {
+  const id = row.owner_id ?? row.user_id;
+  const account = typeof row.owner_name === "string" && row.owner_name.trim();
+  const name = id === 0 ? unassigned : account || (id ? "#" + id : "—");
+  return { id, name, secondary: account && id ? "#" + id : "" };
+}
+
+export function inventoryFilterButton(filter: (name: string, value: string) => void, narrow: string,
+  field: string, id: unknown, name: string, label: string) {
+  if (typeof id !== "number" || !validOwnerId(String(id))) return name;
+  const hint = [narrow, label, name].join(" · ");
+  return (
+    <button type="button" aria-label={hint} title={hint} onClick={() => filter(field, String(id))}
+      className="block max-w-36 truncate rounded text-left text-kumo-link hover:underline max-sm:min-h-11">
+      {name}
+    </button>
+  );
+}
+
 export function inventoryColumns(language: string, t: (key: string) => string,
   zone: string | undefined, filter: (field: string, id: string) => void): ColumnDef[] {
   const labels = fleetLabels(language);
-  function filterButton(field: string, id: unknown, name: string, label: string) {
-    if (typeof id !== "number" || !validOwnerId(String(id))) return name;
-    const hint = [labels.narrow, label, name].join(" · ");
-    return (
-      <button type="button" aria-label={hint} title={hint} onClick={() => filter(field, String(id))}
-        className="block max-w-36 truncate rounded text-left text-kumo-link hover:underline max-sm:min-h-11">
-        {name}
-      </button>
-    );
-  }
   return [
     {
       key: "id", label: labels.identity, render: (row) => {
@@ -130,20 +139,18 @@ export function inventoryColumns(language: string, t: (key: string) => string,
     },
     {
       key: "owner_id", label: labels.owner, render: (row) => {
-        const id = row.owner_id ?? row.user_id;
-        const account = typeof row.owner_name === "string" && row.owner_name.trim();
-        const name = id === 0 ? labels.unassigned : account || (id ? "#" + id : "—");
+        const { id, name, secondary } = inventoryOwner(row, labels.unassigned);
         return (
           <div>
-            {filterButton("owner_id", id, name, labels.owner)}
-            {account && !!id && <span className="text-xs tabular-nums text-kumo-subtle">#{String(id)}</span>}
+            {inventoryFilterButton(filter, labels.narrow, "owner_id", id, name, labels.owner)}
+            {secondary && <span className="text-xs tabular-nums text-kumo-subtle">{secondary}</span>}
           </div>
         );
       },
     },
     {
       key: "group_id", label: t("targetDeviceGroup"),
-      render: (row) => filterButton("group_id", row.group_id, deviceGroupName(row, t), t("targetDeviceGroup")),
+      render: (row) => inventoryFilterButton(filter, labels.narrow, "group_id", row.group_id, deviceGroupName(row, t), t("targetDeviceGroup")),
     },
     { key: "os", label: t("deviceSystemColumn"), render: deviceSummaryColumns.find(({ key }) => key === "os")?.render },
     {

@@ -55,3 +55,70 @@
     display: none;
   }
 }
+
+.inventory-recent-icon {
+  display: none;
+}
+
+@container fleet (width < 40rem) {
+  .fleet-directory[data-inventory] > header {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+  }
+
+  [data-inventory] .fleet-switch {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  [data-inventory] .fleet-switch button {
+    min-height: 44px;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .inventory-presets {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 3px;
+    scroll-snap-type: x proximity;
+  }
+
+  .inventory-presets button {
+    flex: none;
+    scroll-snap-align: start;
+  }
+
+  [data-inventory] .group-selection {
+    justify-content: space-between;
+    gap: .375rem;
+  }
+
+  [data-inventory] .group-selection > [role="status"] {
+    order: 1;
+    width: 100%;
+    font-size: var(--text-xs);
+  }
+}
+
+@container fleet (width < 32rem) {
+  .inventory-recent-icon {
+    display: block;
+  }
+
+  .inventory-recent-label,
+  [data-inventory] .fleet-views-label {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  [data-inventory] .fleet-switch:not(:lang(zh)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  [data-inventory] .fleet-switch svg {
+    display: none;
+  }
+}

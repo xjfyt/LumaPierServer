@@ -10,7 +10,7 @@ export const inspections = [
 
 export const FLEET_VIEW_LIMIT = 12;
 export const FLEET_NAME_LIMIT = 32;
-export type FleetMode = "table" | "wall" | "watch";
+export type FleetMode = "cards" | "table" | "wall" | "watch";
 export interface FleetView {
   name: string;
   mode: FleetMode;
@@ -22,7 +22,27 @@ export function fleetStorageKey(account: string | undefined, role: string) {
     ? `lumapier:fleet-views:v1:${role}:${account}` : null;
 }
 
-export function initialDeviceMode(resource: string, view: string | null, canWatch: boolean): FleetMode {
+// Only the management layout is sticky. A watch wall link or a saved search
+// must not silently narrow the device directory the next time it is opened.
+export function inventoryLayout(account?: string) {
+  const key = account && `lumapier:peer-layout:v1:admin:${account}`;
+  return {
+    read(): "cards" | "table" {
+      try {
+        if (key && localStorage.getItem(key) === "table") return "table";
+      } catch { /* Storage can be disabled by the browser. */ }
+      return "cards";
+    },
+    remember(mode: FleetMode) {
+      if (!key || (mode !== "cards" && mode !== "table")) return;
+      try { localStorage.setItem(key, mode); } catch { /* Keep the in-memory choice. */ }
+    },
+  };
+}
+
+export function initialDeviceMode(resource: string, view: string | null, canWatch: boolean,
+  layout?: "cards" | "table"): FleetMode {
+  if (resource === "peers" && layout && (view === null || view === "cards")) return view ?? layout;
   if (resource === "peers" && canWatch && view === "watch") return "watch";
   if ((resource === "accessible_peer" || resource === "my_peer") && view === null) return "wall";
   return view === "wall" && ["peers", "my_peer", "accessible_peer"].includes(resource) ? "wall" : "table";
@@ -69,7 +89,7 @@ export function validFleetFilters(value: unknown, fields: FilterDef[]): value is
   });
 }
 
-export function parseFleetViews(raw: string | null, fields: FilterDef[]): FleetView[] {
+export function parseFleetViews(raw: string | null, fields: FilterDef[], managed = false): FleetView[] {
   if (!raw) return [];
   const views: FleetView[] = [];
   try {
@@ -83,7 +103,7 @@ export function parseFleetViews(raw: string | null, fields: FilterDef[]): FleetV
       // Keeping the remaining fields could silently broaden the result.
       if (typeof name !== "string" || !name.trim() || name.length > FLEET_NAME_LIMIT ||
           views.some((view) => view.name === name.trim()) ||
-          !["table", "wall", "watch"].includes(mode) || !validFleetFilters(filters, fields)) continue;
+          !(mode === "cards" && managed || ["table", "wall", "watch"].includes(mode)) || !validFleetFilters(filters, fields)) continue;
       views.push({ name: name.trim(), mode, filters });
     }
   } catch {

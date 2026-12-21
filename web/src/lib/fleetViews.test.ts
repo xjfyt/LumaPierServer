@@ -1,7 +1,7 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { FilterDef } from "../resource/types";
 import {
-  FLEET_NAME_LIMIT, FLEET_VIEW_LIMIT, fleetStorageKey, initialDeviceMode, inspections,
+  FLEET_NAME_LIMIT, FLEET_VIEW_LIMIT, fleetStorageKey, initialDeviceMode, inspections, inventoryLayout,
   parseFleetViews, recentDevicesFirst, toggleRecentDevices, validFleetFilters,
 } from "./fleetViews";
 
@@ -75,4 +75,47 @@ it("ignores corrupt and duplicate entries and bounds stored names and total view
   const extras = Array.from({ length: FLEET_VIEW_LIMIT }, (_, i) => ({ ...valid, name: String(i) }));
   const items = [...invalid.map((changes) => ({ ...valid, ...changes })), valid, valid, ...extras];
   expect(parseFleetViews(JSON.stringify(items), fields)).toEqual([valid, ...extras.slice(0, -1)]);
+});
+
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("keeps cards strictly within the management scope and honors explicit navigation", () => {
+  expect(initialDeviceMode("peers", null, true, "cards")).toBe("cards");
+  expect(initialDeviceMode("peers", "table", true, "cards")).toBe("table");
+  expect(initialDeviceMode("peers", "cards", true, "table")).toBe("cards");
+  expect(initialDeviceMode("peers", "wall", true, "cards")).toBe("wall");
+  expect(initialDeviceMode("peers", "watch", true, "cards")).toBe("watch");
+  for (const resource of ["peers", "my_peer", "accessible_peer", "users"]) {
+    expect(initialDeviceMode(resource, "cards", true)).toBe("table");
+  }
+  const entry = { name: "Ops", filters: { id: "123" }, mode: "cards" };
+  expect(parseFleetViews(JSON.stringify([entry]), fields)).toEqual([]);
+  expect(parseFleetViews(JSON.stringify([entry]), fields, true)).toEqual([entry]);
+});
+
+it("remembers only inventory layouts, independently per administrator", () => {
+  const map = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: map.get.bind(map), setItem: map.set.bind(map) });
+  const prefs = inventoryLayout("Admin");
+  expect(prefs.read()).toBe("cards");
+  prefs.remember("table");
+  prefs.remember("watch");
+  prefs.remember("wall");
+  inventoryLayout().remember("table");
+  expect([...map.values()]).toEqual(["table"]);
+  expect(inventoryLayout("Admin").read()).toBe("table");
+  expect(inventoryLayout("admin").read()).toBe("cards");
+  prefs.remember("cards");
+  expect(prefs.read()).toBe("cards");
+  map.forEach((_, key) => map.set(key, "watch"));
+  expect(prefs.read()).toBe("cards");
+});
+
+it("retains a usable default when browser storage is blocked", () => {
+  const blocked = () => { throw new Error("denied"); };
+  vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
+  const prefs = inventoryLayout("Ops");
+  prefs.remember("table");
+  expect(prefs.read()).toBe("cards");
 });

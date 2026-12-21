@@ -3,7 +3,7 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
 import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
-import { BookmarkSimple, CheckCircle, Rows, SquaresFour, Star, Trash } from "@phosphor-icons/react";
+import { BookmarkSimple, Cards, CheckCircle, Rows, SquaresFour, Star, Trash } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import {
   FLEET_NAME_LIMIT, FLEET_VIEW_LIMIT, parseFleetViews, validFleetFilters,
@@ -15,6 +15,7 @@ import { DialogBody, DialogFooter, DialogHeader, dialogPanelClass } from "./Dial
 import "./FleetViews.css";
 
 const modes = {
+  cards: { label: "deviceCards", icon: Cards },
   table: { label: "deviceTable", icon: Rows },
   wall: { label: "deviceWall", icon: SquaresFour },
   watch: { label: "deviceWatchWall", icon: Star },
@@ -28,8 +29,9 @@ function readViews(key: string) {
   }
 }
 
-export function FleetViews({ storageKey, mode, filters, fields, apply }: {
+export function FleetViews({ storageKey, mode, filters, fields, managed, apply }: {
   storageKey: string;
+  managed: boolean;
   mode: FleetMode;
   filters: FleetView["filters"];
   fields: FilterDef[];
@@ -42,7 +44,7 @@ export function FleetViews({ storageKey, mode, filters, fields, apply }: {
   const [name, setName] = useState("");
   const [removing, setRemoving] = useState("");
   const [error, setError] = useState("");
-  const views = parseFleetViews(raw, fields);
+  const views = parseFleetViews(raw, fields, managed);
   const active = (view: FleetView) => view.mode === mode &&
     Object.keys(view.filters).length === Object.keys(filters).length &&
     Object.entries(view.filters).every(([key, value]) => filters[key] === value);
@@ -101,9 +103,9 @@ export function FleetViews({ storageKey, mode, filters, fields, apply }: {
       setRemoving("");
       setError("");
     }}>
-      <Dialog.Trigger render={<Button variant="secondary" title={current?.name} />}>
-        <BookmarkSimple size={16} weight={current ? "fill" : "regular"} aria-hidden className="max-[360px]:hidden" />
-        {t("fleetViews")}
+      <Dialog.Trigger render={<Button variant="secondary" title={current?.name || t("fleetViews")} />}>
+        <BookmarkSimple size={16} weight={current ? "fill" : "regular"} aria-hidden className={managed ? undefined : "max-[360px]:hidden"} />
+        <span className="fleet-views-label">{t("fleetViews")}</span>
         {views.length > 0 && <span className="text-xs tabular-nums text-kumo-subtle">{views.length}</span>}
       </Dialog.Trigger>
       <Dialog className={dialogPanelClass}>

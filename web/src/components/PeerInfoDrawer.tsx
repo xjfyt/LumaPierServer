@@ -112,10 +112,12 @@ export function PeerInfoDrawer({
   row,
   scope,
   compact = false,
+  showDot = true,
 }: {
   row: Record<string, unknown>;
   scope?: PeerInfoScope;
   compact?: boolean;
+  showDot?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -210,7 +212,7 @@ export function PeerInfoDrawer({
           />
         }
       >
-        <PresenceDot online={presence === "online"} />
+        {showDot && <PresenceDot online={presence === "online"} />}
         <span className={compact ? "min-w-0 whitespace-normal break-all text-left font-mono tabular-nums" : "font-mono tabular-nums"}>
           {peerId || "—"}
         </span>

@@ -10,7 +10,10 @@ export function useDeviceWatch(account?: string) {
   const key = deviceWatchKey(account);
   const { t } = useTranslation();
   const toast = useKumoToastManager();
-  const [ids, setIds] = useState(() => parseDeviceWatch(key && localStorage.getItem(key)));
+  const [ids, setIds] = useState(() => {
+    try { return parseDeviceWatch(key && localStorage.getItem(key)); }
+    catch { return []; }
+  });
   const [confirm, setConfirm] = useState(false);
 
   useEffect(() => {

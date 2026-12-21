@@ -1,0 +1,150 @@
+.inventory-cards {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+}
+
+.inventory-device {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 1rem 1rem .75rem;
+  border-radius: .875rem;
+  border: 1px solid var(--console-edge);
+  box-shadow: var(--shadow-panel);
+  background: var(--console-panel);
+  container: device / inline-size;
+}
+
+.inventory-device:focus-within, .inventory-device:hover {
+  border-color: color-mix(in srgb, var(--console-nav-marker) 42%, var(--console-edge));
+}
+
+.inventory-device:has(.inventory-actions [aria-checked="true"]) {
+  border-color: var(--console-nav-marker);
+  box-shadow: inset 0 0 0 1px var(--console-nav-marker);
+}
+
+.inventory-status {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  max-width: 45%;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.inventory-status [data-presence] {
+  background: var(--console-mute);
+  color: var(--text-color-kumo-subtle);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 20px;
+}
+
+.inventory-status [data-presence]::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.inventory-status [data-presence="online"] {
+  color: light-dark(#05775f, #60dfbb);
+  background: light-dark(#e3f8f1, #153d39);
+}
+
+.inventory-status [data-presence="noHeartbeat"] {
+  color: light-dark(#955300, #ffd185);
+  background: light-dark(#fff4df, #47311e);
+}
+
+.inventory-meta {
+  margin-bottom: .6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.inventory-meta > div, .inventory-meta :is(dt, dd) {
+  display: flex;
+  gap: .4rem;
+  min-width: 0;
+  align-items: center;
+}
+
+.inventory-meta > div {
+  justify-content: space-between;
+  min-height: 1.8rem;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.inventory-meta dt {
+  color: var(--text-color-kumo-subtle);
+}
+
+.inventory-meta dd {
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.inventory-meta button {
+  min-height: 1.7rem;
+  max-width: 12rem;
+}
+
+.inventory-actions button {
+  min-height: 2rem;
+  min-width: 2rem;
+}
+
+.inventory-actions .peer-quick-actions {
+  min-width: 0;
+  margin-inline-start: auto;
+}
+
+.inventory-actions .peer-quick-actions > button:first-child:not(:disabled) {
+  color: var(--text-color-kumo-brand);
+  background: var(--console-accent);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.inventory-actions .peer-quick-actions > button:first-child:not(:disabled):hover {
+  color: white;
+  background: var(--color-kumo-brand);
+}
+
+@container device (width < 21rem) {
+  .inventory-actions:not(:lang(zh)) .peer-quick-actions {
+    width: 100%;
+  }
+  .inventory-actions:not(:lang(zh)) .peer-quick-actions > button:first-child {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+@container device (width < 19rem) {
+  .inventory-actions .peer-quick-actions {
+    width: 100%;
+  }
+  .inventory-actions .peer-quick-actions > button:first-child {
+    flex: 1;
+    justify-content: center;
+  }
+  .inventory-meta button {
+    max-width: 9rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .inventory-actions button, .inventory-meta button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

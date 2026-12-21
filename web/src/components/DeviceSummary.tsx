@@ -1,13 +1,24 @@
 import { AndroidLogo, AppleLogo, Desktop, LinuxLogo, WindowsLogo } from "@phosphor-icons/react";
 import type { ColumnDef } from "../resource/types";
 
-export function DeviceSystemIcon({ os }: { os: unknown }) {
+export function DeviceSystemIcon({ os, tile = false }: { os: unknown; tile?: boolean }) {
   const platform = String(os ?? "").toLowerCase();
   const Icon = /windows|^win(32|64)?$/.test(platform) ? WindowsLogo
     : /macos|mac os|ios|darwin|ipados/.test(platform) ? AppleLogo
     : platform.includes("android") ? AndroidLogo
     : /linux|ubuntu|debian|fedora|centos|red hat|arch linux/.test(platform) ? LinuxLogo
     : Desktop;
+  if (tile) {
+    const color = Icon === AndroidLogo ? "light-dark(#0c816f, #55d7b7)"
+      : Icon === LinuxLogo ? "light-dark(#b6640d, #ffbc74)"
+      : Icon === AppleLogo ? "light-dark(#555eb6, #b1b5ff)" : "var(--text-color-kumo-brand)";
+    return (
+      <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl"
+        style={{ color, backgroundColor: "color-mix(in srgb, currentColor 11%, transparent)" }}>
+        <Icon size={26} weight={Icon === LinuxLogo ? "duotone" : "fill"} />
+      </span>
+    );
+  }
   return <Icon size={20} className="shrink-0 text-kumo-brand" aria-hidden />;
 }
 

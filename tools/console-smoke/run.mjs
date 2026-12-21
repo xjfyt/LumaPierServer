@@ -180,6 +180,8 @@ async function verifyOverview(page) {
   stage = "device check and saved filter restoration";
   const data = await dataAfter("peer/list", "inspection", "stale", page.getByRole("link", { name: /离线超过 7 天/ }));
   assert.ok(data.inspection === "stale" && data.total === 0);
+  const layout = page.getByRole("group", { name: "设备视图", exact: true });
+  await layout.getByRole("button", { name: "卡片", exact: true, pressed: true }).waitFor();
   const empty = page.getByText("没有匹配的记录", { exact: true });
   await empty.waitFor();
   const views = page.getByRole("button", { name: /^常用视图/ });

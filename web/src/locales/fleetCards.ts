@@ -1,4 +1,5 @@
 export const fleetCardsEn = {
+  deviceCards: "Cards",
   remoteRecentFirst: "Latest heartbeat first",
   myDeviceLaunchHint: "Select an online device to open it in your browser or the LumaPier app. The device may ask for approval.",
   remoteWeb: "Web remote",
@@ -17,6 +18,7 @@ export const fleetCardsEn = {
 };
 
 export const fleetCardsZhCN = {
+  deviceCards: "卡片",
   remoteRecentFirst: "最近在线优先",
   myDeviceLaunchHint: "选择在线设备，通过网页或 LumaPier 客户端连接。部分设备仍需被控端确认。",
   remoteWeb: "网页远程",
@@ -35,6 +37,7 @@ export const fleetCardsZhCN = {
 };
 
 export const fleetCardsRu = {
+  deviceCards: "Карточки",
   remoteRecentFirst: "Сначала активные",
   myDeviceLaunchHint: "Выберите устройство в сети для подключения через браузер или LumaPier. Может потребоваться подтверждение на устройстве.",
   remoteWeb: "В браузере",

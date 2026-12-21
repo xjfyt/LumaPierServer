@@ -18,7 +18,7 @@ import { PreferenceImportButton } from "../components/DevicePreferences";
 import { useDeviceWatch } from "../components/DeviceWatch";
 import { FleetViews } from "../components/FleetViews";
 import { deviceWatchParams } from "../lib/deviceWatch";
-import { fleetStorageKey, initialDeviceMode, recentDevicesFirst, toggleRecentDevices, validOwnerId, type FleetMode } from "../lib/fleetViews";
+import { fleetStorageKey, initialDeviceMode, inventoryLayout, recentDevicesFirst, toggleRecentDevices, validOwnerId, type FleetMode } from "../lib/fleetViews";
 import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
@@ -42,13 +42,14 @@ import {
 import { StrategyOptionsInput } from "./strategyOptions";
 import { parseStrategyOptionsValue, strategyChanges } from "./strategyForm";
 import type { FieldDef, ResourceConfig } from "./types";
-import { ArrowClockwise, ArrowDown, ArrowUp, ArrowsDownUp, CaretLeft, CaretRight, Plus, Rows, SquaresFour, Star } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowDown, ArrowUp, ArrowsDownUp, Cards, CaretLeft, CaretRight, ClockCounterClockwise, PencilSimple, Plus, Rows, SquaresFour, Star, Trash } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
 import { useGroupMove } from "./GroupMoveControls";
 import { invalidAuditRange } from "./auditRange";
 import { editFilter, linkedFilters, validDeploymentTokenId } from "./linkedFilters";
 import { FleetManagement, inventoryColumns, inventoryFilters, matchesOwner, sortInventory } from "./FleetManagement";
 import { fleetLabels } from "./fleetLabels";
+import { InventoryCards } from "./InventoryCards";
 
 interface ListResult {
   list: Record<string, unknown>[];
@@ -172,10 +173,13 @@ export function ResourcePage({
   const tracksPresence = ["peers", "my_peer", "accessible_peer"].includes(cfg.name);
   const groupPresence = cfg.name === "device_groups";
   const watch = useDeviceWatch(watchAccount);
-  const [deviceView, setDeviceView] = useState<FleetMode>(() => initialDeviceMode(cfg.name, searchParams.get("view"), Boolean(watch)));
+  const layout = managed ? inventoryLayout(watchAccount) : null;
+  const [deviceView, setDeviceView] = useState<FleetMode>(() =>
+    initialDeviceMode(cfg.name, searchParams.get("view"), Boolean(watch), layout?.read()));
   const fleetKey = cfg.name === "peers" && watch ? fleetStorageKey(watchAccount, accessScope) : null;
   const [appliedView, setAppliedView] = useState(0);
-  const showWall = deviceView !== "table";
+  const showCards = managed && deviceView === "cards";
+  const showWall = deviceView === "wall" || deviceView === "watch";
   const watching = deviceView === "watch";
   const watchParams = watching && watch ? deviceWatchParams(watch.ids) : undefined;
   const emptyWatch = watching && !watchParams;
@@ -299,11 +303,12 @@ export function ResourcePage({
     setPage(1);
     if (resetPanel) setAppliedView((version) => version + 1);
   };
-  const columns = managed ? inventoryColumns(i18n.language, t, displayTimeZone,
-    (name, value) => applyInventory(editFilter(draft, name, value)))
+  const filterInventory = (name: string, value: string) => applyInventory(editFilter(draft, name, value));
+  const columns = managed ? inventoryColumns(i18n.language, t, displayTimeZone, filterInventory)
     : cfg.columns.map((column) => ({ ...column, label: t(column.label) }));
   const switchView = (mode: FleetMode) => {
-    if (mode !== deviceView) move?.clearSelection();
+    if (mode === "wall" || mode === "watch") move?.clearSelection();
+    layout?.remember(mode);
     setDeviceView(mode);
   };
   const total = data?.total ?? 0;
@@ -316,9 +321,35 @@ export function ResourcePage({
   const compactRows = managed || deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
   const stackedOnMobile = compactRows || tracksPresence;
   const actionColumnPin = compactRows ? undefined : "right";
+  const rowActions = (row: Record<string, unknown>) => {
+    const openDelete = (target: Record<string, unknown>) => {
+      remove.reset();
+      setDeleteTarget(target);
+    };
+    const label = (action: string) => showCards
+      ? { title: t(action), "aria-label": `${t(action)} · ${row.id}` } : {};
+    return (
+      <div className={cfg.name === "users" ? "flex max-w-72 flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
+        {watch?.button(row)}
+        {cfg.rowActions?.(row, t, { openDelete })}
+        {cfg.canEdit !== false && (
+          <Button size="sm" variant="ghost" {...label("edit")} onClick={() => openEdit(row)}>
+            {showCards ? <PencilSimple size={17} aria-hidden /> : t("edit")}
+          </Button>
+        )}
+        {cfg.canDelete !== false && (
+          <Button size="sm" variant={showCards ? "ghost" : "secondary-destructive"} {...label("delete")}
+            className={cfg.csvFilename ? "min-h-11 sm:min-h-0" : showCards ? "hover:text-kumo-danger" : undefined}
+            onClick={() => openDelete(row)}>
+            {showCards ? <Trash size={17} aria-hidden /> : t("delete")}
+          </Button>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className={fleetKey ? "fleet-directory" : undefined}>
+    <div className={fleetKey ? "fleet-directory" : undefined} data-inventory={managed || undefined}>
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{t(cfg.titleKey)}</h1>
@@ -351,9 +382,15 @@ export function ResourcePage({
         )}
         {tracksPresence && (
           <div className="fleet-tools flex min-w-0 flex-wrap items-center gap-2">
-            <div role="group" aria-label={t("deviceView")}
+            <div role="group" aria-label={t("deviceView")} lang={i18n.language}
               className="fleet-switch inline-flex min-w-0 flex-wrap gap-0.5 rounded-lg border border-kumo-line bg-kumo-base p-0.5">
-              <Button variant="ghost" aria-pressed={!showWall} onClick={() => switchView("table")}
+              {managed && (
+                <Button variant="ghost" aria-pressed={showCards} onClick={() => switchView("cards")}
+                  className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
+                  <Cards size={16} aria-hidden />{t("deviceCards")}
+                </Button>
+              )}
+              <Button variant="ghost" aria-pressed={deviceView === "table"} onClick={() => switchView("table")}
                 className="h-8 rounded-md px-2.5 aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
                 <Rows size={16} aria-hidden />{t("deviceTable")}
               </Button>
@@ -369,14 +406,17 @@ export function ResourcePage({
               )}
             </div>
             {cfg.filters?.some((field) => field.name === "order_by") && (
-              <Button variant="secondary" type="button" aria-pressed={recentDevicesFirst(draft)}
+              <Button variant="secondary" type="button" title={t("remoteRecentFirst")} aria-pressed={recentDevicesFirst(draft)}
                 className="aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand max-sm:min-h-11"
                 onClick={() => applyInventory(toggleRecentDevices(draft), false)}>
-                {t("remoteRecentFirst")}
+                {managed ? <>
+                  <ClockCounterClockwise aria-hidden size={17} className="inventory-recent-icon" />
+                  <span className="inventory-recent-label">{t("remoteRecentFirst")}</span>
+                </> : t("remoteRecentFirst")}
               </Button>
             )}
             {fleetKey && (
-              <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} filters={draft} fields={definitions}
+              <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} managed={managed} filters={draft} fields={definitions}
                 apply={(view) => {
                   move?.clearSelection();
                   applyInventory(view.filters);
@@ -432,8 +472,11 @@ export function ResourcePage({
         </div>
       )}
 
-      <div className="admin-surface overflow-hidden rounded-xl border border-kumo-line">
-        {showWall ? (
+      <div className={showCards && rows.length ? undefined : "admin-surface overflow-hidden rounded-xl border border-kumo-line"}>
+        {showCards ? (
+          rows.length > 0 && <InventoryCards rows={rows} zone={displayTimeZone} filter={filterInventory}
+            checkbox={move?.checkbox} actions={showActions ? rowActions : undefined} />
+        ) : showWall ? (
           !error && rows.length > 0 && (
             <DeviceStatusWall key={JSON.stringify([deviceView, page, pageSize, filters, appliedView])}
               rows={rows} updatedAt={data?.as_of ? data.as_of * 1000 : dataUpdatedAt} timeZone={displayTimeZone}
@@ -485,37 +528,7 @@ export function ResourcePage({
                   ))}
                   {showActions && (
                     <Table.Cell sticky={actionColumnPin} data-actions="" data-label={stackedOnMobile ? t("actions") : undefined}>
-                      <div className={cfg.name === "users" ? "flex max-w-72 flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
-                        {watch?.button(row)}
-                        {cfg.rowActions?.(row, t, {
-                          openDelete: (target) => {
-                            remove.reset();
-                            setDeleteTarget(target);
-                          },
-                        })}
-                        {cfg.canEdit !== false && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openEdit(row)}
-                          >
-                            {t("edit")}
-                          </Button>
-                        )}
-                        {cfg.canDelete !== false && (
-                          <Button
-                            size="sm"
-                            variant="secondary-destructive"
-                            className={cfg.csvFilename ? "min-h-11 sm:min-h-0" : undefined}
-                            onClick={() => {
-                              remove.reset();
-                              setDeleteTarget(row);
-                            }}
-                          >
-                            {t("delete")}
-                          </Button>
-                        )}
-                      </div>
+                      {rowActions(row)}
                     </Table.Cell>
                   )}
                 </Table.Row>
@@ -541,7 +554,8 @@ export function ResourcePage({
           </TableState>
         )}
         {data && !watching && !invalidOwner && !changingOwner && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-line px-4 py-2.5 text-sm tabular-nums">
+          <div className={`flex flex-wrap items-center justify-between gap-2 border-kumo-line px-4 py-2.5 text-sm tabular-nums ${
+            showCards && rows.length ? "admin-surface mt-4 border" : "border-t"}`}>
             <span role="status" className="text-kumo-subtle">{t("recordTotal", { count: total })}</span>
             <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"
               aria-label={t(tracksPresence ? "devicePageSize" : "recordsPageSize")} value={pageSize}

@@ -14,7 +14,20 @@ export async function verifyWebClient(admin, { origin, member, devices, go, butt
   });
   assert.ok(report.ok && await report.text() === "SYSINFO_UPDATED");
   await go(admin, "peers");
-  await admin.getByRole("checkbox", { name: new RegExp("^选择移组 .*" + id + "$") }).click();
+  stage("card layout, remembered list and group selection");
+  const layout = admin.getByRole("group", { name: "设备视图", exact: true });
+  // The overview test returned from the watch wall to the list before navigating away.
+  await layout.getByRole("button", { name: "列表", exact: true, pressed: true }).waitFor();
+  await button(layout, "卡片").click();
+  const card = admin.getByRole("listitem", { name: "QA station · " + id, exact: true });
+  await card.getByRole("heading", { name: "QA station", exact: true }).waitFor();
+  const selection = { name: new RegExp("^选择移组 .*" + id + "$") };
+  await card.getByRole("checkbox", selection).check();
+  await button(layout, "列表").click();
+  await card.waitFor({ state: "hidden" });
+  assert.ok(await admin.getByRole("checkbox", selection).isChecked());
+  console.log("PASS  default cards, saved list layout and selection across layout changes");
+  stage("Web client synthetic device and group move");
   await button(admin, "批量移组").click();
   const target = dialog(admin).getByRole("combobox");
   const option = target.locator("option").filter({ hasText: devices });
