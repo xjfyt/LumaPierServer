@@ -50,6 +50,8 @@ export function takeConsoleLaunch(hash: string): ConsoleLaunch | undefined {
     if (!raw) return;
     const intent = JSON.parse(raw);
     if (!validConsolePeerId(intent?.id) || !validOwner(intent.owner) || !validRow(intent.rowId) || !isFresh(intent)) return;
+    // Watch links require an explicit action, never an automatic console launch.
+    if ("viewOnly" in intent || "mode" in intent) return;
     if (hash !== "#/" + encodeURIComponent(intent.id)) return;
     return intent;
   } catch {

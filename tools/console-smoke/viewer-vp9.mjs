@@ -25,7 +25,7 @@ const [bundle] = await build({
           this._ws = { close() {}, sendMessage(payload) {
             const wire = message.Message.encode(message.Message.fromPartial(payload)).finish();
             const { key_event: k, mouse_event: m } = message.Message.decode(wire);
-            if (m && m.mask) window.sent.push(m.mask);
+            if (m && (m.mask || location.hash === "#watch")) window.sent.push(m.mask);
             if (k) window.sent.push(k.seq || [k.down, k.chr || k.unicode || message.ControlKey[k.control_key]]);
           } };
           this.loadVideoDecoder();
@@ -42,7 +42,9 @@ const code = bundle.output.find(file => file.type === "chunk").code;
 
 function setup(mode) {
   sessionStorage.setItem("rustdesk-console.guest", JSON.stringify({ peer_id: "sample" }));
-  sessionStorage.setItem("lumapier.connect", JSON.stringify({ id: "sample", owner: "sample", issuedAt: Date.now() }));
+  const watch = location.hash === "#watch";
+  sessionStorage.setItem(watch ? "lumapier.connect.watch" : "lumapier.connect",
+    JSON.stringify({ id: "sample", owner: "sample", issuedAt: Date.now(), viewOnly: watch || undefined, lang: "zh" }));
   localStorage.setItem("lumapier.web.session", JSON.stringify({ owner: "sample", token: "sample" }));
   if (mode === "wasm") window.VideoDecoder = undefined;
   if (mode === "wasm" || mode === "native") return;
@@ -178,7 +180,42 @@ async function checkInput(page, mobile) {
   assert.deepEqual(await sent(), ["后", [true, "Backspace"], [false, "Backspace"]]);
 }
 
-async function run(browser, path, mode, mobile) {
+async function checkWatch(page, mobile) {
+  const canvas = page.locator("#guest-canvas");
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("lumapier.connect.watch")), null);
+  for (const enabled of [false, true]) {
+    await page.evaluate(enabled => {
+      for (const permission of [0, 2]) window.viewer.handleMisc({ permission_info: { permission, enabled } });
+    }, enabled);
+    assert.equal(await page.locator("#guest-status").textContent(), "仅查看");
+    assert(await page.locator("#guest-ime").isHidden());
+    assert(await page.locator("#guest-text-input").isHidden());
+    await canvas.focus();
+    await page.keyboard.press("a");
+    await canvas.click();
+    await page.mouse.wheel(0, 100);
+    if (mobile) await canvas.tap();
+    await canvas.evaluate(element => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "示例");
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
+      const field = document.getElementById("guest-text-input");
+      field.dispatchEvent(new CompositionEvent("compositionend", { data: "示例" }));
+      field.dispatchEvent(new InputEvent("input", { data: "示例" }));
+    });
+  }
+  await page.locator("#guest-display").selectOption({ value: "1" });
+  await page.evaluate(() => {
+    window.viewer.handleMisc({ switch_display: { display: 1, x: -1280, y: 0, width: 1280, height: 720 } });
+    window.viewer.handleVideoFrame({ vp9s: { frames: [window.packets[0]] } });
+  });
+  await canvas.waitFor();
+  assert.equal(await page.locator("#guest-status").textContent(), "仅查看");
+  await canvas.click();
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+}
+
+async function run(browser, path, mode, mobile, watch = false) {
   const guest = path === "/webguest/";
   const base = guest ? path : "/webclient/";
   const count = ["native", "wasm"].includes(mode) ? 61 : 4;
@@ -200,7 +237,7 @@ async function run(browser, path, mode, mobile) {
     return route.fulfill({ path: join(web, file) });
   });
   await page.addInitScript(setup, mode);
-  await page.goto("http://localhost" + path);
+  await page.goto("http://localhost" + path + (watch ? "#watch" : ""));
   await page.waitForFunction(() => window.viewer);
   const frames = await page.evaluate(encode, { count, mode });
   assert.equal(frames.count, count);
@@ -216,17 +253,19 @@ async function run(browser, path, mode, mobile) {
   assert(result.validPixels);
   assert.equal(result.native, mode === "native" ? count : mode === "late" ? 1 : 0);
   assert.equal(assets.length > 0, mode !== "native");
-  if (count === 61) await checkInput(page, mobile);
+  if (watch) await checkWatch(page, mobile);
+  else if (count === 61) await checkInput(page, mobile);
   await page.locator("#guest-disconnect").click();
   assert(await page.locator("#guest-canvas").isHidden());
   assert.deepEqual(errors, []);
-  console.log({ path, mode, mobile, ...result, deltas: frames.deltas, taskMs, fallbackFiles: assets.length });
+  console.log({ path, mode, mobile, watch, ...result, deltas: frames.deltas, taskMs, fallbackFiles: assets.length });
   await page.close();
 }
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
 try {
   console.log("Chromium", browser.version());
+  for (const mobile of [false, true]) await run(browser, "/webclient/viewer.html", "native", mobile, true);
   for (const path of ["/webguest/", "/webclient/viewer.html"]) {
     for (const mode of ["native", "wasm"]) {
       for (const mobile of [false, true]) await run(browser, path, mode, mobile);

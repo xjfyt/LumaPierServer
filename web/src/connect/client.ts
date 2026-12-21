@@ -34,9 +34,20 @@ export function savePreference(name: "language" | "appearance", value: string) {
   catch { /* Keep the preference in this tab when persistence is disabled. */ }
 }
 
-export function prepareConnection(id: string, owner: string, lang: string, issuedAt = Date.now()) {
+export type ConnectionMode = "control" | "watch";
+
+export function prepareConnection(id: string, owner: string, lang: string, issuedAt = Date.now(), mode: ConnectionMode = "control") {
   if (!id || normalizeId(id) !== id || !owner || readSession()?.owner !== owner) throw new ClientError(401);
-  requireStorage(() => sessionStorage.setItem("lumapier.connect", JSON.stringify({ id, owner, lang, issuedAt })));
+  if (mode !== "watch" && mode !== "control") throw new ClientError(400);
+  const watch = mode === "watch";
+  const payload = { id, owner, lang, issuedAt, viewOnly: watch ? true : undefined };
+  // A cached pre-watch viewer must never find a control target for a watch request.
+  requireStorage(() => {
+    sessionStorage.removeItem("lumapier.connect");
+    sessionStorage.removeItem("lumapier.connect.watch");
+    sessionStorage.setItem(watch ? "lumapier.connect.watch" : "lumapier.connect", JSON.stringify(payload));
+  });
+  return watch ? "/webclient/viewer.html#watch" : "/webclient/viewer.html";
 }
 
 export function normalizeId(input: string) {
@@ -52,6 +63,24 @@ export function requestedId(hash: string) {
   } catch {
     return "";
   }
+}
+
+// A watch link pre-fills the form only. Ambiguous requests must not fall
+// through to a normal connection or a classic guest session.
+export function connectionEntry(hash: string): { kind: ConnectionMode; id: string } | { kind: "invalid" } | { kind: "guest" } {
+  const query = hash.indexOf("?");
+  const params = new URLSearchParams(query < 0 ? "" : hash.slice(query + 1));
+  const modes = [...params.keys()].filter((key) => key.trim().toLowerCase() === "mode");
+  if (modes.length) {
+    const id = requestedId(hash);
+    if (!hash.startsWith("#/?") || modes.length !== 1 || params.get("mode") !== "watch" ||
+        params.has("share_token") || params.getAll("id").length !== 1 || !id) {
+      return { kind: "invalid" };
+    }
+    return { kind: "watch", id };
+  }
+  if (hash.startsWith("#/?") && params.has("share_token")) return { kind: "guest" };
+  return { kind: "control", id: requestedId(hash) };
 }
 
 export function formatId(id: string) {

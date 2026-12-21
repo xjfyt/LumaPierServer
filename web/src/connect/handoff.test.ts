@@ -44,13 +44,14 @@ it("hands off a device hint once in the target tab, without credentials", () => 
 });
 
 it("drops stale, malformed, mismatched and shared hints even on reload", () => {
-  for (const hash of ["#/Other", "#/?id=Desk_2", "#/?share_token=guest", ""]) {
+  for (const hash of ["#/Other", "#/?id=Desk_2", "#/?id=Desk_2&mode=watch", "#/?share_token=guest", ""]) {
     sessionStorage.setItem(key, JSON.stringify(intent));
     expect(takeConsoleLaunch(hash)).toBeUndefined();
     expect(takeConsoleLaunch("#/Desk_2")).toBeUndefined();
   }
   for (const changes of [{ issuedAt: 70_000 }, { issuedAt: 100_001 }, { rowId: undefined },
-    { rowId: 0 }, { owner: "" }, { owner: "a" }, { id: "127.0.0.1" }, { id: "x/y" }]) {
+    { rowId: 0 }, { owner: "" }, { owner: "a" }, { id: "127.0.0.1" }, { id: "x/y" },
+    { viewOnly: true }, { mode: "watch" }]) {
     const hint = { ...intent, ...changes };
     sessionStorage.setItem(key, JSON.stringify(hint));
     expect(takeConsoleLaunch("#/" + encodeURIComponent(hint.id))).toBeUndefined();

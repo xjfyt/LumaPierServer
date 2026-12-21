@@ -380,7 +380,7 @@ test("Web and guest viewers enable input only after drawing the selected display
       Connection, window, location: new URL("http://localhost" + path),
       document: { documentElement: { style: {} }, getElementById: node, addEventListener() {} },
       navigator: { language: "zh" }, Option: class {}, matchMedia: () => ({}),
-      sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
+      sessionStorage: { removeItem() {}, getItem: key => key === "lumapier.connect.watch" ? null : JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
       localStorage: { getItem: key => key === "lumapier.web.session"
         ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
       performance: { now: () => clock },
@@ -456,7 +456,7 @@ async function inputViewer(path, touch = true) {
   await loadClient("guest-viewer", {}, {
     Connection, window, document, location: new URL("http://localhost" + path),
     navigator: { language: "en" }, Option: class {}, matchMedia: () => ({ matches: touch }),
-    sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
+    sessionStorage: { removeItem() {}, getItem: key => key === "lumapier.connect.watch" ? null : JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
     localStorage: { getItem: key => key === "lumapier.web.session"
       ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
     performance: { now: () => clock.now },
@@ -480,6 +480,58 @@ async function inputViewer(path, touch = true) {
   assert.equal(sent.length, 0);
   return { node, emit, canvas, event, move, advance, draw, window, document, timers, sent, clock, captures, transitions, modifiers };
 }
+
+function watchEnv({ hash = "#watch", key = "lumapier.connect.watch", data = {}, mixed = false } = {}) {
+  const sessionStorage = new Map();
+  sessionStorage.set(key, JSON.stringify({ id: "desk", owner: "a", issuedAt: Date.now(), viewOnly: true, ...data }));
+  if (mixed) sessionStorage.set("lumapier.connect", JSON.stringify({ id: "other", owner: "a", issuedAt: Date.now() }));
+  return {
+    location: new URL("http://localhost/webclient/viewer.html" + hash),
+    sessionStorage: { getItem: key => sessionStorage.get(key), removeItem: key => sessionStorage.delete(key) },
+    localStorage: { getItem: () => JSON.stringify({ owner: "a", token: "fixture" }) },
+    store: sessionStorage,
+  };
+}
+
+test("Watching requires its own one-shot handoff and cannot fall back to an interactive session", async () => {
+  for (const options of [
+    { hash: "" }, { key: "lumapier.connect" }, { hash: "", key: "lumapier.connect" },
+    { data: { viewOnly: "true" } }, { data: { viewOnly: false } }, { mixed: true },
+    { data: { owner: "b" } }, { data: { issuedAt: Date.now() - 30000 } },
+  ]) {
+    const env = watchEnv(options);
+    assert.equal((await loadClient("guest", {}, env)).Client.webLaunch, undefined);
+    assert.equal(env.store.size, 0);
+  }
+  const env = watchEnv();
+  assert.equal((await loadClient("guest", {}, env)).Client.webLaunch.viewOnly, true);
+  assert.equal(env.store.size, 0);
+  assert.equal((await loadClient("guest", {}, env)).Client.webLaunch, undefined);
+});
+
+test("Watching requests no clipboard and never sends input, even when peer permits it", async () => {
+  const sent = [], copied = [];
+  const { Client } = await loadClient("connection", {
+    isDesktop: () => true, copyToClipboard: text => copied.push(text), pushEvent() {}, msgbox() {},
+  }, { ...watchEnv(), TextDecoder });
+  const connection = new Client();
+  const queue = [{ clipboard: { content: new Uint8Array([65]) } }, { misc: { close_reason: "Done" } }];
+  connection._ws = { sendMessage: m => sent.push(m), next: () => queue.shift(), close() {} };
+  connection._options = {};
+  connection.login();
+  assert.equal(sent.shift().login_request.option.disable_clipboard, 2);
+  connection.handleMisc({ permission_info: { permission: 0, enabled: true } });
+  connection.inputMouse(9, 30, 40);
+  connection.inputKey("A", true, false, false, false, false, false);
+  connection.inputString("文字");
+  connection.ctrlAltDel();
+  connection.lockScreen();
+  await connection.inputOsPassword("fixture");
+  connection.toggleOption("disable-clipboard");
+  await connection.msgLoop();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(copied, []);
+});
 
 test("Desktop local IME keeps layout switches and candidate selection local, then sends only confirmed text", async () => {
   for (const path of ["/webclient/viewer.html", "/webguest/"]) {

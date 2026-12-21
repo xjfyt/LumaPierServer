@@ -56,7 +56,7 @@
 | 既有文件 | 受影响的入口、改动及复核原因 |
 | --- | --- |
 | `web/src/pages/LoginPage.tsx`、`web/src/components/AppShell.tsx`、`web/src/styles.css` | 登录与初始化共用品牌区。桌面使用本地灯塔插画，手机保留紧凑标识和表单。复核深浅色、导航收起、键盘焦点与连续打开弹窗时保存按钮是否可点。 |
-| `web/src/pages/OverviewPage.tsx`、`web/src/components/WelcomeConfiguration.tsx`、`web/src/components/ActivityTrend.tsx` | 空库先展示接入配置，有设备时先展示关键指标。复核复制、二维码、下载状态、趋势切换和按日期跳转审计。 |
+| `web/src/pages/OverviewPage.tsx`、`web/src/components/WelcomeConfiguration.tsx`、`web/src/components/ActivityTrend.tsx` | 工作台先展示管理指标，按需打开接入配置。复核复制、二维码、下载状态、趋势切换和按日期跳转审计。 |
 | `web/src/resource/ResourcePage.tsx`、`web/src/resource/registry.tsx`、`web/src/components/TableState.tsx` | 设备表窄屏改为带字段名的纵向布局，调整快捷操作、选中行、启停标记和空态。检查表格与状态墙切换、批量选择及长文本时固定栏是否遮挡按钮。 |
 | `web/src/locales/backupAndGrants.ts`、`web/src/components/LumaPierViews.test.tsx` | 更新部署备份的中文品牌提示，验证默认标题替换并保留管理员自定义标题。备份命令和恢复条件不随文案变更。 |
 
@@ -267,5 +267,13 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 - 在隔离 PostgreSQL 17.12 的不同空库执行常规接口、设备目录和 Chromium 控制台验收。常规脚本覆盖 64/65 项，缺少隔离收件器的邮件邀请未执行。设备专项使用受限登记、虚构账号和设备，覆盖授权撤销、交接身份、偏好版本冲突和旧数据重复导入。
 - 将专项数据库转储并恢复到另一空库，57 张表、62 行和 42 条序列核对一致。两条偏好、两条迁移记录、撤销后零条组授权与测试预期相符。仅为隔离空库样本，生产规模、历史脏数据和升级前回滚需另行验证。
 - 只读 CLI 和 MCP 本地测试 7 项通过，未授权或启动任何设备控制。网页查看器使用模拟会话完成交接、视频及输入回归。尚未实测生产站点、真实身份源与跨机远控。
+
+### 5、管理工作台与登录设备
+
+完整管理员默认进入[工作台](../../web/src/pages/ManagementHub.tsx)，普通和受限账号保留各自入口。工作台突出账号、设备准入、活跃连接和审计。「待审批设备」跳转后由服务端在计数及分页前过滤。设备清单按当前页批量获取属主，完整管理员可从账号筛选其设备。跨页批量操作仍执行原授权检查。
+
+[登录设备](../03-config/03-sign-in.md)只展示本账号有效的桌面会话。退出其他登录后该令牌不可继续使用，不会删除设备，不会强行断开已建立的连接。桌面链接只交接设备选择。网页新增独立观看模式，只有观看标识和交接数据吻合才加载，普通连接继续沿用原有流程。
+
+本轮在网页制品重建后复跑 Rust 工作区，478 项通过，忽略 3 项。前端 219 项、查看器 22 项和 Chromium 16 组模拟视频回归通过。隔离库对账 57 表、66 行、42 条序列一致，未验证生产站点、真实跨机画面、邮件邀请和归档服务。
 
 [返回文档中心](../README.md)

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  clearRecent, clientSession, currentAccount, directory, formatId, normalizeId, pageSize,
+  clearRecent, clientSession, connectionEntry, currentAccount, directory, formatId, normalizeId, pageSize,
   preference, prepareConnection, recentDevices, recentKey, requestedId, savePreference,
   signIn, signOut, StorageError,
 } from "./client";
@@ -30,6 +30,56 @@ afterEach(() => {
 });
 
 describe("web connection entry", () => {
+  it("treats a watch link as a prefill, never as authorization", () => {
+    expect(connectionEntry("#/?id=001%20234&mode=watch")).toEqual({ kind: "watch", id: "001234" });
+    expect(connectionEntry("#/?mode=watch&id=Desk_2")).toEqual({ kind: "watch", id: "Desk_2" });
+    expect(connectionEntry("#/?id=Desk_2")).toEqual({ kind: "control", id: "Desk_2" });
+    expect(connectionEntry("#/Desk_2")).toEqual({ kind: "control", id: "Desk_2" });
+    expect(connectionEntry("#/?share_token=guest")).toEqual({ kind: "guest" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("lumapier.connect.watch")).toBeNull();
+    expect(sessionStorage.getItem("lumapier.connect")).toBeNull();
+  });
+
+  it("rejects malformed and conflicting modes instead of opening control or classic", () => {
+    for (const hash of ["#/?mode=watch", "#/?id=x%2Fy&mode=watch", "#/?id=1&id=2&mode=watch",
+      "#/?id=1&mode=control&mode=watch", "#/?id=1&mode=", "#/?id=1&mode=watch&share_token=guest",
+      "#/?id=1&mode=typo", "#/?id=1&Mode=watch", "#/Desk?mode=watch"]) {
+      expect(connectionEntry(hash)).toEqual({ kind: "invalid" });
+    }
+  });
+
+  it("isolates watch and control handoffs and clears stale targets in both directions", () => {
+    const start = () => prepareConnection("Desk_A", account.guid, "en", 500, "watch");
+    expect(start).toThrow();
+    localStorage.setItem(clientSession, JSON.stringify({ owner: "other", token: "fixture-only" }));
+    expect(start).toThrow();
+    expect(sessionStorage.getItem("lumapier.connect.watch")).toBeNull();
+    localStorage.setItem(clientSession, session);
+    sessionStorage.setItem("lumapier.connect", "stale");
+    expect(start()).toBe("/webclient/viewer.html#watch");
+    expect(sessionStorage.getItem("lumapier.connect")).toBeNull();
+    expect(localStorage.getItem("lumapier.connect.watch")).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem("lumapier.connect.watch")!)).toEqual({
+      id: "Desk_A", owner: account.guid, lang: "en", issuedAt: 500, viewOnly: true,
+    });
+    expect(prepareConnection("Desk_B", account.guid, "en", 700)).toBe("/webclient/viewer.html");
+    expect(sessionStorage.getItem("lumapier.connect.watch")).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem("lumapier.connect")!)).toEqual({
+      id: "Desk_B", owner: account.guid, lang: "en", issuedAt: 700,
+    });
+  });
+
+  it("does not fall back to a stale target if watch storage fails", () => {
+    localStorage.setItem(clientSession, session);
+    sessionStorage.setItem("lumapier.connect", "stale");
+    sessionStorage.setItem("lumapier.connect.watch", "stale");
+    sessionStorage.setItem = () => { throw new Error("Full"); };
+    expect(() => prepareConnection("Desk_A", account.guid, "ru", 900, "watch")).toThrow(StorageError);
+    expect(sessionStorage.getItem("lumapier.connect.watch")).toBeNull();
+    expect(sessionStorage.getItem("lumapier.connect")).toBeNull();
+  });
+
   it("prefills supported links without starting a session or dropping leading zeros", () => {
     expect(requestedId("#/001%20234%20567")).toBe("001234567");
     expect(requestedId("#/?id=Desk_A-2.example")).toBe("Desk_A-2.example");

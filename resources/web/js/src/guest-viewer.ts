@@ -165,19 +165,21 @@ function startViewer(root: HTMLElement) {
   const ime = root.querySelector<HTMLButtonElement>("#guest-ime");
 
   const note = root.querySelector<HTMLElement>("#guest-note")!;
+  const viewOnly = webLaunch?.viewOnly === true;
+  const title = viewOnly ? text.viewOnly : webViewer ? text.remote : text.title;
   const target = guestMode ? guestLaunch?.peer_id : webLaunch?.id;
   if (webViewer) {
     const appearance = localStorage.getItem("lumapier.appearance");
     if (appearance === "dark" || appearance === "light") document.documentElement.style.colorScheme = appearance;
   }
-  document.title = (webViewer ? text.remote : text.title) + " · LumaPier";
+  document.title = title + " · LumaPier";
   document.documentElement.lang = text === zh ? "zh-CN" : text === ru ? "ru" : "en";
   root.querySelectorAll<HTMLElement>("[data-guest-label]").forEach((element) => {
     const key = element.dataset.guestLabel as CopyKey;
     if (element instanceof HTMLCanvasElement) {
       element.setAttribute("aria-label", text[key]);
     } else {
-      element.textContent = webViewer && key === "title" ? text.remote : text[key];
+      element.textContent = key === "title" ? title : text[key];
     }
   });
   const show = (key: CopyKey, tone = "neutral") => {
@@ -215,8 +217,8 @@ function startViewer(root: HTMLElement) {
   let recorded = false;
   let active = false;
   let ended = false;
-  let keyboard = true;
-  let clipboard = true;
+  let keyboard = !viewOnly;
+  let clipboard = !viewOnly;
   const moves = createPointerMoves(event => pointer(event, 0));
 
   peer.textContent = target;
@@ -375,8 +377,8 @@ function startViewer(root: HTMLElement) {
       requestedScreen = undefined;
       display.value = String(screen);
     } else if (event.name === "permission") {
-      if ("keyboard" in event) keyboard = event.keyboard === "true";
-      if ("clipboard" in event) clipboard = event.clipboard === "true";
+      if ("keyboard" in event) keyboard = !viewOnly && event.keyboard === "true";
+      if ("clipboard" in event) clipboard = !viewOnly && event.clipboard === "true";
       updateInput();
     } else if (event.name === "connection_ready") {
       show("approval");

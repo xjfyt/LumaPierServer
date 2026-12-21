@@ -19,17 +19,24 @@ export const webViewer = location.pathname === "/webclient/viewer.html";
 export const webLaunch = (() => {
   if (!webViewer) return;
   try {
-    const value = sessionStorage.getItem("lumapier.connect");
+    // An older cached viewer only knows the interactive key. Do not let it
+    // consume a view-only request. Reject mixed or partially staged launches.
+    const interactive = sessionStorage.getItem("lumapier.connect");
+    const watch = sessionStorage.getItem("lumapier.connect.watch");
     sessionStorage.removeItem("lumapier.connect");
-    if (!value) return;
-    const { id, owner, lang, issuedAt } = JSON.parse(value);
+    sessionStorage.removeItem("lumapier.connect.watch");
+    const viewOnly = location.hash === "#watch";
+    const value = viewOnly ? watch : interactive;
+    if (!value || (watch && interactive)) return;
+    const { id, owner, lang, issuedAt, viewOnly: flag } = JSON.parse(value);
+    if (viewOnly ? flag !== true : flag !== undefined) return;
     const age = Date.now() - issuedAt;
     if (!Number.isSafeInteger(issuedAt) || age < 0 || age >= 30_000) return;
     const session = JSON.parse(localStorage.getItem("lumapier.web.session") || "null");
     if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) return;
     if (typeof owner !== "string" || !owner || owner !== session?.owner ||
         typeof session.token !== "string" || !session.token) return;
-    return { id, owner, lang };
+    return { id, owner, lang, viewOnly };
   } catch {
     return;
   }

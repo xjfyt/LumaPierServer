@@ -46,6 +46,7 @@ export async function verifyWebClient(admin, { origin, member, devices, go, butt
   });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(origin + "/webclient/#/" + id);
+  assert.equal(await page.locator('head meta[name="lumapier-watch"]').getAttribute("content"), "1");
   const signedOut = page.getByText("登录后查看设备", { exact: true });
   await signedOut.waitFor();
   const input = page.getByLabel("远程 ID", { exact: true });

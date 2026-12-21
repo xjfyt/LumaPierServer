@@ -81,6 +81,21 @@ h1 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -.03em; line-height: 1
 p, footer { color: var(--muted); }
 p { text-wrap: pretty; }
 .hero p { margin-top: 9px; max-width: 54%; }
+.modes, .watch-badge {
+  display: inline-flex; max-width: 100%; align-items: center;
+  background: var(--panel); color: var(--muted); border: 1px solid var(--line);
+  padding: 3px; gap: 3px; border-radius: 12px; margin-top: 18px; font-size: 14px;
+}
+.modes button, .watch-badge { padding: 7px 14px; min-height: 36px; line-height: 1.3; }
+.modes [aria-pressed="true"], .watch-badge { color: var(--accent); font-weight: 650; }
+.modes [aria-pressed="true"] { background: var(--soft); }
+.modes button:hover, .device > svg[aria-label]:last-child { color: var(--accent); }
+.watch-badge { gap: 7px; }
+.modes svg, .watch-badge svg { font-size: 18px; }
+.modes + .connect, .watch-badge + .connect { margin-top: 14px; }
+@media (forced-colors: active) {
+  .modes [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+}
 .connect {
   display: flex; align-items: center; padding: 6px; gap: 6px;
   width: min(54%, 495px);
@@ -204,6 +219,7 @@ li::marker { color: var(--accent); font-weight: 650; }
   [data-theme="dark"] .hero p:not(.error) { color: #dae9ff; }
   .hero .tip, .hero .error { width: 100%; margin-top: 14px; font-size: 12px; }
   .hero .review { width: 100%; max-width: none; }
+  .modes button { min-height: 44px; padding: 6px 10px; }
   .connect { width: 100%; max-width: 100%; margin-top: 22px; }
   .id-input { padding-left: 6px; gap: 7px; }
   .id-input input { font-size: 17px; }
@@ -221,6 +237,7 @@ li::marker { color: var(--accent); font-weight: 650; }
   .tools { gap: 2px; }
   .switch .icon, .tools .icon { width: 36px; }
   .hero .primary svg { display: none; }
+  [lang="ru"] .modes svg { display: none; }
   [lang="ru"] .connect { flex-direction: column; align-items: stretch; }
   [lang="ru"] .account span { display: none; }
   [lang="ru"] .tabs button svg, .tabs:has(+ .tools .switch) button svg { display: none; }

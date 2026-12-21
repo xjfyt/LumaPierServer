@@ -7,6 +7,9 @@ import * as globals from "./globals";
 import { decompress, mapKey, sleep } from "./common";
 import { connectGuest, guestMode, webLaunch, webViewer } from "./guest";
 
+// A local viewing preference can only narrow the permissions granted by
+// the device. Keep the guard at the protocol boundary as well as in the UI.
+const viewOnly = webLaunch?.viewOnly === true;
 const PORT = 21116;
 const HOST = location.hostname;
 const MAX_VIDEO_BATCHES = 4;
@@ -320,6 +323,7 @@ export default class Connection {
       } else if (msg?.video_frame) {
         this.handleVideoFrame(msg?.video_frame!);
       } else if (msg?.clipboard) {
+        if (viewOnly) continue;
         const cb = msg?.clipboard;
         if (cb.compress) {
           const c = await decompress(cb.content);
@@ -469,7 +473,7 @@ export default class Connection {
       msg.disable_audio = yes;
       n += 1;
     }
-    if (this._options["disable-clipboard"]) {
+    if (viewOnly || this._options["disable-clipboard"]) {
       msg.disable_clipboard = yes;
       n += 1;
     }
@@ -676,6 +680,7 @@ export default class Connection {
     shift: Boolean,
     command: Boolean
   ) {
+    if (viewOnly) return;
     const desktop = globals.isDesktop();
     const key_event = mapKey(name, desktop);
     if (!key_event) return;
@@ -709,6 +714,7 @@ export default class Connection {
   }
 
   ctrlAltDel() {
+    if (viewOnly) return;
     const key_event = message.KeyEvent.fromPartial({ down: true });
     if (this._peerInfo?.platform == "Windows") {
       key_event.control_key = message.ControlKey.CtrlAltDel;
@@ -720,6 +726,7 @@ export default class Connection {
   }
 
   inputString(seq: string) {
+    if (viewOnly) return;
     const key_event = message.KeyEvent.fromPartial({ seq });
     this._ws?.sendMessage({ key_event });
   }
@@ -731,6 +738,7 @@ export default class Connection {
   }
 
   async inputOsPassword(seq: string) {
+    if (viewOnly) return;
     this.inputMouse();
     await sleep(50);
     this.inputMouse(0, 3, 3);
@@ -743,6 +751,7 @@ export default class Connection {
   }
 
   lockScreen() {
+    if (viewOnly) return;
     const key_event = message.KeyEvent.fromPartial({
       down: true,
       control_key: message.ControlKey.LockScreen,
@@ -768,6 +777,7 @@ export default class Connection {
     shift: Boolean = false,
     command: Boolean = false
   ) {
+    if (viewOnly) return;
     const mouse_event = message.MouseEvent.fromPartial({
       mask,
       x,
@@ -778,6 +788,7 @@ export default class Connection {
   }
 
   toggleOption(name: string) {
+    if (viewOnly) return;
     const v = !this._options[name];
     const option = message.OptionMessage.fromPartial({});
     const v2 = v

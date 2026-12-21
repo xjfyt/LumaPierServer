@@ -2,20 +2,20 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowClockwise, ArrowRight, ArrowSquareOut, CaretLeft, CaretRight, ClockCounterClockwise,
-  Desktop, Devices, GlobeHemisphereWest, List, MonitorArrowUp, Moon, Question,
+  Desktop, Devices, Eye, GlobeHemisphereWest, List, MonitorArrowUp, Moon, Question,
   ShieldCheck, SignOut, SquaresFour, Sun, UserCircle, X,
 } from "@phosphor-icons/react";
 import {
-  classic, clearRecent, ClientError, clientSession, currentAccount, directory, formatId, matchesOwnedDevice, normalizeId,
-  pageSize, preference, prepareConnection, recentDevices, recentKey, requestedId, savePreference,
-  signIn, signOut, StorageError, type Account, type Challenge, type Device,
+  classic, clearRecent, ClientError, clientSession, connectionEntry, currentAccount, directory, formatId, matchesOwnedDevice, normalizeId,
+  pageSize, preference, prepareConnection, recentDevices, recentKey, savePreference,
+  signIn, signOut, StorageError, type Account, type Challenge, type ConnectionMode, type Device,
 } from "./client";
 import { isFresh, takeConsoleLaunch, type ConsoleLaunch } from "./handoff";
 import { language, messages, type Language, type Messages } from "./messages";
 import "./style.css";
 
-function Dialog({ text, onLogin, close }: {
-  text: Messages; onLogin?: (account: Account) => void; close: () => void;
+function Dialog({ text, watching, onLogin, close }: {
+  text: Messages; watching: boolean; onLogin?: (account: Account) => void; close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [challenge, setChallenge] = useState<Challenge>();
@@ -47,6 +47,7 @@ function Dialog({ text, onLogin, close }: {
       <h2 id="dialog-title">{onLogin ? text.account : text.howTitle}</h2>
       <button className="icon" disabled={busy} aria-label={text.close} onClick={() => ref.current?.close()}><X /></button>
     </div>
+    {watching && <p className="watch-badge"><Eye aria-hidden/>{text.watch}</p>}
     {onLogin ? <form onSubmit={submit}>
       {challenge ? <label>{challenge.tfa_type === "tfa_check" ? text.authenticator : text.email}
         <input name="code" autoComplete="one-time-code" inputMode="numeric" autoFocus required />
@@ -62,7 +63,7 @@ function Dialog({ text, onLogin, close }: {
   </dialog>;
 }
 
-function App({ launch }: { launch?: ConsoleLaunch }) {
+function App({ launch, entry }: { launch?: ConsoleLaunch; entry: { kind: ConnectionMode; id: string } }) {
   const [lang, setLang] = useState<Language>(language);
   const text = messages[lang];
   const [dark, setDark] = useState(() => (preference("appearance") ||
@@ -70,7 +71,9 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
   const [dialog, setDialog] = useState<"login" | "connect" | "help">();
   const [account, setAccount] = useState<Account | null>(null);
   const [checking, setChecking] = useState(true);
-  const [id, setId] = useState(() => launch ? "" : requestedId(location.hash));
+  const [id, setId] = useState(() => launch ? "" : entry.id);
+  const lockedWatch = entry.kind === "watch";
+  const [watching, setWatching] = useState(() => lockedWatch || history.state?.lumapierWatch === true);
   const [invalid, setInvalid] = useState(false);
   const [review, setReview] = useState(false);
   const [error, setError] = useState<"failed" | "expired" | "storage" | "differentAccount">();
@@ -105,10 +108,9 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
     try {
       const user = await currentAccount();
       if (cancelled.current) return;
-      if (intent && user && user.guid === intent.owner && isFresh(intent) &&
+      if (!watching && intent && user && user.guid === intent.owner && isFresh(intent) &&
           await matchesOwnedDevice(intent) && isFresh(intent) && !cancelled.current) {
-        prepareConnection(intent.id, user.guid, lang, intent.issuedAt);
-        location.replace("/webclient/viewer.html");
+        location.replace(prepareConnection(intent.id, user.guid, lang, intent.issuedAt));
         return;
       }
       if (cancelled.current) return;
@@ -132,9 +134,9 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    document.title = text.app + " · LumaPier";
+    document.title = (watching ? text.watch : text.app) + " · LumaPier";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-  }, [lang, dark, text]);
+  }, [lang, dark, text, watching]);
 
   useEffect(() => {
     const reload = () => { cancelled.current = true; location.reload(); };
@@ -198,16 +200,23 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
     setReview(false);
   }
 
+  function selectMode(watch: boolean) {
+    if (lockedWatch || checking) return;
+    // Keep the user's choice when coming back from the viewer or reloading
+    // after a session change. It does not affect new tabs or other devices.
+    history.replaceState({ ...history.state, lumapierWatch: watch }, "");
+    setWatching(watch);
+  }
+
   function connect(value: string) {
-    if (unavailable) return;
+    if (unavailable || cancelled.current) return;
     const target = normalizeId(value);
     if (!target) { setInvalid(true); input.current?.focus(); return; }
     setId(target);
     setInvalid(false);
     if (!account) { setDialog("connect"); return; }
     try {
-      prepareConnection(target, account.guid, lang);
-      location.assign("/webclient/viewer.html");
+      location.assign(prepareConnection(target, account.guid, lang, Date.now(), watching ? "watch" : "control"));
     } catch (reason) {
       if (reason instanceof ClientError && reason.status === 401) {
         setAccount(null);
@@ -262,8 +271,17 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
     </div></header>
     <main>
       <section className="hero" aria-labelledby="connect-title">
-        <h1 id="connect-title">{text.title}</h1>
-        <p>{text.hint}</p>
+        <h1 id="connect-title">{watching ? text.watchTitle : text.title}</h1>
+        <p id="mode-hint" role="status">{watching ? text.watchHint : text.hint}</p>
+        {lockedWatch ? <div className="watch-badge"><Eye aria-hidden/>{text.watch}</div> :
+          <div className="modes" role="group" aria-label={text.mode}>
+            <button disabled={checking} aria-pressed={!watching} onClick={() => selectMode(false)}>
+              <Desktop aria-hidden/>{text.control}
+            </button>
+            <button disabled={checking} aria-pressed={watching} onClick={() => selectMode(true)}>
+              <Eye aria-hidden/>{text.watch}
+            </button>
+          </div>}
         <form className="connect" onSubmit={(event) => { event.preventDefault(); connect(id); }}>
           <div className="id-input">
             <Desktop weight="duotone"/>
@@ -274,12 +292,12 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
               editId(""); input.current?.focus();
             }}><X/></button>}
           </div>
-          <button ref={connectButton} className="primary" disabled={unavailable} aria-describedby={showTarget ? "review-id" : undefined}>
-            {text.connect}<ArrowRight weight="bold"/>
+          <button ref={connectButton} className="primary" disabled={unavailable} aria-describedby={showTarget ? "mode-hint review-id" : "mode-hint"}>
+            {watching ? text.startWatch : text.connect}<ArrowRight weight="bold"/>
           </button>
         </form>
         {showTarget && <p className="review" role={review ? "status" : undefined} id="review-id">
-          {review ? text.review : text.id} <bdi dir="ltr">{formatId(targetId)}</bdi>
+          {review ? (watching ? text.reviewWatch : text.review) : text.id} <bdi dir="ltr">{formatId(targetId)}</bdi>
         </p>}
         {invalid ? <p className="error" id="invalid-id" role="alert">{text.invalidId}</p>
           : <p className="tip"><ShieldCheck weight="duotone"/>{text.tip}</p>}
@@ -310,10 +328,11 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
               {!account && <button className="text" onClick={() => setDialog("login")}>{text.account}<ArrowRight/></button>}</>)}
           </div> :
           <div className={list ? "devices rows" : "devices"}>
-            {devices.map((device) => <button key={device.id} className="device" onClick={() => connect(device.id)}>
+            {devices.map((device) => <button key={device.id} className="device" onClick={() => connect(device.id)}
+              aria-describedby={watching ? "mode-hint" : undefined}>
               <Desktop weight="duotone"/><span><strong>{device.name || formatId(device.id)}</strong>
                 <small>{[device.name ? formatId(device.id) : "", device.platform].filter(Boolean).join(" · ")}</small></span>
-              <ArrowRight />
+              {watching ? <Eye aria-label={text.watch}/> : <ArrowRight />}
             </button>)}
           </div>}
         {account && recent && !busy && !!devices.length &&
@@ -326,10 +345,10 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
       </section>
     </main>
     <footer>
-      <a href={classic}>{text.classic}<ArrowSquareOut/></a>
+      {!watching && <a href={classic}>{text.classic}<ArrowSquareOut/></a>}
       <a href="/_admin/" target="_blank" rel="noopener noreferrer">{text.console}<ArrowSquareOut/></a>
     </footer>
-    {dialog && <Dialog text={text} close={() => { awaitingLogin.current = undefined; setDialog(undefined); }} onLogin={dialog !== "help" ? (user) => {
+    {dialog && <Dialog text={text} watching={watching} close={() => { awaitingLogin.current = undefined; setDialog(undefined); }} onLogin={dialog !== "help" ? (user) => {
       afterLogin.current = dialog === "connect" ? connectButton.current : directoryTab.current;
       setAccount(user); setDialog(undefined); setError(undefined); setPage(1); setRecent(false);
       const pending = awaitingLogin.current;
@@ -341,9 +360,20 @@ function App({ launch }: { launch?: ConsoleLaunch }) {
 }
 
 const launch = takeConsoleLaunch(location.hash);
-if (location.hash.startsWith("#/?") && new URLSearchParams(location.hash.slice(3)).has("share_token")) {
+const entry = connectionEntry(location.hash);
+if (entry.kind === "guest") {
   location.replace(classic + location.hash);
+} else if (entry.kind === "invalid") {
+  const lang = language();
+  document.documentElement.lang = lang;
+  document.title = messages[lang].invalidLink + " · LumaPier";
+  createRoot(document.getElementById("connect-root")!).render(<main>
+    <section className="hero" role="alert">
+      <h1>{messages[lang].invalidLink}</h1>
+      <p>{messages[lang].invalidLinkHint}</p>
+    </section>
+  </main>);
 } else {
   if (launch) history.replaceState(null, "", location.pathname);
-  createRoot(document.getElementById("connect-root")!).render(<App launch={launch}/>);
+  createRoot(document.getElementById("connect-root")!).render(<App launch={launch} entry={entry}/>);
 }
