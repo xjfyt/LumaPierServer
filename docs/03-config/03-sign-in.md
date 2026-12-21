@@ -71,4 +71,17 @@ services:
 
 身份源登录成功后，若本站还要求验证，须在本次登录请求中完成。客户端和管理台的验证请求不能互换。验证期间解绑或停用账号后，服务端不会签发该会话。尚未绑定验证器且被要求启用双重认证的用户，请先登录管理台完成绑定。
 
+## 四、桌面登录设备
+
+在「登录设备」中可以查看本账号仍有效的 LumaPier 桌面登录会话。当前会话置顶，其他会话按登录顺序倒排，最多显示 100 条。同一台电脑多次登录可能显示多条。名称和系统由客户端提供，仅供辨认。登录不会自动绑定被控设备，也不会授予远程访问权限。
+
+| [登录设备接口](../../crates/server/src/http/login_devices.rs) | 使用方式 |
+| --- | --- |
+| `GET /api/login-devices` | 使用当前桌面会话的 Bearer 令牌。返回 `data` 和是否截断的 `truncated`。每条含会话编号 `session_id`、`name`、`platform`、`current` 以及 UTC 秒数 `created_at`、`expires_at`。 |
+| `POST /api/login-devices/{session_id}/revoke` | 无需请求体。仅退出本人另一条桌面会话。成功返回 `{"revoked":true}`。退出当前会话用 `/api/logout`。 |
+
+会话编号不能用作远程设备 ID。退出其他会话后，对方下次使用该令牌请求接口时需要重新登录。此操作不会主动断开已建立的远程连接，也不会解绑设备。
+
+[会话查询](../../crates/server/src/services/login_devices.rs)会核对原生登录记录和会话。桌面端登录时传入 `id=lumapier-desktop:<显示名>` 和 `deviceInfo.os`，旧版 `lumapier-desktop` 显示为 LumaPier。清除个人登录历史会隐藏对应的系统信息，仍可退出有效会话。若管理员永久删除了对应登录记录，服务端无法再识别其客户端类型，该会话不会列出。清理日志不能替代退出登录。
+
 [返回文档中心](../README.md)

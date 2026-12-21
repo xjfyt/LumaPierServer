@@ -24,6 +24,7 @@ pub mod geo_relay;
 pub mod group;
 pub mod ldap;
 pub mod ldap_settings;
+pub(crate) mod login_devices;
 pub mod login_log;
 pub mod login_security;
 mod mail_templates;

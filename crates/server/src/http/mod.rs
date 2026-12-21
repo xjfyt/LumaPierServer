@@ -15,6 +15,7 @@ mod device_preferences;
 mod enrollment;
 pub mod file;
 mod ldap_settings;
+mod login_devices;
 pub mod middleware;
 pub mod my;
 pub mod oauth;

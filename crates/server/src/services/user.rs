@@ -114,7 +114,7 @@ pub fn is_console_admin_auth(level: i32) -> bool {
     matches!(level, AUTH_TOTP | AUTH_CONSOLE_ADMIN | AUTH_TRUSTED_BROWSER)
 }
 
-const ADMIN_SESSION_SECONDS: i64 = 12 * 60 * 60;
+pub(super) const ADMIN_SESSION_SECONDS: i64 = 12 * 60 * 60;
 const ENROLLMENT_SECONDS: i64 = 10 * 60;
 
 /// Looks up a live session before applying the permissions of the requested route.
