@@ -680,9 +680,22 @@ pub async fn peer_list(
 ) -> Response {
     match q.list(&state.db, Some(user.user.id), None).await {
         Ok(mut r) => {
+            let preferences = match services::device_preferences::for_owned_peers(
+                &state.db,
+                user.user.id,
+                &r.list,
+            )
+            .await
+            {
+                Ok(rows) => rows,
+                Err(_) => return resp::fail(101, "Unable to load device preferences"),
+            };
+            // Compatibility only for rows that have never had a personal
+            // preference. A cleared alias falls back to the machine name.
             let ids: Vec<String> = r
                 .list
                 .iter()
+                .filter(|p| !preferences.get(&p.row_id).is_some_and(|v| v.version > 0))
                 .map(|p| p.id.clone())
                 .filter(|id| !id.is_empty())
                 .collect();
@@ -697,11 +710,15 @@ pub async fn peer_list(
                 Err(e) => return resp::fail(101, e.to_string()),
             };
             for peer in &mut r.list {
-                if let Some(alias) = aliases.get(&peer.id) {
+                if let Some(pref) = preferences.get(&peer.row_id).filter(|v| v.version > 0) {
+                    if !pref.alias.is_empty() {
+                        peer.alias.clone_from(&pref.alias);
+                    }
+                } else if let Some(alias) = aliases.get(&peer.id) {
                     peer.alias = alias.clone();
                 }
             }
-            super::admin::peer_list_response(&state.db, r).await
+            resp::no_store(super::admin::peer_list_response(&state.db, r, Some(&preferences)).await)
         }
         Err(e) => resp::fail(101, e.to_string()),
     }

@@ -178,6 +178,8 @@ pub struct SharedProfilesPayload {
 /// `adResp.LoginPayload` (admin panel login response).
 #[derive(Debug, Serialize)]
 pub struct AdminLoginPayload {
+    /// Same account identifier as UserPayload. This is not a connection grant.
+    pub guid: String,
     pub username: String,
     pub email: String,
     pub avatar: String,
@@ -200,10 +202,7 @@ impl AdminLoginPayload {
             vec!["*".to_string()]
         } else {
             vec![
-                "MyTagList",
-                "MyAddressBookList",
                 "MyInfo",
-                "MyAddressBookCollection",
                 "MyPeer",
                 "MyShareRecordList",
                 "MyLoginLog",
@@ -213,6 +212,7 @@ impl AdminLoginPayload {
             .collect()
         };
         AdminLoginPayload {
+            guid: u.id.to_string(),
             username: u.username.clone(),
             email: u.email.clone(),
             avatar: u.avatar.clone(),

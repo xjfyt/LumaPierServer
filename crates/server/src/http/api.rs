@@ -807,8 +807,12 @@ pub async fn sysinfo_ver(State(state): State<AppState>) -> Response {
 
 // ---------- group ----------
 
+mod device_directory;
+
 #[derive(Deserialize)]
 pub struct PageQuery {
+    pub scope: Option<String>,
+    pub exact_id: Option<String>,
     pub accessible: Option<String>,
     #[serde(default)]
     #[serde(alias = "current")]
@@ -971,6 +975,9 @@ pub async fn group_peers(
     Query(q): Query<PageQuery>,
 ) -> Response {
     let u = &user.user;
+    if q.scope.is_some() || q.exact_id.is_some() {
+        return device_directory::list(&state.db, u, &q).await;
+    }
     let gr = services::group::info_by_id(&state.db, u.group_id)
         .await
         .ok()
@@ -3624,7 +3631,7 @@ pub(crate) mod deployment_tests {
         }
     }
 
-    async fn directory_state() -> AppState {
+    pub(super) async fn directory_state() -> AppState {
         let db = setup_db().await;
         let backend = db.get_database_backend();
         let schema = Schema::new(DbBackend::Sqlite);
@@ -3633,6 +3640,7 @@ pub(crate) mod deployment_tests {
             schema.create_table_from_entity(entity::device_group::Entity),
             schema.create_table_from_entity(entity::connection_grant::Entity),
             schema.create_table_from_entity(entity::system_setting::Entity),
+            schema.create_table_from_entity(entity::device_preference::Entity),
         ] {
             db.execute(backend.build(&statement)).await.unwrap();
         }

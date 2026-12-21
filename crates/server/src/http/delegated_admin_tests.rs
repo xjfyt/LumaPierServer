@@ -718,6 +718,19 @@ async fn device_batch_move_preserves_owners_and_rejects_stale_selections() {
 }
 
 #[tokio::test]
+async fn personal_console_keeps_device_navigation_without_legacy_book_routes() {
+    let (_, app) = setup().await;
+    let (_, body) = request(&app, "GET", "/api/admin/user/current", 3, Value::Null).await;
+    let data = &body["data"];
+    assert_eq!(data["guid"], "3");
+    let routes = data["route_names"].as_array().unwrap();
+    assert!(routes.iter().any(|r| r == "MyPeer"));
+    for retired in ["MyTagList", "MyAddressBookList", "MyAddressBookCollection"] {
+        assert!(!routes.iter().any(|r| r == retired));
+    }
+}
+
+#[tokio::test]
 async fn delegated_routes_filter_lists_and_check_every_target_before_status_updates() {
     let (db, app) = setup().await;
     let (_, body) = request(&app, "GET", SCOPES, 3, Value::Null).await;
@@ -733,6 +746,7 @@ async fn delegated_routes_filter_lists_and_check_every_target_before_status_upda
     .await;
     assert_eq!(body["code"], 0);
     let (_, body) = request(&app, "GET", "/api/admin/user/current", 2, Value::Null).await;
+    assert_eq!(body["data"]["guid"], "2");
     assert_eq!(body["data"]["route_names"], json!(["ScopedAdministrator"]));
     let (_, body) = request(&app, "GET", SCOPES, 2, Value::Null).await;
     assert_eq!(body["data"]["groups"].as_array().unwrap().len(), 1);

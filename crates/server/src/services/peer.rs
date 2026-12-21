@@ -49,6 +49,12 @@ pub struct PeerListResult {
     pub total: i64,
 }
 
+/// Last heartbeat in the same time window as the fleet overview. A disabled
+/// machine can still send heartbeats; its authorization is a separate check.
+pub(crate) fn is_online(device: &peer::Model, as_of: i64) -> bool {
+    device.last_online_time >= as_of - super::overview::ONLINE_WINDOW_SECONDS
+}
+
 pub async fn list_by_user_ids(
     db: &DatabaseConnection,
     user_ids: &[i32],
@@ -276,7 +282,7 @@ pub(crate) enum DirectoryScope<'a> {
     Accessible(&'a user::Model),
 }
 
-async fn accessible_devices(
+pub(crate) async fn accessible_devices(
     db: &DatabaseConnection,
     caller: &user::Model,
 ) -> Result<Condition, DbErr> {
@@ -352,7 +358,29 @@ pub(crate) struct DirectoryFilter<'a> {
     pub order: Order,
 }
 
-fn personal_alias_matches(backend: DbBackend, user_id: i32, text: &str) -> sea_query::SimpleExpr {
+fn personal_alias_matches(backend: DbBackend, user_id: i32, text: &str) -> Condition {
+    use ::entity::device_preference::{Column as Preference, Entity as Preferences};
+    let preferences = Preferences::find()
+        .select_only()
+        .column(Preference::PeerRowId)
+        .filter(Preference::UserId.eq(user_id))
+        .filter(Preference::Version.gt(0));
+    let matching = preferences
+        .clone()
+        .filter(Preference::Alias.contains(text))
+        .into_query();
+    Condition::any()
+        .add(peer::Column::RowId.in_subquery(matching))
+        .add(
+            Condition::all()
+                .add(peer::Column::RowId.not_in_subquery(preferences.into_query()))
+                .add(legacy_alias_matches(backend, user_id, text)),
+        )
+}
+
+// Only for accounts that have yet to migrate. An explicitly cleared personal
+// alias must not bring back either the old display value or its search result.
+fn legacy_alias_matches(backend: DbBackend, user_id: i32, text: &str) -> sea_query::SimpleExpr {
     use ::entity::address_book::{Column as Book, Entity as Books};
     use sea_query::{Alias, Expr, Func, OverStatement, Query, WindowStatement};
 

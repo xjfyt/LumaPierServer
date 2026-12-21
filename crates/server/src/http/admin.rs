@@ -2919,6 +2919,7 @@ impl PeerQuery {
 pub(super) async fn peer_list_response(
     db: &sea_orm::DatabaseConnection,
     result: services::peer::PeerListResult,
+    preferences: Option<&HashMap<i32, services::device_preferences::Preference>>,
 ) -> Response {
     let groups = match device_group_names(db, result.list.iter().map(|peer| peer.group_id)).await {
         Ok(groups) => groups,
@@ -2936,6 +2937,12 @@ pub(super) async fn peer_list_response(
                 .get(&peer.group_id)
                 .map(String::as_str)
                 .unwrap_or_default());
+            // Only the personal inventory supplies owner-scoped preferences.
+            if let Some(pref) = preferences.and_then(|map| map.get(&peer.row_id)) {
+                row["preference"] = json!({
+                    "favorite": pref.favorite, "version": pref.version, "alias": pref.alias
+                });
+            }
             row
         })
         .collect();
@@ -2961,7 +2968,7 @@ pub async fn peer_list(
         }
     };
     match q.list(&state.db, None, scope).await {
-        Ok(r) => peer_list_response(&state.db, r).await,
+        Ok(r) => peer_list_response(&state.db, r, None).await,
         Err(e) => resp::fail(101, e.to_string()),
     }
 }

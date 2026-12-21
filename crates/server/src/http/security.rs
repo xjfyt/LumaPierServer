@@ -191,6 +191,7 @@ mod tests {
             schema.create_table_from_entity(entity::ldap_identity::Entity),
             schema.create_table_from_entity(user_token::Entity),
             schema.create_table_from_entity(peer::Entity),
+            schema.create_table_from_entity(entity::device_preference::Entity),
             schema.create_table_from_entity(entity::device_presence_event::Entity),
             schema.create_table_from_entity(entity::active_connection::Entity),
             schema.create_table_from_entity(address_book::Entity),

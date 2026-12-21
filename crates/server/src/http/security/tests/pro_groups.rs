@@ -341,6 +341,99 @@ async fn inspection_keeps_unreported_devices_separate_and_intersects_directory_f
 }
 
 #[tokio::test]
+async fn device_directory_paginates_mixed_ownership_and_grants_without_leaking_other_rows() {
+    let state = fixture().await;
+    // The shared fixture assigns user 2 a group ID but does not create that
+    // group. A grant requires both sides of the relationship to exist.
+    entity::group::ActiveModel {
+        id: Set(2),
+        name: Set("Support".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    entity::device_group::ActiveModel {
+        id: Set(42),
+        name: Set("Shared desks".into()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    connection_grant::ActiveModel {
+        user_group_id: Set(2),
+        device_group_id: Set(42),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let mut peers = Vec::new();
+    let mut owned = Vec::new();
+    let mut accessible = Vec::new();
+    for index in 0..105 {
+        for (prefix, owner, group, status) in [
+            ("mine", 2, 0, 1),
+            ("private", 1, 0, 1),
+            ("granted", 1, 42, 1),
+            ("missing-owner", 999, 42, 1),
+            ("unassigned", 0, 42, 1),
+            ("disabled", 2, 42, 2),
+        ] {
+            let id = format!("{prefix}-{index}");
+            if prefix == "mine" {
+                owned.push(id.clone());
+            }
+            if matches!(prefix, "mine" | "granted" | "unassigned") {
+                accessible.push(id.clone());
+            }
+            peers.push(peer::ActiveModel {
+                id: Set(id),
+                user_id: Set(owner),
+                group_id: Set(group),
+                status: Set(status),
+                ..Default::default()
+            });
+        }
+    }
+    for batch in peers.chunks(100) {
+        peer::Entity::insert_many(batch.iter().cloned())
+            .exec(&state.db)
+            .await
+            .unwrap();
+    }
+    let router = crate::http::router::build(state.clone());
+    for (query, expected) in [("owned", owned), ("accessible&accessible=", accessible)] {
+        let mut ids = Vec::new();
+        for page in 1..=expected.len().div_ceil(100) + 1 {
+            let path = format!("/api/peers?scope={query}&status=1&current={page}&pageSize=100");
+            let request = Request::builder()
+                .uri(path)
+                .header("authorization", "Bearer token-2")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["current"], page);
+            assert_eq!(body["total"], expected.len());
+            let rows = body["data"].as_array().unwrap();
+            assert_eq!(rows.len(), (expected.len() - ids.len()).min(100));
+            for row in rows {
+                let id = row["id"].as_str().unwrap();
+                let mine = id.starts_with("mine-");
+                assert_eq!(row["owned"], mine);
+                assert_eq!(row.get("preference").is_some(), mine);
+                assert_eq!(row.get("owner_guid").is_some(), mine);
+                ids.push(id.to_owned());
+            }
+        }
+        assert_eq!(ids, expected);
+    }
+}
+
+#[tokio::test]
 async fn personal_inventory_finds_the_displayed_alias_and_the_original_device_alias() {
     let state = fixture().await;
     for (id, owner) in [("mine", 2), ("theirs", 1)] {
@@ -379,6 +472,55 @@ async fn personal_inventory_finds_the_displayed_alias_and_the_original_device_al
         if count == 1 {
             assert_eq!(result["data"]["list"][0]["id"], "mine");
             assert_eq!(result["data"]["list"][0]["alias"], "Front desk");
+            assert_eq!(
+                result["data"]["list"][0]["preference"],
+                json!({"favorite":false,"alias":"","version":0})
+            );
+        }
+    }
+    let mine = services::peer::find_by_id(&state.db, "mine")
+        .await
+        .unwrap()
+        .unwrap();
+    let preferred = entity::device_preference::ActiveModel {
+        user_id: Set(2),
+        peer_row_id: Set(mine.row_id),
+        alias: Set("Preferred".into()),
+        note: Set(String::new()),
+        tags: Set(json!([])),
+        favorite: Set(true),
+        version: Set(1),
+        updated_at: Set(chrono::Utc::now().naive_utc()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    for (alias, count) in [("Preferred", 1), ("original", 1), ("desk", 0)] {
+        let path = format!("/api/admin/my/peer/list?alias={alias}&page_size=1");
+        let (_, result) = json_request(&state, "GET", &path, Value::Null, Some("token-2")).await;
+        assert_eq!(result["data"]["total"], count, "{result}");
+        if count == 1 {
+            assert_eq!(result["data"]["list"][0]["alias"], "Preferred");
+            assert_eq!(
+                result["data"]["list"][0]["preference"],
+                json!({"favorite":true,"alias":"Preferred","version":1})
+            );
+        }
+    }
+    let mut cleared: entity::device_preference::ActiveModel = preferred.into();
+    cleared.alias = Set(String::new());
+    cleared.version = Set(2);
+    cleared.update(&state.db).await.unwrap();
+    for (alias, count) in [("Preferred", 0), ("original", 1), ("desk", 0)] {
+        let path = format!("/api/admin/my/peer/list?alias={alias}&page_size=1");
+        let (_, result) = json_request(&state, "GET", &path, Value::Null, Some("token-2")).await;
+        assert_eq!(result["data"]["total"], count, "{result}");
+        if count == 1 {
+            assert_eq!(result["data"]["list"][0]["alias"], "original");
+            assert_eq!(
+                result["data"]["list"][0]["preference"],
+                json!({"favorite":true,"alias":"","version":2})
+            );
         }
     }
 }
