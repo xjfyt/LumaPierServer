@@ -53,6 +53,15 @@ description = "Config not found."
 one = "Configuración no encontrada."
 other = "Configuración no encontrada."
 
+[LoginFailed]
+other = "Error al iniciar sesión. Inténtalo de nuevo o pide al administrador que compruebe tu cuenta."
+
+[OauthApprovalUnavailable]
+other = "Esta sesión no puede autorizar el cliente. Vuelve a entrar en la consola con un código del autenticador. Los administradores deben activar primero la autenticación en dos pasos. También puedes iniciar sesión en el cliente con tu contraseña."
+
+[OauthNativeVerification]
+other = "Esta cuenta requiere verificación adicional. Usa tu contraseña en el cliente o autoriza el acceso en la web."
+
 [OauthExpired]
 description = "Oauth expired."
 one = "Oauth expirado, por favor intente nuevamente."

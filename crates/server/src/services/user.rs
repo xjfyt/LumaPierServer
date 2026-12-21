@@ -218,6 +218,21 @@ pub(super) async fn lock_full_session(
     lock_credential_session(transaction, account, session_id, &[0, AUTH_TOTP]).await
 }
 
+/// Check eligibility before reporting success in the browser. Redemption must
+/// still lock and check the same session again when issuing the client token.
+pub(crate) async fn validate_webauth_session(
+    db: &DatabaseConnection,
+    user_id: i32,
+    session_id: i32,
+) -> Result<(), DbErr> {
+    let transaction = db.begin().await?;
+    let account = lock_account(&transaction, user_id)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("user not found".into()))?;
+    lock_full_session(&transaction, &account, session_id).await?;
+    transaction.commit().await
+}
+
 pub(super) async fn lock_account_management_session(
     transaction: &DatabaseTransaction,
     account: &user::Model,
@@ -260,6 +275,7 @@ async fn lock_credential_session(
         .ok_or_else(|| DbErr::Custom("authorizing session expired".into()))?;
     if !account.is_enabled()
         || account.must_change_password
+        || (source.auth_level == AUTH_TOTP && !account.tfa_enabled)
         || (requires_totp(transaction, account).await? && source.auth_level != AUTH_TOTP)
     {
         return Err(DbErr::Custom(

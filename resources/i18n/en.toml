@@ -342,6 +342,15 @@ other = "This account is not linked. Sign in to Console using an existing method
 [OauthAuthorizationCancelled]
 other = "Authorization was cancelled at the provider. You can try again."
 
+[LoginFailed]
+other = "Sign-in failed. Try again or ask your administrator to check your account status."
+
+[OauthApprovalUnavailable]
+other = "This session cannot authorize a client. Sign in to the console again with an authenticator code. Administrators must enable two-factor authentication first. You can also sign in with your password in the client."
+
+[OauthNativeVerification]
+other = "This account requires additional verification. Sign in with your password in the client or use web approval."
+
 [OauthVerifySession]
 other = "Sign in again and complete any required verification before changing linked accounts."
 

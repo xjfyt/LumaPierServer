@@ -54,6 +54,15 @@ one = "구성이 존재하지 않습니다."
 other = "구성이 존재하지 않습니다."
 
 #授权过期
+[LoginFailed]
+other = "로그인에 실패했습니다. 다시 시도하거나 관리자에게 계정 상태 확인을 요청하세요."
+
+[OauthApprovalUnavailable]
+other = "이 세션에서는 클라이언트를 승인할 수 없습니다. 인증 앱의 코드로 콘솔에 다시 로그인하세요. 관리자는 먼저 2단계 인증을 켜야 합니다. 클라이언트에서 비밀번호로 직접 로그인할 수도 있습니다."
+
+[OauthNativeVerification]
+other = "추가 인증이 필요한 계정입니다. 클라이언트에서 비밀번호로 로그인하거나 웹에서 로그인 요청을 승인하세요."
+
 [OauthExpired]
 description = "Oauth expired."
 one = "인증이 만료되었습니다. 다시 승인해 주세요."

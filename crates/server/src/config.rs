@@ -416,6 +416,8 @@ pub struct Oidc {
     pub issuer: String,
     pub client_id: String,
     pub client_secret: String,
+    /// Opt in only for a public OIDC client registered for the S256 PKCE flow.
+    pub public_client: bool,
     pub redirect_url: String,
     pub scopes: String,
 }

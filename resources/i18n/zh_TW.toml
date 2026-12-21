@@ -179,6 +179,15 @@ other = "此帳號尚未綁定。請先透過既有方式登入 Console，再到
 [OauthAuthorizationCancelled]
 other = "授權已在提供者端取消，可以重新發起。"
 
+[LoginFailed]
+other = "登入失敗。請重新發起登入，若仍失敗請聯絡管理員檢查帳號狀態。"
+
+[OauthApprovalUnavailable]
+other = "目前的工作階段無法授權用戶端。請重新登入控制台並輸入動態驗證碼，管理員需先啟用雙重驗證。也可以直接在用戶端使用帳號密碼登入。"
+
+[OauthNativeVerification]
+other = "此帳號需要額外驗證。請在用戶端使用帳號密碼登入，或透過網頁授權完成驗證。"
+
 [OauthVerifySession]
 other = "請重新登入並完成所需驗證，再變更帳號綁定。"
 

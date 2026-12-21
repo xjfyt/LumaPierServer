@@ -53,6 +53,15 @@ description = "Config not found."
 one = "Configuration introuvable."
 other = "Configuration introuvable."
 
+[LoginFailed]
+other = "Échec de la connexion. Réessayez ou demandez à votre administrateur de vérifier votre compte."
+
+[OauthApprovalUnavailable]
+other = "Cette session ne permet pas d’autoriser le client. Reconnectez-vous à la console avec un code d’authentification. Les administrateurs doivent d’abord activer la double authentification. Vous pouvez aussi utiliser votre mot de passe dans le client."
+
+[OauthNativeVerification]
+other = "Ce compte nécessite une vérification supplémentaire. Utilisez votre mot de passe dans le client ou autorisez la connexion sur le Web."
+
 [OauthExpired]
 description = "Oauth expired."
 one = "Oauth a expiré, veuillez réessayer."

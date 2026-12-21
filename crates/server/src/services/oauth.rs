@@ -75,7 +75,33 @@ fn deployment_provider(cfg: &Config) -> Option<oauth::Model> {
         created_at: None,
         updated_at: None,
     };
-    is_login_provider_configured(&info).then_some(info)
+    is_external_provider(cfg, &info).then_some(info)
+}
+
+fn https_endpoint(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+/// Only the explicitly configured deployment provider can be a public client.
+/// An incomplete confidential provider must never silently switch modes.
+fn public_client(cfg: &Config, info: &oauth::Model) -> bool {
+    cfg.oidc.public_client
+        && info.id == 0
+        && info.oauth_type == oauth::TYPE_OIDC
+        && !info.client_id.trim().is_empty()
+        && info.client_secret.is_empty()
+        && info.pkce_enable == Some(true)
+        && info.pkce_method == oauth::PKCE_METHOD_S256
+        && !info.auto_register.unwrap_or_default()
+        && https_endpoint(&info.issuer)
+        && !info.issuer.contains('?')
+        && https_endpoint(&callback_url(cfg, info))
 }
 
 pub async fn login_provider(
@@ -85,10 +111,13 @@ pub async fn login_provider(
 ) -> Result<Option<oauth::Model>, DbErr> {
     let registered = info_by_op(db, op).await?;
     let info = registered.or_else(|| deployment_provider(cfg).filter(|info| info.op == op));
-    Ok(info.filter(|info| info.op == op && is_external_provider(info)))
+    Ok(info.filter(|info| info.op == op && is_external_provider(cfg, info)))
 }
 
-fn is_external_provider(info: &oauth::Model) -> bool {
+fn is_external_provider(cfg: &Config, info: &oauth::Model) -> bool {
+    if cfg.oidc.public_client && info.id == 0 {
+        return public_client(cfg, info);
+    }
     !info.op.eq_ignore_ascii_case(oauth::TYPE_WEBAUTH)
         && info.oauth_type != oauth::TYPE_WEBAUTH
         && is_login_provider_configured(info)
@@ -112,7 +141,7 @@ pub async fn get_login_provider_configs(
     }) {
         providers.push(info);
     }
-    providers.retain(is_external_provider);
+    providers.retain(|info| is_external_provider(cfg, info));
     Ok(providers)
 }
 
@@ -446,6 +475,7 @@ pub struct OauthUser {
 struct Endpoints {
     auth_url: String,
     token_url: String,
+    use_basic_auth: bool,
     userinfo_url: String,
     issuer: String,
     jwks_uri: String,
@@ -465,16 +495,21 @@ pub struct ProviderTestResult {
     pub scopes: Vec<String>,
 }
 
-fn http_client(cfg: &Config) -> reqwest::Client {
+fn http_client(cfg: &Config, public: bool) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .user_agent("rustdesk-console");
+    if public {
+        b = b
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none());
+    }
     if cfg.proxy.enable && !cfg.proxy.host.is_empty() {
         if let Ok(p) = reqwest::Proxy::all(&cfg.proxy.host) {
             b = b.proxy(p);
         }
     }
-    b.build().unwrap_or_default()
+    b.build().map_err(|_| "OidcDiscoveryFailed".to_string())
 }
 
 fn redirect_url(cfg: &Config) -> String {
@@ -485,16 +520,22 @@ fn redirect_url(cfg: &Config) -> String {
 }
 
 fn split_scopes(scopes: &str) -> Vec<String> {
-    let s = scopes.trim();
-    let s = if s.is_empty() {
-        oauth::OIDC_DEFAULT_SCOPES
-    } else {
-        s
-    };
-    s.split(',')
-        .map(|x| x.trim().to_string())
-        .filter(|x| !x.is_empty())
-        .collect()
+    let mut result = Vec::new();
+    for scope in scopes.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !scope.is_empty() && !result.iter().any(|existing| existing == scope) {
+            result.push(scope.to_owned());
+        }
+    }
+    if result.is_empty() {
+        return oauth::OIDC_DEFAULT_SCOPES
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+    }
+    if !result.iter().any(|scope| scope == "openid") {
+        result.insert(0, "openid".into());
+    }
+    result
 }
 
 fn validate_discovered_issuer(configured: &str, discovered: &str) -> Result<(), String> {
@@ -512,6 +553,7 @@ async fn endpoints(client: &reqwest::Client, info: &oauth::Model) -> Result<Endp
         oauth::TYPE_GITHUB => Ok(Endpoints {
             auth_url: "https://github.com/login/oauth/authorize".into(),
             token_url: "https://github.com/login/oauth/access_token".into(),
+            use_basic_auth: false,
             userinfo_url: "https://api.github.com/user".into(),
             issuer: String::new(),
             jwks_uri: String::new(),
@@ -520,6 +562,7 @@ async fn endpoints(client: &reqwest::Client, info: &oauth::Model) -> Result<Endp
         oauth::TYPE_LINUXDO => Ok(Endpoints {
             auth_url: "https://connect.linux.do/oauth2/authorize".into(),
             token_url: "https://connect.linux.do/oauth2/token".into(),
+            use_basic_auth: false,
             userinfo_url: "https://connect.linux.do/api/user".into(),
             issuer: String::new(),
             jwks_uri: String::new(),
@@ -533,6 +576,7 @@ async fn endpoints(client: &reqwest::Client, info: &oauth::Model) -> Result<Endp
                 .get(&url)
                 .send()
                 .await
+                .and_then(reqwest::Response::error_for_status)
                 .map_err(|_| "OidcDiscoveryFailed".to_string())?
                 .json()
                 .await
@@ -545,9 +589,28 @@ async fn endpoints(client: &reqwest::Client, info: &oauth::Model) -> Result<Endp
             };
             let issuer = s("issuer");
             validate_discovered_issuer(&info.issuer, &issuer)?;
+            if info.id == 0
+                && info.client_secret.is_empty()
+                && !doc["code_challenge_methods_supported"]
+                    .as_array()
+                    .is_some_and(|methods| {
+                        methods
+                            .iter()
+                            .any(|method| method == oauth::PKCE_METHOD_S256)
+                    })
+            {
+                return Err("ProviderNotReady".into());
+            }
+            let use_basic_auth = doc["token_endpoint_auth_methods_supported"]
+                .as_array()
+                .is_some_and(|methods| {
+                    methods.iter().any(|method| method == "client_secret_basic")
+                        && !methods.iter().any(|method| method == "client_secret_post")
+                });
             Ok(Endpoints {
                 auth_url: s("authorization_endpoint"),
                 token_url: s("token_endpoint"),
+                use_basic_auth,
                 userinfo_url: s("userinfo_endpoint"),
                 issuer,
                 jwks_uri: s("jwks_uri"),
@@ -579,7 +642,7 @@ pub async fn test_provider_config(
         });
     }
 
-    let client = http_client(cfg);
+    let client = http_client(cfg, false)?;
     let ep = endpoints(&client, &info).await?;
     validate_provider_endpoints(&info, &ep)?;
     Ok(ProviderTestResult {
@@ -596,18 +659,28 @@ pub async fn test_provider_config(
 }
 
 fn validate_provider_endpoints(info: &oauth::Model, ep: &Endpoints) -> Result<(), String> {
+    let oidc = matches!(
+        info.oauth_type.as_str(),
+        oauth::TYPE_OIDC | oauth::TYPE_GOOGLE
+    );
     if ep.auth_url.trim().is_empty()
         || ep.token_url.trim().is_empty()
-        || ep.userinfo_url.trim().is_empty()
+        || (!oidc && ep.userinfo_url.trim().is_empty())
     {
         return Err("OAuthProviderEndpointMissing".to_string());
     }
-    if matches!(
-        info.oauth_type.as_str(),
-        oauth::TYPE_OIDC | oauth::TYPE_GOOGLE
-    ) && ep.jwks_uri.trim().is_empty()
-    {
+    if oidc && ep.jwks_uri.trim().is_empty() {
         return Err("OAuthProviderJwksMissing".to_string());
+    }
+    if oidc
+        && info.id == 0
+        && info.client_secret.is_empty()
+        && (!https_endpoint(&ep.auth_url)
+            || !https_endpoint(&ep.token_url)
+            || !https_endpoint(&ep.jwks_uri)
+            || (!ep.userinfo_url.is_empty() && !https_endpoint(&ep.userinfo_url)))
+    {
+        return Err("OAuthProviderEndpointMissing".to_string());
     }
     Ok(())
 }
@@ -660,9 +733,9 @@ pub async fn begin_auth(
     }
     let info = login_provider(db, cfg, op)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|_| "OperationFailed")?
         .ok_or("ConfigNotFound")?;
-    let client = http_client(cfg);
+    let client = http_client(cfg, public_client(cfg, &info))?;
     let ep = endpoints(&client, &info).await?;
     validate_provider_endpoints(&info, &ep)?;
     let nonce = crate::support::random::random_string(40);
@@ -727,7 +800,7 @@ async fn validate_oidc_id_token(
     info: &oauth::Model,
     id_token: &str,
     nonce: &str,
-) -> Result<String, String> {
+) -> Result<serde_json::Value, String> {
     let header =
         jsonwebtoken::decode_header(id_token).map_err(|_| "OidcIdTokenInvalid".to_string())?;
     let key = oidc_decoding_key(&header, &fetch_jwks(client, &ep.jwks_uri).await?)?;
@@ -756,8 +829,8 @@ async fn validate_oidc_id_token(
         .get("sub")
         .and_then(|v| v.as_str())
         .filter(|v| !v.is_empty())
-        .map(|v| v.to_string())
-        .ok_or("OidcSubjectMissing".to_string())
+        .ok_or("OidcSubjectMissing")?;
+    Ok(decoded.claims)
 }
 
 async fn fetch_jwks(client: &reqwest::Client, jwks_uri: &str) -> Result<Jwks, String> {
@@ -838,7 +911,11 @@ pub async fn callback(
     verifier: &str,
     nonce: &str,
 ) -> Result<OauthUser, String> {
-    let client = http_client(cfg);
+    let public = public_client(cfg, info);
+    if info.client_secret.is_empty() && (!public || verifier.is_empty() || nonce.is_empty()) {
+        return Err("ProviderNotReady".into());
+    }
+    let client = http_client(cfg, public)?;
     let ep = endpoints(&client, info).await?;
     validate_provider_endpoints(info, &ep)?;
 
@@ -846,15 +923,27 @@ pub async fn callback(
         ("grant_type", "authorization_code".to_string()),
         ("code", code.to_string()),
         ("redirect_uri", callback_url(cfg, info)),
-        ("client_id", info.client_id.clone()),
-        ("client_secret", info.client_secret.clone()),
     ];
+    let request = client
+        .post(&ep.token_url)
+        .header("Accept", "application/json");
+    let request = if public {
+        form.push(("client_id", info.client_id.clone()));
+        request
+    } else if ep.use_basic_auth {
+        let encode = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        request.basic_auth(encode(&info.client_id), Some(encode(&info.client_secret)))
+    } else {
+        form.push(("client_id", info.client_id.clone()));
+        form.push(("client_secret", info.client_secret.clone()));
+        request
+    };
     if !verifier.is_empty() {
         form.push(("code_verifier", verifier.to_string()));
     }
-    let token_resp: serde_json::Value = client
-        .post(&ep.token_url)
-        .header("Accept", "application/json")
+    let token_resp: serde_json::Value = request
         .form(&form)
         .send()
         .await
@@ -871,7 +960,7 @@ pub async fn callback(
         .ok_or("GetOauthTokenError")?
         .to_string();
 
-    let id_token_subject = if matches!(
+    let id_claims = if matches!(
         info.oauth_type.as_str(),
         oauth::TYPE_OIDC | oauth::TYPE_GOOGLE
     ) {
@@ -884,18 +973,24 @@ pub async fn callback(
         None
     };
 
-    let info_resp: serde_json::Value = client
-        .get(&ep.userinfo_url)
-        .bearer_auth(&access_token)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("GetOauthUserInfoError: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("GetOauthUserInfoError: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("DecodeOauthUserInfoError: {e}"))?;
+    // UserInfo is optional in discovery. Only use the verified ID token when
+    // there is no endpoint. A failed UserInfo request must still fail login.
+    let info_resp: serde_json::Value = if ep.userinfo_url.trim().is_empty() {
+        id_claims.clone().ok_or("OAuthProviderEndpointMissing")?
+    } else {
+        client
+            .get(&ep.userinfo_url)
+            .bearer_auth(&access_token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("GetOauthUserInfoError: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("GetOauthUserInfoError: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("DecodeOauthUserInfoError: {e}"))?
+    };
 
     let s = |k: &str| {
         info_resp
@@ -960,10 +1055,8 @@ pub async fn callback(
             let preferred = s("preferred_username");
             let email = s("email");
             let sub = s("sub");
-            if let Some(expected_sub) = id_token_subject.as_ref() {
-                if !sub.is_empty() && sub != *expected_sub {
-                    return Err("OidcSubjectMismatch".to_string());
-                }
+            if id_claims.as_ref().and_then(|claims| claims["sub"].as_str()) != Some(sub.as_str()) {
+                return Err("OidcSubjectMismatch".to_string());
             }
             let username = if !preferred.is_empty() {
                 preferred
@@ -971,11 +1064,7 @@ pub async fn callback(
                 email.to_lowercase()
             };
             OauthUser {
-                open_id: if sub.is_empty() {
-                    id_token_subject.clone().unwrap_or_default()
-                } else {
-                    sub
-                },
+                open_id: sub,
                 name: s("name"),
                 username,
                 email,
@@ -1121,7 +1210,7 @@ pub async fn bind_user_with_session(
     if provider.id != 0 {
         provider = lock_stored_provider(&tx, provider.id).await?;
     }
-    if provider_identity(&provider) != expected || !is_external_provider(&provider) {
+    if provider_identity(&provider) != expected || !is_external_provider(cfg, &provider) {
         return Err(DbErr::Custom("OAuth provider changed".into()));
     }
     if user_thirds_by_user_id(&tx, user_id)
@@ -1452,13 +1541,66 @@ mod tests {
         format!("http://{addr}/jwks")
     }
 
+    #[tokio::test]
+    async fn oidc_discovers_basic_auth_and_uses_verified_claims_without_userinfo() {
+        use axum::{http::HeaderMap, routing::post, Form};
+        use std::collections::HashMap;
+
+        let private_key = rsa_test_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let discovery = json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+            "jwks_uri": jwks_server(&private_key).await,
+        });
+        let token = signed_id_token(&private_key, &issuer, "client-id", "nonce");
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(move || async move { Json(discovery) }))
+            .route("/token", post(move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| async move {
+                let credentials = base64::engine::general_purpose::STANDARD.encode("client-id:client-secret");
+                assert_eq!(headers["authorization"], format!("Basic {credentials}"));
+                assert!(!form.contains_key("client_secret"));
+                assert_eq!(form["code_verifier"], "verifier");
+                assert_eq!(form["redirect_uri"], "https://console.example.test/api/oidc/callback");
+                Json(json!({"access_token": "fixture", "id_token": token}))
+            }));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut config = Config::default();
+        config.rustdesk.api_server = "https://console.example.test".into();
+        let mut provider = oauth_model(oauth::TYPE_OIDC);
+        provider.issuer = issuer;
+        provider.scopes = "profile email,profile".into();
+        let result = test_provider_config(&config, provider.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.scopes, ["openid", "profile", "email"]);
+        assert!(result.userinfo_url.is_empty());
+        let identity = callback(&config, &provider, "code", "verifier", "nonce")
+            .await
+            .unwrap();
+        assert_eq!(identity.open_id, "oauth-subject-1");
+        assert!(!identity.verified_email);
+        assert_eq!(
+            callback(&config, &provider, "code", "verifier", "other-nonce")
+                .await
+                .unwrap_err(),
+            "OidcNonceMismatch"
+        );
+    }
+
     async fn validate_test_token(
         private_key: &RsaPrivateKey,
         issuer: &str,
         audience: &str,
         expected_nonce: &str,
         token_nonce: &str,
-    ) -> Result<String, String> {
+    ) -> Result<serde_json::Value, String> {
         validate_test_token_with_token_issuer(
             private_key,
             issuer,
@@ -1477,11 +1619,12 @@ mod tests {
         audience: &str,
         expected_nonce: &str,
         token_nonce: &str,
-    ) -> Result<String, String> {
+    ) -> Result<serde_json::Value, String> {
         let jwks_uri = jwks_server(private_key).await;
         let ep = Endpoints {
             auth_url: "https://issuer.example.com/auth".to_string(),
             token_url: "https://issuer.example.com/token".to_string(),
+            use_basic_auth: false,
             userinfo_url: "https://issuer.example.com/userinfo".to_string(),
             issuer: issuer.to_string(),
             jwks_uri,
@@ -1492,7 +1635,7 @@ mod tests {
         info.issuer = issuer.to_string();
         let token = signed_id_token(private_key, token_issuer, audience, token_nonce);
         validate_oidc_id_token(
-            &http_client(&Config::default()),
+            &http_client(&Config::default(), false).unwrap(),
             &ep,
             &info,
             &token,
@@ -1515,6 +1658,53 @@ mod tests {
 
         github.client_secret = String::new();
         assert!(!is_login_provider_configured(&github));
+    }
+
+    #[tokio::test]
+    async fn public_oidc_is_opt_in_https_only_and_requires_pkce_with_explicit_binding() {
+        let mut cfg = Config::default();
+        cfg.oidc = serde_json::from_value(json!({
+            "name": "SSO",
+            "issuer": "https://login.example.test",
+            "client-id": "client",
+            "redirect-url": "https://console.example.test/api/oidc/callback"
+        }))
+        .unwrap();
+        assert!(deployment_provider(&cfg).is_none());
+        cfg.oidc.public_client = true;
+        let provider = deployment_provider(&cfg).unwrap();
+        assert!(public_client(&cfg, &provider));
+        assert_eq!(provider.pkce_method, oauth::PKCE_METHOD_S256);
+        assert_eq!(provider.auto_register, Some(false));
+        assert_eq!(
+            callback(&cfg, &provider, "code", "", "nonce")
+                .await
+                .unwrap_err(),
+            "ProviderNotReady"
+        );
+        let mut insecure = provider.clone();
+        insecure.pkce_method = "plain".into();
+        assert!(!public_client(&cfg, &insecure));
+        let mut ep = Endpoints {
+            auth_url: "https://login.example.test/auth".into(),
+            token_url: "https://login.example.test/token".into(),
+            use_basic_auth: false,
+            userinfo_url: String::new(),
+            issuer: provider.issuer.clone(),
+            jwks_uri: "https://login.example.test/jwks".into(),
+            scopes: vec!["openid".into()],
+        };
+        assert!(validate_provider_endpoints(&provider, &ep).is_ok());
+        ep.token_url = "http://login.example.test/token".into();
+        assert!(validate_provider_endpoints(&provider, &ep).is_err());
+        cfg.oidc.client_secret = "conflicting-secret".into();
+        assert!(deployment_provider(&cfg).is_none());
+        cfg.oidc.client_secret.clear();
+        cfg.oidc.issuer = "http://login.example.test".into();
+        assert!(deployment_provider(&cfg).is_none());
+        cfg.oidc.issuer = "https://login.example.test".into();
+        cfg.oidc.redirect_url = "http://console.example.test/api/oidc/callback".into();
+        assert!(deployment_provider(&cfg).is_none());
     }
 
     #[test]
@@ -1582,7 +1772,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(sub, "oauth-subject-1");
+        assert_eq!(sub["sub"], "oauth-subject-1");
     }
 
     #[tokio::test]
@@ -1599,7 +1789,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(sub, "oauth-subject-1");
+        assert_eq!(sub["sub"], "oauth-subject-1");
     }
 
     #[test]
@@ -1657,6 +1847,7 @@ mod tests {
         let ep = Endpoints {
             auth_url: "https://issuer.example.com/auth".to_string(),
             token_url: "https://issuer.example.com/token".to_string(),
+            use_basic_auth: false,
             userinfo_url: "https://issuer.example.com/userinfo".to_string(),
             issuer: "https://issuer.example.com".to_string(),
             jwks_uri,
@@ -1671,7 +1862,7 @@ mod tests {
         );
 
         let err = validate_oidc_id_token(
-            &http_client(&Config::default()),
+            &http_client(&Config::default(), false).unwrap(),
             &ep,
             &info,
             &token,

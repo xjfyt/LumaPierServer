@@ -41,13 +41,6 @@ pub struct OidcAuthRequest {
     pub device_info: DeviceInfo,
 }
 
-async fn begin(state: &AppState, f: &OidcAuthRequest, device_type: &str) -> Response {
-    match begin_value(state, f, device_type).await {
-        Ok(v) => resp::no_store(Json(v).into_response()),
-        Err(message) => resp::error(message),
-    }
-}
-
 async fn begin_value(
     state: &AppState,
     f: &OidcAuthRequest,
@@ -79,8 +72,22 @@ async fn begin_value(
 
 // ---------- client ----------
 
-pub async fn oidc_auth(State(state): State<AppState>, Json(f): Json<OidcAuthRequest>) -> Response {
-    begin(&state, &f, "").await
+pub async fn oidc_auth(
+    State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
+    Json(f): Json<OidcAuthRequest>,
+) -> Response {
+    use entity::login_log::{CLIENT_APP, CLIENT_NATIVE, CLIENT_WEB};
+    // Only the console endpoint can create a console login attempt.
+    let client = match f.device_info.r#type.as_str() {
+        CLIENT_APP => CLIENT_APP,
+        CLIENT_WEB | "browser" => CLIENT_WEB,
+        _ => CLIENT_NATIVE,
+    };
+    match begin_value(&state, &f, client).await {
+        Ok(v) => resp::no_store(Json(v).into_response()),
+        Err(message) => resp::error(state.tr(&lang, &message)),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -123,9 +130,7 @@ impl PollError {
             .into_response(),
             Self::Failed => resp::error(state.tr(lang, "LoginFailed")),
             Self::Provider(message) => resp::fail(101, state.tr(lang, message)),
-            Self::NativeMfa => {
-                resp::error("Use password sign-in or approve sign-in through the console")
-            }
+            Self::NativeMfa => resp::error(state.tr(lang, "OauthNativeVerification")),
             Self::ConsolePolicy(message) => resp::fail(101, message),
         }
     }
@@ -183,7 +188,7 @@ async fn auth_query_pre(
     let proof = if webauth {
         let Some(session_id) = v.source_session_id.filter(|_| state.config.app.web_sso) else {
             audit.decision("webauth", "rejected", "approval_unavailable");
-            return Err(PollError::Failed);
+            return Err(PollError::Provider("OauthApprovalUnavailable"));
         };
         LoginProof::WebSso { session_id }
     } else {
@@ -243,7 +248,11 @@ async fn auth_query_pre(
     .await
     .map_err(|_| {
         audit.decision(method, "rejected", "session_issue_denied");
-        PollError::Failed
+        if webauth {
+            PollError::Provider("OauthApprovalUnavailable")
+        } else {
+            PollError::Failed
+        }
     })?;
     Ok(OidcLogin::Session(account, session, method))
 }
@@ -257,14 +266,16 @@ pub async fn oidc_auth_query(
     Query(q): Query<OidcAuthQuery>,
 ) -> Response {
     let avatar_base_url = request_public_base(&headers, &state);
-    match auth_query_pre(&state, &ip, &q.code, OidcClient::Native, &audit).await {
-        Ok(OidcLogin::Session(u, ut, method)) => {
-            super::api::client_session_response(&audit, method, &u, ut, &avatar_base_url)
-        }
-        Ok(OidcLogin::Challenge(_, _)) => resp::error(state.tr(&lang, "LoginFailed")),
-        Err(PollError::Provider(message)) => resp::error(state.tr(&lang, message)),
-        Err(error) => error.response(&state, &lang),
-    }
+    resp::no_store(
+        match auth_query_pre(&state, &ip, &q.code, OidcClient::Native, &audit).await {
+            Ok(OidcLogin::Session(u, ut, method)) => {
+                super::api::client_session_response(&audit, method, &u, ut, &avatar_base_url)
+            }
+            Ok(OidcLogin::Challenge(_, _)) => resp::error(state.tr(&lang, "LoginFailed")),
+            Err(PollError::Provider(message)) => resp::error(state.tr(&lang, message)),
+            Err(error) => error.response(&state, &lang),
+        },
+    )
 }
 
 #[derive(Deserialize, Default)]
@@ -411,11 +422,12 @@ pub async fn message(State(state): State<AppState>, Query(mp): Query<MessagePara
 
 pub async fn admin_oidc_auth(
     State(state): State<AppState>,
+    AcceptLang(lang): AcceptLang,
     Json(f): Json<OidcAuthRequest>,
 ) -> Response {
     match begin_value(&state, &f, entity::login_log::CLIENT_WEB_ADMIN).await {
         Ok(v) => resp::no_store(resp::success(v)),
-        Err(message) => resp::error(message),
+        Err(message) => resp::error(state.tr(&lang, &message)),
     }
 }
 
@@ -448,15 +460,26 @@ pub async fn admin_confirm(
     State(state): State<AppState>,
     AcceptLang(lang): AcceptLang,
     user: BackendUser,
+    audit: AuditContext,
     Json(f): Json<CodeForm>,
 ) -> Response {
-    if !state.config.app.web_sso
-        || !state
-            .oauth_cache
-            .confirm_webauth(&f.code, user.user.id, user.user_token.id)
+    if !state.config.app.web_sso || pending_webauth(&state, &f.code).is_none() {
+        return resp::fail(101, state.tr(&lang, "OauthExpired"));
+    }
+    if services::user::validate_webauth_session(&state.db, user.user.id, user.user_token.id)
+        .await
+        .is_err()
+    {
+        audit.decision("webauth", "rejected", "approval_unavailable");
+        return resp::fail(101, state.tr(&lang, "OauthApprovalUnavailable"));
+    }
+    if !state
+        .oauth_cache
+        .confirm_webauth(&f.code, user.user.id, user.user_token.id)
     {
         return resp::fail(101, state.tr(&lang, "OauthExpired"));
     }
+    audit.decision("webauth", "accepted", "approval_granted");
     resp::success(serde_json::Value::Null)
 }
 
@@ -568,6 +591,14 @@ pub async fn admin_bind_confirm(
     }
 }
 
+fn pending_webauth(state: &AppState, code: &str) -> Option<OauthCacheItem> {
+    state.oauth_cache.get(code).filter(|attempt| {
+        attempt.action == ACTION_LOGIN
+            && attempt.op == entity::oauth::TYPE_WEBAUTH
+            && attempt.user_id == 0
+    })
+}
+
 pub async fn admin_info(
     State(state): State<AppState>,
     AcceptLang(lang): AcceptLang,
@@ -577,11 +608,9 @@ pub async fn admin_info(
     if q.code.is_empty() {
         return resp::fail(101, state.tr(&lang, "ParamsError"));
     }
-    match state.oauth_cache.get(&q.code).filter(|attempt| {
-        attempt.action == ACTION_LOGIN && attempt.op == entity::oauth::TYPE_WEBAUTH
-    }) {
-        Some(v) => resp::success(v),
-        None => resp::fail(101, state.tr(&lang, "ItemNotFound")),
+    match pending_webauth(&state, &q.code).filter(|_| state.config.app.web_sso) {
+        Some(v) => resp::no_store(resp::success(v)),
+        None => resp::fail(101, state.tr(&lang, "OauthExpired")),
     }
 }
 
@@ -589,7 +618,189 @@ pub async fn admin_info(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use sea_orm::DatabaseConnection;
+    use sea_orm::{
+        ActiveModelTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait, Schema, Set,
+    };
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    async fn login_state() -> AppState {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let backend = db.get_database_backend();
+        let schema = Schema::new(backend);
+        for stmt in [
+            schema.create_table_from_entity(entity::user::Entity),
+            schema.create_table_from_entity(entity::user_token::Entity),
+            schema.create_table_from_entity(entity::login_log::Entity),
+            schema.create_table_from_entity(entity::system_setting::Entity),
+            schema.create_table_from_entity(entity::oauth::Entity),
+        ] {
+            db.execute(backend.build(&stmt)).await.unwrap();
+        }
+        let mut state = crate::http::api::deployment_tests::test_state(db);
+        let cfg = Arc::make_mut(&mut state.config);
+        cfg.rustdesk.api_server = "https://console.example.test/".into();
+        cfg.app.web_sso = true;
+        state
+    }
+
+    async fn response_json(response: Response) -> Value {
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn start_webauth(state: &AppState) -> (String, String) {
+        let response = oidc_auth(
+            State(state.clone()),
+            AcceptLang("en".into()),
+            Json(OidcAuthRequest {
+                op: entity::oauth::TYPE_WEBAUTH.into(),
+                device_info: DeviceInfo {
+                    r#type: entity::login_log::CLIENT_WEB_ADMIN.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await;
+        let body = response_json(response).await;
+        let code = body["code"].as_str().unwrap();
+        let key = body["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("https://console.example.test/_admin/#/oauth/")
+            .unwrap();
+        assert_ne!(key, code);
+        assert_eq!(
+            state.oauth_cache.get_poll(code).unwrap().device_type,
+            entity::login_log::CLIENT_NATIVE
+        );
+        (key.into(), code.into())
+    }
+
+    async fn native_poll(state: &AppState, code: &str) -> Value {
+        let response = oidc_auth_query(
+            State(state.clone()),
+            AcceptLang("en".into()),
+            ClientIp("127.0.0.1".into()),
+            HeaderMap::new(),
+            AuditContext::default(),
+            Query(OidcAuthQuery { code: code.into() }),
+        )
+        .await;
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        response_json(response).await
+    }
+
+    async fn approve(state: &AppState, key: &str, admin: bool, level: i32) -> (Value, i32) {
+        let user = entity::user::ActiveModel {
+            username: Set(format!("user-{level}")),
+            is_admin: Set(admin.then_some(true)),
+            tfa_enabled: Set(matches!(
+                level,
+                services::user::AUTH_TOTP | services::user::AUTH_TRUSTED_BROWSER
+            )),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let user_token = entity::user_token::ActiveModel {
+            user_id: Set(user.id),
+            token: Set(format!("console-{level}")),
+            auth_level: Set(level),
+            expired_at: Set(chrono::Utc::now().timestamp() + 300),
+            created_at: Set(Some(chrono::Utc::now().naive_utc())),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let id = user_token.id;
+        let response = admin_confirm(
+            State(state.clone()),
+            AcceptLang("en".into()),
+            BackendUser {
+                user,
+                token: user_token.token.clone(),
+                user_token,
+            },
+            AuditContext::default(),
+            Json(CodeForm { code: key.into() }),
+        )
+        .await;
+        (response_json(response).await, id)
+    }
+
+    #[tokio::test]
+    async fn webauth_redeems_member_and_verified_administrator_approvals_once() {
+        for (admin, level) in [(false, 0), (true, services::user::AUTH_TOTP)] {
+            let state = login_state().await;
+            let (key, code) = start_webauth(&state).await;
+            assert_eq!(
+                native_poll(&state, &code).await["error"],
+                "No authed oidc is found"
+            );
+            assert_eq!(approve(&state, &key, admin, level).await.0["code"], 0);
+            let body = native_poll(&state, &code).await;
+            assert_eq!(body["type"], "access_token", "{body}");
+            assert_eq!(body["user"]["is_admin"], admin);
+            let token = body["access_token"].as_str().unwrap();
+            let (_, session) = services::user::info_by_access_token(&state.db, token)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(session.auth_level, level);
+            assert!(!session.renewable);
+            assert_eq!(
+                native_poll(&state, &code).await["error"],
+                state.tr("en", "OauthExpired")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn webauth_rejects_limited_sessions_before_approval_and_rechecks_revocation() {
+        use services::user::{AUTH_CONSOLE_ADMIN, AUTH_ENROLLMENT, AUTH_TRUSTED_BROWSER};
+        let state = login_state().await;
+        let (key, code) = start_webauth(&state).await;
+        for level in [AUTH_CONSOLE_ADMIN, AUTH_ENROLLMENT, AUTH_TRUSTED_BROWSER] {
+            let (error, _) = approve(&state, &key, true, level).await;
+            assert_eq!(error["code"], 101);
+            assert_eq!(error["message"], state.tr("en", "OauthApprovalUnavailable"));
+            assert_eq!(state.oauth_cache.get_poll(&code).unwrap().user_id, 0);
+        }
+        let (result, session) = approve(&state, &key, false, 0).await;
+        assert_eq!(result["code"], 0);
+        entity::user_token::Entity::delete_by_id(session)
+            .exec(&state.db)
+            .await
+            .unwrap();
+        let body = native_poll(&state, &code).await;
+        assert_eq!(body["error"], state.tr("en", "OauthApprovalUnavailable"));
+        assert!(body.get("access_token").is_none());
+    }
+
+    #[tokio::test]
+    async fn native_login_options_publish_deployment_provider_without_credentials() {
+        let mut state = login_state().await;
+        Arc::make_mut(&mut state.config).oidc = crate::config::Oidc {
+            issuer: "https://login.example.test".into(),
+            client_id: "test-client".into(),
+            client_secret: "test-secret".into(),
+            name: "SSO".into(),
+            ..Default::default()
+        };
+        let options = response_json(crate::http::api::login_options(State(state)).await).await;
+        assert_eq!(
+            options,
+            json!([
+                r#"common-oidc/[{"name":"SSO"},{"name":"webauth"}]"#,
+                "oidc/SSO",
+                "oidc/webauth"
+            ])
+        );
+    }
 
     #[tokio::test]
     async fn review_oauth_message_quotes_untrusted_text_as_one_js_string() {

@@ -344,6 +344,15 @@ other = "此账号尚未绑定。请先通过已有方式登录 Console，再到
 [OauthAuthorizationCancelled]
 other = "授权已在提供商处取消，可以重新发起。"
 
+[LoginFailed]
+other = "登录失败。请重新发起登录，仍然失败时请联系管理员检查账号状态。"
+
+[OauthApprovalUnavailable]
+other = "当前会话无法授权客户端。请重新登录控制台并输入动态验证码，管理员需先启用双重认证。也可直接在客户端使用账号密码登录。"
+
+[OauthNativeVerification]
+other = "此账号需要额外验证。请在客户端使用账号密码登录，或通过网页授权完成验证。"
+
 [OauthVerifySession]
 other = "请重新登录并完成所需验证，再修改账号绑定。"
 

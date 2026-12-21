@@ -43,7 +43,8 @@ impl UserPayload {
             email: u.email.clone(),
             note: String::new(),
             verifier: None,
-            is_admin: u.is_admin,
+            // Native clients expect a boolean even for older nullable records.
+            is_admin: Some(u.is_admin()),
             status: u.status,
             info,
         }
