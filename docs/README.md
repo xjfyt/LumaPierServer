@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `crates/`、`web/`、`deploy/`、`tools/`<br>
 > **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
-> **最后验证** — 2026-12-20
+> **最后验证** — 2026-12-21（索引与链接）
 
 先读[安装与首次连接](02-getting-started/01-deploy.md)。运维从[备份恢复](05-maintenance/01-recovery.md)开始，评估能否替代现有系统请读[逐项验收](08-progress/01-acceptance.md)。
 
@@ -14,7 +14,7 @@
 | 00 约定 | [文档和开发规则](00-doc-rules.md) |
 | 01 概览 | [架构、组件和版本](01-overview/01-architecture.md) |
 | 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) · [双架构离线部署和校验](02-getting-started/02-offline.md) |
-| 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) · [同机 Nginx 接入 HTTPS 和 WSS](03-config/02-proxy.md) |
+| 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) · [同机 Nginx 接入 HTTPS 和 WSS](03-config/02-proxy.md) · [客户端网页授权与企业单点登录](03-config/03-sign-in.md) |
 | 04 功能模块 | [用户、权限、地址簿、策略、审计和设备墙](04-modules/01-console.md) |
 | 05 维护 | [日常巡检与容量管理](05-maintenance/02-operations.md) · [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
 | 06 构建 | [从源码构建和配置 Windows 预置包](06-build/01-build.md) |

@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-21（核对客户端登录源码，历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -15,6 +15,11 @@
 | `GET /health`、`GET /metrics` | 主机内部巡检，分别返回含版本与构建提交的健康信息和 Prometheus 指标。示例代理对两者均返回 HTTP 404 |
 | `GET /api/admin/setup/status` | 首次初始化能力。只允许在新的专用测试库运行初始化脚本 |
 | `POST /api/login`、`POST /api/currentUser`、`POST /api/logout` | 遵循原生账号、验证挑战和撤销流程。认证后原版 API 使用 Bearer |
+| `GET /api/login-options` | 未登录客户端读取字符串数组。`common-oidc/` 后是仅含 `name` 的 JSON 数组，同时保留旧版 `oidc/<名称>` 项。开启网页授权时包含 `webauth`。不返回提供商密钥 |
+| `POST /api/oidc/auth` | 传 JSON，`op` 使用登录选项给出的名称，`id`、`uuid` 和 `deviceInfo` 描述请求设备。成功返回浏览器打开的 `url` 和仅供发起端轮询的 `code`，初始请求保留 5 分钟。客户端不能借设备类型创建管理台登录请求 |
+| `GET /api/admin/oauth/info`、`POST /api/admin/oauth/confirm` | 使用已登录的管理台会话，分别以查询参数和 JSON 字段 `code` 传入浏览器确认页标识。只处理待确认的网页授权。确认时先复核来源会话，不符合条件或已过期返回业务错误 101。权限见[网页授权说明](../03-config/03-sign-in.md) |
+| `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
+| `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。过期、撤销或需要补充验证时返回错误。禁止缓存响应 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |

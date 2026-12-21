@@ -45,6 +45,8 @@ curl -fsS http://127.0.0.1:21114/health
 2. 客户端选择[对应平台版本](https://github.com/xjfyt/LumaPier/releases)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。
 3. 先测试一台已获同意的设备。完成连接后，核对策略回报、连接审计、文件审计和撤权效果。
 
+主分支的原生客户端可通过浏览器确认登录，也可选择已绑定的企业账号。管理员请先阅读[网页授权与 OIDC 接入](docs/03-config/03-sign-in.md)。浏览器远控时需要在本机切换中英文，请参阅[本机输入法用法](docs/02-getting-started/01-deploy.md)。
+
 ## 四、备份和升级
 
 升级前在部署目录运行 `bash backup.sh`，它会短暂停止应用、信令和中继。妥善保管备份和 `.env`。用独立目录演练[恢复、升级和回退](docs/05-maintenance/01-recovery.md)，在[日常巡检](docs/05-maintenance/02-operations.md)中核对容量、备份状态和服务健康。
