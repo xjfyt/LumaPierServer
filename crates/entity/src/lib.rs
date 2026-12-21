@@ -23,6 +23,7 @@ pub mod connection_grant;
 pub mod deployment_event;
 pub mod deployment_token;
 pub mod control_role;
+pub mod desktop_device;
 pub mod device_admission;
 pub mod device_group;
 pub mod device_preference;

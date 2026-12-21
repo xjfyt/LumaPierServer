@@ -39,7 +39,7 @@ use crate::support::webclient_config::WebClientConfigStore;
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
-pub const DATABASE_VERSION: i32 = 297;
+pub const DATABASE_VERSION: i32 = 298;
 
 type MigrationFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 // SeaORM entity methods require a sized connection type, so instantiate the
@@ -58,7 +58,7 @@ impl<C> fmt::Display for SchemaMigration<C> {
     }
 }
 
-fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 27] {
+fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 28] {
     [
         SchemaMigration {
             version: 271,
@@ -194,6 +194,11 @@ fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 27] {
             version: 297,
             name: "per-account device preferences",
             apply: migration_297,
+        },
+        SchemaMigration {
+            version: 298,
+            name: "LumaPier desktop installation directory",
+            apply: migration_298,
         },
     ]
 }
@@ -756,6 +761,27 @@ fn migration_294<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> Migra
             }
         }
         Ok(())
+    })
+}
+
+// Sign-in history is not evidence that a desktop can accept a connection.
+// Register installations only after they identify themselves at runtime.
+fn migration_298<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> MigrationFuture<'a> {
+    Box::pin(async move {
+        let backend = db.get_database_backend();
+        let mut table = Schema::new(backend).create_table_from_entity(entity::desktop_device::Entity);
+        db.execute(backend.build(table.if_not_exists())).await?;
+        ensure_index(
+            db,
+            "desktop_devices",
+            "uq_desktop_installation",
+            &["user_id", "installation"],
+            true,
+        )
+        .await?;
+        ensure_index(db, "desktop_devices", "uq_desktop_code", &["code"], true).await?;
+        // Native sockets periodically revalidate the matching sign-in.
+        create_index(db, "login_logs", "idx_login_logs_session", &["user_token_id"]).await
     })
 }
 
@@ -2233,6 +2259,29 @@ mod tests {
             latest_schema_version(&db).await.unwrap(),
             Some(DATABASE_VERSION)
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_devices_migration_keeps_old_records_separate_and_is_idempotent() {
+        let db = memory_db().await;
+        let config = test_config("");
+        create_tables(&db).await.unwrap();
+        record_schema_version(&db, 297).await.unwrap();
+        db.execute_unprepared("INSERT INTO peers (row_id, id) VALUES (17, 'legacy')")
+            .await.unwrap();
+        let outcome = apply_schema(&db, &config).await.unwrap();
+        assert_eq!(outcome.from_schema, Some(297));
+        assert_eq!(outcome.installed_schema, DATABASE_VERSION);
+        migration_298(&db, &config).await.unwrap();
+        assert_eq!(peer::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(entity::desktop_device::Entity::find().count(&db).await.unwrap(), 0);
+        for backend in [DbBackend::MySql, DbBackend::Postgres, DbBackend::Sqlite] {
+            let ddl = Schema::new(backend)
+                .create_table_from_entity(entity::desktop_device::Entity);
+            let sql = backend.build(&ddl).to_string().to_lowercase();
+            assert!(sql.contains("primary key"));
+            assert!(sql.contains("on delete cascade"));
+        }
     }
 
     #[tokio::test]
