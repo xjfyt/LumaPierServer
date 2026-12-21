@@ -1,4 +1,14 @@
 export const fleetCardsEn = {
+  remoteRecentFirst: "Latest heartbeat first",
+  myDeviceLaunchHint: "Select an online device to open it in your browser or the LumaPier app. The device may ask for approval.",
+  remoteWeb: "Web remote",
+  remoteNative: "Open app",
+  remoteNativeHint: "Use the latest LumaPier Windows installer and sign in with the same account. Confirm the request in the app.",
+  remoteLaunchFailed: "Could not open the client. Check your account and refresh this page.",
+  remoteOffline: "Offline. Reconnect when the device is online.",
+  remoteUnknownState: "Waiting for a device status update.",
+  remoteDisabled: "Remote access is disabled.",
+  remoteInvalidId: "Invalid device ID.",
   wallHeartbeat: "Heartbeat",
   wallPageAll: "This page",
   wallPageFilter: "Filter devices on this page by heartbeat",
@@ -7,6 +17,16 @@ export const fleetCardsEn = {
 };
 
 export const fleetCardsZhCN = {
+  remoteRecentFirst: "最近在线优先",
+  myDeviceLaunchHint: "选择在线设备，通过网页或 LumaPier 客户端连接。部分设备仍需被控端确认。",
+  remoteWeb: "网页远程",
+  remoteNative: "客户端",
+  remoteNativeHint: "请使用新版 Windows 安装客户端，登录同一账号后在客户端确认连接。",
+  remoteLaunchFailed: "无法启动远程连接，请确认登录状态并刷新页面。",
+  remoteOffline: "设备离线，恢复在线后可连接。",
+  remoteUnknownState: "等待设备上报状态。",
+  remoteDisabled: "设备已停用，无法远程连接。",
+  remoteInvalidId: "设备 ID 无效。",
   wallHeartbeat: "心跳",
   wallPageAll: "本页全部",
   wallPageFilter: "按心跳状态筛选本页设备",
@@ -15,6 +35,16 @@ export const fleetCardsZhCN = {
 };
 
 export const fleetCardsRu = {
+  remoteRecentFirst: "Сначала активные",
+  myDeviceLaunchHint: "Выберите устройство в сети для подключения через браузер или LumaPier. Может потребоваться подтверждение на устройстве.",
+  remoteWeb: "В браузере",
+  remoteNative: "В приложении",
+  remoteNativeHint: "Установите последнюю версию LumaPier для Windows. Войдите в тот же аккаунт и подтвердите подключение.",
+  remoteLaunchFailed: "Не удалось открыть клиент. Проверьте учётную запись и обновите страницу.",
+  remoteOffline: "Устройство не в сети. Дождитесь подключения.",
+  remoteUnknownState: "Ожидание статуса устройства.",
+  remoteDisabled: "Удалённый доступ отключён.",
+  remoteInvalidId: "Неверный ID устройства.",
   wallHeartbeat: "Сигнал",
   wallPageAll: "На странице",
   wallPageFilter: "Фильтр устройств на этой странице по состоянию связи",

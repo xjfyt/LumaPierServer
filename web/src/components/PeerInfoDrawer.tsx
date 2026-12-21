@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { X } from "@phosphor-icons/react";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -16,6 +16,7 @@ import { StrategyDelivery, type StrategyDeliveryStatus } from "./StrategyDeliver
 import { deviceGroupName } from "./DeviceSummary";
 import { TableState } from "./TableState";
 import { DeviceWakeAction } from "./DeviceWakeControl";
+import { PeerQuickActions } from "./PeerQuickActions";
 import { ConnectionPreview } from "../features/roles/ConnectionPreview";
 
 const ACTIVE_CONNECTION_PAGE_SIZE = 50;
@@ -108,7 +109,7 @@ function StatusPill({ presence }: { presence: DevicePresence }) {
 
 export function PeerInfoDrawer({
   row,
-  scope = "my",
+  scope,
 }: {
   row: Record<string, unknown>;
   scope?: PeerInfoScope;
@@ -117,6 +118,7 @@ export function PeerInfoDrawer({
   const [open, setOpen] = useState(false);
   const [wakeOpen, setWakeOpen] = useState(false);
   const isAdmin = useOutletContext<boolean>() === true;
+  const panel = useRef<HTMLElement>(null);
   const adminConfig = usePublicAdminConfig();
   const displayTimeZone = adminConfig.data?.timezone?.trim() || undefined;
   const peerId = String(row.id ?? "");
@@ -152,11 +154,30 @@ export function PeerInfoDrawer({
 
   useEffect(() => {
     if (!open || wakeOpen) return;
+    const previous = document.activeElement;
+    panel.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Tab" || !panel.current) return;
+      const items = [...panel.current.querySelectorAll<HTMLElement>(
+        "button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, [tabindex='0']",
+      )].filter((element) => element.tabIndex >= 0 && element.getClientRects().length);
+      const first = items[0];
+      const last = items.at(-1);
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previous instanceof HTMLElement) previous.focus();
+    };
   }, [open, wakeOpen]);
 
   const heartbeatTime = useMemo(
@@ -192,11 +213,14 @@ export function PeerInfoDrawer({
         <div className="fixed inset-0 z-50">
           <button
             type="button"
+            tabIndex={-1}
             aria-label={t("close")}
             className="absolute inset-0 bg-black/35"
             onClick={() => setOpen(false)}
           />
           <aside
+            ref={panel}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="peer-info-title"
@@ -241,6 +265,12 @@ export function PeerInfoDrawer({
                   />
                 )}
               </div>
+
+              {scope && (scope === "my" || isAdmin) && (
+                <div className="mb-4">
+                  <PeerQuickActions key={peerId} row={row} scope={scope} details />
+                </div>
+              )}
 
               {scope === "admin" && isAdmin && peerId && (
                 <div className="mb-4 space-y-3">

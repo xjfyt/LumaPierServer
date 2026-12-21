@@ -31,7 +31,7 @@ it("exposes only the read-only authorized device fields to the accessible-device
   expect(list.api).toBe("/api/admin/my/peer/accessible");
   expect([list.canCreate, list.canEdit, list.canDelete]).toEqual([false, false, false]);
   expect(list.rowActions).toBeUndefined();
-  expect(list.columns.map(({ key }) => key)).toEqual(["id", "presence", "alias", "os", "group_id", "last_online_time"]);
+  expect(list.columns.map(({ key }) => key)).toEqual(["id", "presence", "__accessible_peer_actions", "alias", "os", "group_id", "last_online_time"]);
   expect(list.filters?.map(({ name }) => name)).toEqual([
     "id", "hostname", "alias", "online", "group_id", "os", "version", "order_by", "order",
   ]);
@@ -56,4 +56,13 @@ it("keeps deployment history read-only and limits it to the public event fields"
   expect(history.filters?.map(({ name }) => name)).toEqual(["token_id", "peer_id", "action", "result", "from", "to"]);
   expect(history.filters?.find(({ name }) => name === "result")?.options?.map(({ value }) => value))
     .toEqual(["OK", "ERROR", "UNAUTHORIZED", "INVALID_INPUT", "ID_TAKEN"]);
+});
+
+it("retires address books and their deployment scopes from both consoles", () => {
+  expect([...ADMIN_RESOURCES, ...MY_RESOURCES].map(resourcePath).filter((path) =>
+    /address_book|\/tags?$/.test(path))).toEqual([]);
+  const scopes = ADMIN_RESOURCES.find(({ name }) => name === "deployment_tokens")
+    ?.fields.find(({ name }) => name === "scopes");
+  expect(scopes?.defaultValue).toEqual(["deploy", "assign", "strategy_assign"]);
+  expect(scopes?.options?.map(({ value }) => value)).toEqual(scopes?.defaultValue);
 });

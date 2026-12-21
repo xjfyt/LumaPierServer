@@ -2,7 +2,6 @@ import { inspections } from "../lib/fleetViews";
 
 const links: Record<string, string[]> = {
   peers: ["id", "online", "group_id", "inspection"],
-  address_book: ["id"],
   users: ["group_id"],
   active_connection: ["peer_id"],
   audit_conn: ["peer_id", "from_peer", "from", "to"],

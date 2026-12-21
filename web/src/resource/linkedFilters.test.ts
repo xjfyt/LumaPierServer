@@ -19,7 +19,7 @@ it("links to the right side of each audit and ignores invalid dates", () => {
 
 it("preserves the existing device and strategy links", () => {
   const params = new URLSearchParams("id=100&target_type=user&target_id=42");
-  expect(linkedFilters("address_book", params)).toEqual({ id: "100" });
+  expect(linkedFilters("address_book", params)).toEqual({});
   const peers = linkedFilters("peers", params);
   expect(peers).toEqual({ id: "100", exact_id: "true" });
   expect(editFilter(peers, "id", "100")).toEqual({ id: "100" });

@@ -1,6 +1,7 @@
 import { operationsEn, operationsZhCN } from "./locales/operations";
 import { fleetViewsEn, fleetViewsZhCN } from "./locales/fleetViews";
 import { fleetCardsEn, fleetCardsZhCN } from "./locales/fleetCards";
+import { preferenceMessages } from "./locales/devicePreferences";
 import { consoleSearchEn, consoleSearchZhCN } from "./locales/consoleSearch";
 import { browserTrustMessages } from "./locales/browserTrust";
 import i18n from "i18next";
@@ -8,7 +9,6 @@ import { initReactI18next } from "react-i18next";
 import { selfSignedMessages } from "./features/self-signed-client/messages";
 import { downloadMessages } from "./features/self-signed-client/downloadMessages";
 import { developerMessages } from "./features/developer/messages";
-import { addressBookMessages } from "./locales/addressBook";
 import { routingPolicyMessages } from "./locales/routingPolicy";
 import { consoleAuditMessages } from "./locales/consoleAudit";
 import { wakeOnLanMessages } from "./locales/wakeOnLan";
@@ -29,6 +29,7 @@ const en: Record<string, string> = {
   ...operationsEn,
   ...fleetViewsEn,
   ...fleetCardsEn,
+  ...preferenceMessages.en,
   ...consoleSearchEn,
   ...roleMessages.en,
   ...diagnosticMessages.en,
@@ -83,7 +84,7 @@ const en: Record<string, string> = {
   overviewStale: "Showing the last successful update.",
   clientConnection: "Connect a client",
   clientGuide: "Configuration guide",
-  clientSetupRequired: "Open Client settings and save the ID server and public key to the server. Add the API server for account sign-in and address books.",
+  clientSetupRequired: "Open Client settings and save the ID server and public key to the server. Add the API server for account sign-in and device management.",
   windowsFilename: "Windows filename",
   mobileImportHint: "Scan with the mobile client to import server settings.",
   manualCopy: "Copy failed. Select the text and copy it manually.",
@@ -251,11 +252,8 @@ const en: Record<string, string> = {
   myInfo: "My info",
   myPeers: "My devices",
   accessibleDevices: "Accessible devices",
-  accessibleDevicesHint: "Your own devices and devices you can access through direct or group grants. This view is read-only. The remote device may still require approval.",
-  myAddressBook: "My address book",
-  myCollections: "My collections",
-  myTags: "My tags",
-  myShareRules: "My share rules",
+  accessibleDevicesHint: "Your own devices and devices you can access through direct or group grants. The remote device may still require approval.",
+  revokeAccess: "Revoke access",
   myShareRecords: "My share records",
   myLoginLogs: "My login logs",
   messageCenter: "Message center",
@@ -385,9 +383,6 @@ const en: Record<string, string> = {
   trustedDevicePolicyNextStep:
     "Next step: connect once from the controller and complete 2FA so the client can remember it.",
   oauth: "OAuth",
-  addressBook: "Address book",
-  collections: "Collections",
-  shareRules: "Share rules",
   shareRecords: "Share records",
   userTokens: "Tokens",
   loginLogs: "Login logs",
@@ -564,7 +559,6 @@ const en: Record<string, string> = {
   groupShare: "Shared",
   userId: "User ID",
   color: "Color",
-  collectionId: "Collection ID",
   deviceId: "Device ID",
   hostname: "Hostname",
   os: "OS",
@@ -635,7 +629,6 @@ const en: Record<string, string> = {
   relationNotListed: "Not in the current list",
   selectResourceHint: "Choose an existing resource from the list.",
   selectUserFirst: "Select a user first.",
-  noTagsForCollection: "No tags in this address book.",
   tagNamesHint: "RustDesk stores peer tags as tag names, not tag IDs.",
   tagInputPlaceholder: "Type a tag and press Enter",
   tagPickerPlaceholder: "Choose an option below or type its name",
@@ -814,11 +807,8 @@ const en: Record<string, string> = {
   windows: "Windows",
   quickActions: "Quick actions",
   share: "Share",
-  shareByWebClient: "Share by WebClient",
   createShare: "Create share",
   link: "Link",
-  addToAddressBook: "Add to address book",
-  addedToAddressBook: "Added",
   missingPeerRow: "Missing peer row",
   passwordRequired: "Password is required",
   confirmPassword: "Confirm password",
@@ -1174,6 +1164,7 @@ const zhCN: Record<string, string> = {
   ...operationsZhCN,
   ...fleetViewsZhCN,
   ...fleetCardsZhCN,
+  ...preferenceMessages.zhCN,
   ...consoleSearchZhCN,
   ...roleMessages["zh-CN"],
   ...diagnosticMessages["zh-CN"],
@@ -1228,7 +1219,7 @@ const zhCN: Record<string, string> = {
   overviewStale: "刷新失败，当前显示上次成功获取的统计。",
   clientConnection: "客户端接入",
   clientGuide: "配置指南",
-  clientSetupRequired: "请打开「客户端设置」，将 ID 服务器地址和公钥保存到服务端。使用账号登录和地址簿还需填写 API 服务器地址。",
+  clientSetupRequired: "请打开「客户端设置」，将 ID 服务器地址和公钥保存到服务端。登录账户和管理设备还需填写 API 服务器地址。",
   windowsFilename: "Windows 文件名",
   mobileImportHint: "用手机客户端扫码导入服务器配置。",
   manualCopy: "复制失败，请选中文字手动复制。",
@@ -1394,11 +1385,8 @@ const zhCN: Record<string, string> = {
   myInfo: "个人中心",
   myPeers: "我的设备",
   accessibleDevices: "可连接设备",
-  accessibleDevicesHint: "这里列出你拥有的设备和通过个人或用户组授权可连接的设备。此页只读，实际连接仍可能需要被控端确认。",
-  myAddressBook: "我的地址簿",
-  myCollections: "我的地址簿集合",
-  myTags: "我的标签",
-  myShareRules: "我的共享规则",
+  accessibleDevicesHint: "这里列出你拥有的设备和通过个人或用户组授权可连接的设备。实际连接仍可能需要被控端确认。",
+  revokeAccess: "撤销权限",
   myShareRecords: "我的分享记录",
   myLoginLogs: "我的登录日志",
   messageCenter: "消息中心",
@@ -1528,9 +1516,6 @@ const zhCN: Record<string, string> = {
   trustedDevicePolicyNextStep:
     "下一步：从控制端连接一次并完成 2FA，让客户端本地记住该控制端。",
   oauth: "OAuth",
-  addressBook: "地址簿",
-  collections: "地址簿集合",
-  shareRules: "共享规则",
   shareRecords: "分享记录",
   userTokens: "登录凭证",
   loginLogs: "登录日志",
@@ -1703,7 +1688,6 @@ const zhCN: Record<string, string> = {
   groupShare: "共享",
   userId: "用户 ID",
   color: "颜色",
-  collectionId: "集合 ID",
   deviceId: "设备 ID",
   hostname: "主机名",
   os: "系统",
@@ -1774,7 +1758,6 @@ const zhCN: Record<string, string> = {
   relationNotListed: "不在当前列表中",
   selectResourceHint: "从列表中选择已有资源。",
   selectUserFirst: "请先选择用户。",
-  noTagsForCollection: "当前地址簿暂无标签。",
   tagNamesHint: "RustDesk 设备标签存储的是标签名称，不是标签 ID。",
   tagInputPlaceholder: "输入标签后按回车添加",
   tagPickerPlaceholder: "从下方选择，或输入完整名称",
@@ -1953,11 +1936,8 @@ const zhCN: Record<string, string> = {
   windows: "Windows",
   quickActions: "快捷操作",
   share: "分享",
-  shareByWebClient: "WebClient 分享",
   createShare: "创建分享",
   link: "链接",
-  addToAddressBook: "加入地址簿",
-  addedToAddressBook: "已加入",
   missingPeerRow: "缺少设备行 ID",
   passwordRequired: "请输入密码",
   confirmPassword: "确认密码",
@@ -2333,9 +2313,9 @@ i18n.on("languageChanged", (language) => {
 
 void i18n.use(initReactI18next).init({
   resources: {
-    en: { translation: { ...en, ...addressBookMessages.en, ...routingPolicyMessages.en, ...consoleAuditMessages.en, ...fileAuditMessages.en, ...connectionAuditMessages.en, ...delegationMessages.en, ...passwordResetMessages.en, ...backupAndGrants.en, ...storageProfileMessages.en, ...browserTrustMessages.en, ...enrollmentMessages.en, ...webGuestMessages.en, ...wakeOnLanMessages.en, ...notificationTracking.en } },
-    ru: { translation: { ...developerMessages.ru, ...ru, ...addressBookMessages.ru, ...routingPolicyMessages.ru, ...consoleAuditMessages.ru, ...fileAuditMessages.ru, ...connectionAuditMessages.ru, ...delegationMessages.ru, ...passwordResetMessages.ru, ...backupAndGrants.ru, ...storageProfileMessages.ru, ...browserTrustMessages.ru, ...enrollmentMessages.ru, ...webGuestMessages.ru, ...wakeOnLanMessages.ru, ...notificationTracking.ru } },
-    "zh-CN": { translation: { ...zhCN, ...addressBookMessages["zh-CN"], ...routingPolicyMessages["zh-CN"], ...consoleAuditMessages["zh-CN"], ...fileAuditMessages["zh-CN"], ...connectionAuditMessages["zh-CN"], ...delegationMessages["zh-CN"], ...passwordResetMessages["zh-CN"], ...backupAndGrants["zh-CN"], ...storageProfileMessages["zh-CN"], ...browserTrustMessages["zh-CN"], ...enrollmentMessages["zh-CN"], ...webGuestMessages["zh-CN"], ...wakeOnLanMessages["zh-CN"], ...notificationTracking["zh-CN"] } },
+    en: { translation: { ...en, ...routingPolicyMessages.en, ...consoleAuditMessages.en, ...fileAuditMessages.en, ...connectionAuditMessages.en, ...delegationMessages.en, ...passwordResetMessages.en, ...backupAndGrants.en, ...storageProfileMessages.en, ...browserTrustMessages.en, ...enrollmentMessages.en, ...webGuestMessages.en, ...wakeOnLanMessages.en, ...notificationTracking.en } },
+    ru: { translation: { ...developerMessages.ru, ...ru, ...routingPolicyMessages.ru, ...consoleAuditMessages.ru, ...fileAuditMessages.ru, ...connectionAuditMessages.ru, ...delegationMessages.ru, ...passwordResetMessages.ru, ...backupAndGrants.ru, ...storageProfileMessages.ru, ...browserTrustMessages.ru, ...enrollmentMessages.ru, ...webGuestMessages.ru, ...wakeOnLanMessages.ru, ...notificationTracking.ru } },
+    "zh-CN": { translation: { ...zhCN, ...routingPolicyMessages["zh-CN"], ...consoleAuditMessages["zh-CN"], ...fileAuditMessages["zh-CN"], ...connectionAuditMessages["zh-CN"], ...delegationMessages["zh-CN"], ...passwordResetMessages["zh-CN"], ...backupAndGrants["zh-CN"], ...storageProfileMessages["zh-CN"], ...browserTrustMessages["zh-CN"], ...enrollmentMessages["zh-CN"], ...webGuestMessages["zh-CN"], ...wakeOnLanMessages["zh-CN"], ...notificationTracking["zh-CN"] } },
   },
   lng: detectLang(),
   fallbackLng: "en",

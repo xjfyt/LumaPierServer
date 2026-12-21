@@ -178,7 +178,7 @@ export function DeviceAdmissionPage() {
                       </Button>}
                       {device.status !== "revoked" && <Button size="sm" variant="ghost"
                         onClick={() => { submitReview.reset(); setReview({ device, approved: false }); }}>
-                        {t("bookRevoke")}
+                        {t("revokeAccess")}
                       </Button>}
                     </div>
                   </Table.Cell>
@@ -191,8 +191,8 @@ export function DeviceAdmissionPage() {
         {devices.error && <TableState tone="error">{devices.error.message}</TableState>}
         {devices.data?.total === 0 && <TableState tone="empty">{t("noData")}</TableState>}
         {devices.data && <div className="flex justify-end gap-2 p-4">
-          <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{t("bookPrevious")}</Button>
-          <Button size="sm" variant="secondary" disabled={page * pageSize >= devices.data.total} onClick={() => setPage(page + 1)}>{t("bookNext")}</Button>
+          <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{t("consolePreviousPage")}</Button>
+          <Button size="sm" variant="secondary" disabled={page * pageSize >= devices.data.total} onClick={() => setPage(page + 1)}>{t("consoleNextPage")}</Button>
         </div>}
       </section>
       <EnrollmentPanel />
@@ -202,9 +202,9 @@ export function DeviceAdmissionPage() {
         confirmLabel={t("save")} cancelLabel={t("cancel")} loading={saveSetting.isPending}
         error={saveSetting.error?.message} onConfirm={() => saveSetting.mutate(enable)}
         onOpenChange={(open) => { if (!open) setEnable(null); }} />}
-      {review && <ConfirmDialog open title={t(review.approved ? "admissionApprove" : "bookRevoke")}
+      {review && <ConfirmDialog open title={t(review.approved ? "admissionApprove" : "revokeAccess")}
         description={t(review.approved ? "admissionApproveDescription" : "admissionRevokeDescription", { id: review.device.device_id })}
-        confirmLabel={t(review.approved ? "admissionApprove" : "bookRevoke")} cancelLabel={t("cancel")}
+        confirmLabel={t(review.approved ? "admissionApprove" : "revokeAccess")} cancelLabel={t("cancel")}
         error={submitReview.error?.message} loading={submitReview.isPending} onConfirm={() => submitReview.mutate(review)}
         onOpenChange={(open) => { if (!open) setReview(undefined); }} />}
     </div>

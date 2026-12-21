@@ -19,14 +19,13 @@ import { inspections } from "../lib/fleetViews";
 import { LoginPlatformCell } from "../components/LoginPlatformCell";
 import { OAuthProviderActions } from "../components/OAuthProviderActions";
 import { PeerInfoDrawer } from "../components/PeerInfoDrawer";
-import { PeerQuickActions } from "../components/PeerQuickActions";
+import { PeerQuickActions, type PeerActionScope } from "../components/PeerQuickActions";
 import { OAuthProviderBadge } from "../components/OAuthProviderBadge";
 import { RecordFileActions } from "../components/RecordFileActions";
 import { UserControlRoleAction } from "../pages/DeviceAdmissionPage";
 import { GroupConnectionRules } from "../features/roles/GroupConnectionRules";
 import { ConsoleRoleAction } from "../components/ConsoleRoleAction";
 import { UserSecurityActions } from "../components/UserSecurityActions";
-import { WebClientActions } from "../components/WebClientActions";
 import { renderStrategyOptionsSummary } from "./strategyOptions";
 import type { FilterDef, ResourceConfig } from "./types";
 
@@ -85,7 +84,7 @@ const boolCol = (key: string, label: string) => ({
   label,
   render: (r: Record<string, unknown>) => (r[key] ? "✓" : "—"),
 });
-const tagNamesFromValue = (value: unknown) => {
+const scopeNamesFromValue = (value: unknown) => {
   if (Array.isArray(value)) {
     return value.map((item) => String(item).trim()).filter(Boolean);
   }
@@ -96,26 +95,6 @@ const tagNamesFromValue = (value: unknown) => {
       .filter(Boolean);
   }
   return [];
-};
-const tagsCol = {
-  key: "tags",
-  label: "tags",
-  render: (r: Record<string, unknown>) => {
-    const tags = tagNamesFromValue(r.tags);
-    if (tags.length === 0) return "—";
-    return (
-      <div className="flex max-w-56 flex-wrap gap-1.5">
-        {tags.map((tag) => (
-          <span
-            key={tag}
-            className="rounded-md border border-kumo-line bg-kumo-base px-2 py-0.5 text-xs text-kumo-ink"
-          >
-            {tag}
-          </span>
-        ))}
-      </div>
-    );
-  },
 };
 const noteCol = {
   key: "note",
@@ -215,13 +194,6 @@ const monoCol = (key: string, label: string, width = "max-w-44") => ({
     );
   },
 });
-const webClientCol = (share = false) => ({
-  key: "__webclient",
-  label: "webClient",
-  render: (r: Record<string, unknown>) => (
-    <WebClientActions peerId={String(r.id ?? "")} share={share} />
-  ),
-});
 const peerIdentityCol = (scope: "admin" | "my") => ({
   key: "id",
   label: "deviceId",
@@ -239,28 +211,11 @@ const loginDeviceCol = {
   label: "deviceId",
   render: (r: Record<string, unknown>) => <DeviceAuditId id={r.device_id} device={r.device_id_device} />,
 };
-const peerActionsCol = {
-  key: "__peer_actions",
+const peerActionsCol = (scope: PeerActionScope) => ({
+  key: scope === "admin" ? "__peer_actions" : scope === "my" ? "__my_peer_actions" : "__accessible_peer_actions",
   label: "quickActions",
-  render: (r: Record<string, unknown>) => (
-    <PeerQuickActions
-      peerId={String(r.id ?? "")}
-      rowId={Number(r.row_id ?? 0)}
-      scope="admin"
-      showAddressBook={false}
-    />
-  ),
-};
-const myPeerActionsCol = {
-  key: "__my_peer_actions",
-  label: "quickActions",
-  render: (r: Record<string, unknown>) => (
-    <PeerQuickActions
-      peerId={String(r.id ?? "")}
-      rowId={Number(r.row_id ?? 0)}
-    />
-  ),
-};
+  render: (row: Record<string, unknown>) => <PeerQuickActions key={String(row.id)} row={row} scope={scope} />,
+});
 const activeConnectionActionsCol = {
   key: "__active_connection_actions",
   label: "actions",
@@ -286,25 +241,6 @@ const activeConnectionDeviceCol = {
     <DeviceAuditId id={row.peer_id} device={row.peer_id_device} fallbackTarget="device" />
   ),
 };
-const colorCol = {
-  key: "color",
-  label: "color",
-  render: (r: Record<string, unknown>) => {
-    const n = Number(r.color);
-    if (!Number.isFinite(n) || n <= 0) return "—";
-    const hex = `#${((n >>> 0) & 0x00ffffff).toString(16).padStart(6, "0")}`;
-    return (
-      <span className="inline-flex items-center gap-2 tabular-nums">
-        <span
-          className="size-4 rounded border border-kumo-line"
-          style={{ backgroundColor: hex }}
-          aria-hidden="true"
-        />
-        <span className="font-mono text-xs">{hex}</span>
-      </span>
-    );
-  },
-};
 const strategyTargetCol = {
   key: "target_type",
   label: "targetType",
@@ -323,15 +259,6 @@ const strategyTargetCol = {
     }
   },
 };
-const RULE_OPTIONS = [
-  { label: "ruleRead", value: 1 },
-  { label: "ruleReadWrite", value: 2 },
-  { label: "ruleFull", value: 3 },
-];
-const RULE_TYPE_OPTIONS = [
-  { label: "rulePersonal", value: 1 },
-  { label: "ruleGroup", value: 2 },
-];
 const STRATEGY_TARGET_OPTIONS = [
   { label: "targetPeer", value: "peer" },
   { label: "targetUser", value: "user" },
@@ -398,10 +325,6 @@ const DEVICE_GROUP_RELATION = {
 const STRATEGY_RELATION = {
   api: "/api/admin/strategy",
   labelFields: ["name", "guid", "id"],
-};
-const COLLECTION_RELATION = {
-  api: "/api/admin/address_book_collection",
-  labelFields: ["name", "id"],
 };
 const oauthTypeIs =
   (...types: string[]) =>
@@ -579,7 +502,7 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
           if (typeof scopes === "string" && scopes.trimStart().startsWith("[")) {
             try { scopes = JSON.parse(scopes) as unknown; } catch { return String(scopes); }
           }
-          const names = tagNamesFromValue(scopes);
+          const names = scopeNamesFromValue(scopes);
           return names.length ? (
             <div className="flex max-w-64 flex-wrap gap-1">
               {names.map((name) => <Badge key={name}>{name}</Badge>)}
@@ -602,8 +525,8 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         name: "scopes",
         label: "scopes",
         type: "scope_tags",
-        options: ["deploy", "assign", "strategy_assign", "address_book_assign"].map((value) => ({ value, label: value })),
-        defaultValue: ["deploy", "assign", "strategy_assign", "address_book_assign"],
+        options: ["deploy", "assign", "strategy_assign"].map((value) => ({ value, label: value })),
+        defaultValue: ["deploy", "assign", "strategy_assign"],
         hint: "deploymentTokenScopesHint",
       },
       {
@@ -786,41 +709,6 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     ],
   },
   {
-    name: "tags",
-    titleKey: "tags",
-    api: "/api/admin/tag",
-    columns: [
-      { key: "id", label: "id" },
-      { key: "name", label: "name" },
-      { key: "user_id", label: "userId" },
-      colorCol,
-      { key: "collection_id", label: "collectionId" },
-    ],
-    fields: [
-      { name: "name", label: "name", type: "text" },
-      {
-        name: "user_id",
-        label: "userId",
-        type: "relation",
-        relation: USER_RELATION,
-      },
-      {
-        name: "color",
-        label: "color",
-        type: "color",
-        defaultValue: 0,
-        colorSeedField: "name",
-      },
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: COLLECTION_RELATION,
-        defaultValue: 0,
-      },
-    ],
-  },
-  {
     name: "peers",
     path: DEVICES_PATH,
     titleKey: "devices",
@@ -834,11 +722,11 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
     ],
     columns: [
       peerIdentityCol("admin"),
+      peerActionsCol("admin"),
       ...deviceSummaryColumns,
       { key: "last_online_time", label: "lastHeartbeatAt" },
       { key: "user_id", label: "userId" },
       { ...statusCol, label: "deviceAccessState" },
-      peerActionsCol,
     ],
     fields: [
       { name: "alias", label: "alias", type: "text" },
@@ -946,151 +834,6 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         defaultValue: "S256",
         hint: "oauthPkceMethodHint",
         visibleWhen: oauthTypeIs("google", "oidc"),
-      },
-    ],
-  },
-  {
-    name: "address_book",
-    titleKey: "addressBook",
-    api: "/api/admin/address_book",
-    idField: "row_id",
-    filters: [
-      { name: "id", label: "deviceId" },
-      { name: "username", label: "username" },
-      { name: "hostname", label: "hostname" },
-    ],
-    columns: [
-      { key: "id", label: "deviceId" },
-      { key: "username", label: "username" },
-      { key: "hostname", label: "hostname" },
-      { key: "platform", label: "platform" },
-      { key: "alias", label: "alias" },
-      noteCol,
-      tagsCol,
-      { key: "user_id", label: "userId" },
-      { key: "collection_id", label: "collectionId" },
-      webClientCol(false),
-    ],
-    fields: [
-      { name: "id", label: "deviceId", type: "text", lockOnEdit: true },
-      { name: "username", label: "username", type: "text" },
-      { name: "hostname", label: "hostname", type: "text" },
-      { name: "platform", label: "platform", type: "text" },
-      { name: "alias", label: "alias", type: "text" },
-      { name: "note", label: "note", type: "textarea" },
-      {
-        name: "user_id",
-        label: "userId",
-        type: "relation",
-        relation: USER_RELATION,
-        defaultValue: 0,
-        resetFieldsOnChange: ["collection_id", "tags"],
-      },
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: {
-          ...COLLECTION_RELATION,
-          params: (form) => ({ user_id: form.user_id || 0 }),
-        },
-        defaultValue: 0,
-        resetFieldsOnChange: ["tags"],
-      },
-      {
-        name: "tags",
-        label: "tags",
-        type: "tag_names",
-        relation: {
-          api: "/api/admin/tag",
-          valueField: "name",
-          labelFields: ["name"],
-          params: (form) => ({
-            user_id: Number(form.user_id ?? 0),
-            collection_id: Number(form.collection_id ?? 0),
-          }),
-        },
-        tagHistory: {
-          api: "/api/admin/address_book",
-          params: (form) => ({
-            user_id: Number(form.user_id ?? 0),
-            collection_id: Number(form.collection_id ?? 0),
-          }),
-        },
-        hint: "tagNamesHint",
-        defaultValue: [],
-      },
-    ],
-  },
-  {
-    name: "address_book_collection",
-    titleKey: "collections",
-    api: "/api/admin/address_book_collection",
-    columns: [
-      { key: "id", label: "id" },
-      { key: "name", label: "name" },
-      { key: "user_id", label: "userId" },
-      { key: "created_at", label: "createdAt" },
-    ],
-    fields: [
-      { name: "name", label: "name", type: "text" },
-      {
-        name: "user_id",
-        label: "userId",
-        type: "relation",
-        relation: USER_RELATION,
-      },
-    ],
-  },
-  {
-    name: "address_book_collection_rule",
-    titleKey: "shareRules",
-    api: "/api/admin/address_book_collection_rule",
-    columns: [
-      { key: "id", label: "id" },
-      { key: "user_id", label: "userId" },
-      { key: "collection_id", label: "collectionId" },
-      {
-        key: "rule",
-        label: "rule",
-        render: (r, t) =>
-          t(["", "ruleRead", "ruleReadWrite", "ruleFull"][r.rule as number] || "—"),
-      },
-      {
-        key: "type",
-        label: "type",
-        render: (r, t) => (r.type === 2 ? t("ruleGroup") : t("rulePersonal")),
-      },
-      { key: "to_id", label: "toId" },
-    ],
-    fields: [
-      {
-        name: "user_id",
-        label: "userId",
-        type: "relation",
-        relation: USER_RELATION,
-      },
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: {
-          ...COLLECTION_RELATION,
-          params: (form) => ({ user_id: form.user_id || 0 }),
-        },
-      },
-      { name: "rule", label: "rule", type: "select", defaultValue: 1, options: RULE_OPTIONS },
-      { name: "type", label: "type", type: "select", defaultValue: 1, options: RULE_TYPE_OPTIONS },
-      {
-        name: "to_id",
-        label: "toId",
-        type: "relation",
-        relation: {
-          api: (form) =>
-            Number(form.type ?? 1) === 2 ? "/api/admin/group" : "/api/admin/user",
-          labelFields: ["name", "username", "nickname", "id"],
-          includeEmptyOption: false,
-        },
       },
     ],
   },
@@ -1381,6 +1124,7 @@ export const MY_RESOURCES: ResourceConfig[] = [
     columns: [
       { key: "id", label: "deviceId", render: (row) => <span className="font-mono tabular-nums">{String(row.id)}</span> },
       { key: "presence", label: "devicePresence", render: (row, t) => t(devicePresence(row.last_online_time, row.as_of)) },
+      peerActionsCol("accessible"),
       ...deviceSummaryColumns.filter(({ key }) => key !== "username"),
       { key: "last_online_time", label: "lastHeartbeatAt" },
     ],
@@ -1390,7 +1134,7 @@ export const MY_RESOURCES: ResourceConfig[] = [
     name: "my_peer",
     path: "/my/peer",
     titleKey: "myPeers",
-    descriptionKey: "remoteDeviceTrustHint",
+    descriptionKey: "myDeviceLaunchHint",
     api: "/api/admin/my/peer",
     idField: "row_id",
     canCreate: false,
@@ -1399,169 +1143,12 @@ export const MY_RESOURCES: ResourceConfig[] = [
     filters: DEVICE_FILTERS,
     columns: [
       peerIdentityCol("my"),
+      peerActionsCol("my"),
       ...deviceSummaryColumns,
       { key: "last_online_time", label: "lastHeartbeatAt" },
       { key: "updated_at", label: "updatedAt" },
-      myPeerActionsCol,
     ],
     fields: [],
-  },
-  {
-    name: "my_address_book_collection",
-    path: "/my/address_book_collection",
-    titleKey: "myCollections",
-    api: "/api/admin/my/address_book_collection",
-    columns: [
-      { key: "id", label: "id" },
-      { key: "name", label: "name" },
-      { key: "created_at", label: "createdAt" },
-    ],
-    fields: [{ name: "name", label: "name", type: "text" }],
-  },
-  {
-    name: "my_address_book",
-    path: "/my/address_book",
-    titleKey: "myAddressBook",
-    api: "/api/admin/my/address_book",
-    idField: "row_id",
-    filters: [
-      { name: "id", label: "deviceId" },
-      { name: "username", label: "username" },
-      { name: "hostname", label: "hostname" },
-      { name: "collection_id", label: "collectionId" },
-    ],
-    columns: [
-      { key: "id", label: "deviceId" },
-      { key: "username", label: "username" },
-      { key: "hostname", label: "hostname" },
-      { key: "platform", label: "platform" },
-      { key: "alias", label: "alias" },
-      noteCol,
-      tagsCol,
-      { key: "collection_id", label: "collectionId" },
-      webClientCol(true),
-    ],
-    fields: [
-      { name: "id", label: "deviceId", type: "text", lockOnEdit: true },
-      { name: "username", label: "username", type: "text" },
-      { name: "hostname", label: "hostname", type: "text" },
-      { name: "platform", label: "platform", type: "text" },
-      { name: "alias", label: "alias", type: "text" },
-      { name: "note", label: "note", type: "textarea" },
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: {
-          api: "/api/admin/my/address_book_collection",
-          labelFields: ["name", "id"],
-        },
-        defaultValue: 0,
-        resetFieldsOnChange: ["tags"],
-      },
-      {
-        name: "tags",
-        label: "tags",
-        type: "tag_names",
-        relation: {
-          api: "/api/admin/my/tag",
-          valueField: "name",
-          labelFields: ["name"],
-          params: (form) => ({
-            collection_id: Number(form.collection_id ?? 0),
-          }),
-        },
-        tagHistory: {
-          api: "/api/admin/my/address_book",
-          params: (form) => ({
-            collection_id: Number(form.collection_id ?? 0),
-          }),
-        },
-        hint: "tagNamesHint",
-        defaultValue: [],
-      },
-    ],
-  },
-  {
-    name: "my_tag",
-    path: "/my/tag",
-    titleKey: "myTags",
-    api: "/api/admin/my/tag",
-    filters: [{ name: "collection_id", label: "collectionId" }],
-    columns: [
-      { key: "id", label: "id" },
-      { key: "name", label: "name" },
-      colorCol,
-      { key: "collection_id", label: "collectionId" },
-    ],
-    fields: [
-      { name: "name", label: "name", type: "text" },
-      {
-        name: "color",
-        label: "color",
-        type: "color",
-        defaultValue: 0,
-        colorSeedField: "name",
-      },
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: {
-          api: "/api/admin/my/address_book_collection",
-          labelFields: ["name", "id"],
-        },
-        defaultValue: 0,
-      },
-    ],
-  },
-  {
-    name: "my_address_book_collection_rule",
-    path: "/my/address_book_collection_rule",
-    titleKey: "myShareRules",
-    api: "/api/admin/my/address_book_collection_rule",
-    filters: [{ name: "collection_id", label: "collectionId" }],
-    columns: [
-      { key: "id", label: "id" },
-      { key: "collection_id", label: "collectionId" },
-      {
-        key: "rule",
-        label: "rule",
-        render: (r, t) =>
-          t(["", "ruleRead", "ruleReadWrite", "ruleFull"][r.rule as number] || "—"),
-      },
-      {
-        key: "type",
-        label: "type",
-        render: (r, t) => (r.type === 2 ? t("ruleGroup") : t("rulePersonal")),
-      },
-      { key: "to_id", label: "toId" },
-    ],
-    fields: [
-      {
-        name: "collection_id",
-        label: "collectionId",
-        type: "relation",
-        relation: {
-          api: "/api/admin/my/address_book_collection",
-          labelFields: ["name", "id"],
-        },
-        defaultValue: 0,
-      },
-      { name: "rule", label: "rule", type: "select", defaultValue: 1, options: RULE_OPTIONS },
-      { name: "type", label: "type", type: "select", defaultValue: 1, options: RULE_TYPE_OPTIONS },
-      {
-        name: "to_id",
-        label: "toId",
-        type: "relation",
-        relation: {
-          api: (form) =>
-            Number(form.type ?? 1) === 2 ? "/api/admin/group" : "/api/admin/user",
-          labelFields: ["name", "username", "nickname", "id"],
-          includeEmptyOption: false,
-        },
-      },
-    ],
   },
   {
     name: "my_share_record",

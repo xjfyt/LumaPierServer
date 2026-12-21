@@ -1,6 +1,7 @@
 import { operationsRu } from "./operations";
 import { fleetViewsRu } from "./fleetViews";
 import { fleetCardsRu } from "./fleetCards";
+import { preferenceMessages } from "./devicePreferences";
 import { consoleSearchRu } from "./consoleSearch";
 import { roleMessages } from "../features/roles/messages";
 import { diagnosticMessages } from "./diagnostics";
@@ -9,6 +10,7 @@ export const ru: Record<string, string> = {
   ...operationsRu,
   ...fleetViewsRu,
   ...fleetCardsRu,
+  ...preferenceMessages.ru,
   ...consoleSearchRu,
   ...roleMessages.ru,
   ...diagnosticMessages.ru,
@@ -228,11 +230,8 @@ export const ru: Record<string, string> = {
   myInfo: "Мои данные",
   myPeers: "Мои устройства",
   accessibleDevices: "Доступные устройства",
-  accessibleDevicesHint: "Ваши устройства и устройства, доступные по личным или групповым правилам. Список доступен только для чтения. Для подключения может потребоваться подтверждение на удалённом устройстве.",
-  myAddressBook: "Моя адресная книга",
-  myCollections: "Мои коллекции",
-  myTags: "Мои теги",
-  myShareRules: "Мои правила доступа",
+  accessibleDevicesHint: "Ваши устройства и устройства, доступные по личным или групповым правилам. Для подключения может потребоваться подтверждение на удалённом устройстве.",
+  revokeAccess: "Отозвать доступ",
   myShareRecords: "Мои записи доступа",
   myLoginLogs: "Мои журналы входа",
   messageCenter: "Центр сообщений",
@@ -362,9 +361,6 @@ export const ru: Record<string, string> = {
   trustedDevicePolicyNextStep:
     "Далее: подключитесь один раз с операторской стороны и пройдите 2FA, чтобы клиент запомнил устройство.",
   oauth: "OAuth",
-  addressBook: "Адресная книга",
-  collections: "Коллекции",
-  shareRules: "Правила доступа",
   shareRecords: "Записи доступа",
   userTokens: "Токены",
   loginLogs: "Журналы входа",
@@ -541,7 +537,6 @@ export const ru: Record<string, string> = {
   groupShare: "Общая",
   userId: "ID пользователя",
   color: "Цвет",
-  collectionId: "ID коллекции",
   deviceId: "ID устройства",
   hostname: "Имя хоста",
   os: "ОС",
@@ -612,7 +607,6 @@ export const ru: Record<string, string> = {
   relationNotListed: "Нет в текущем списке",
   selectResourceHint: "Выберите существующий ресурс из списка.",
   selectUserFirst: "Сначала выберите пользователя.",
-  noTagsForCollection: "В этой адресной книге нет тегов.",
   tagNamesHint: "RustDesk хранит теги устройств как имена, а не как ID.",
   tagInputPlaceholder: "Введите тег и нажмите Enter",
   tagPickerPlaceholder: "Выберите вариант ниже или введите его название",
@@ -791,11 +785,8 @@ export const ru: Record<string, string> = {
   windows: "Windows",
   quickActions: "Быстрые действия",
   share: "Поделиться",
-  shareByWebClient: "Поделиться через WebClient",
   createShare: "Создать доступ",
   link: "Ссылка",
-  addToAddressBook: "Добавить в адресную книгу",
-  addedToAddressBook: "Добавлено",
   missingPeerRow: "Нет записи об устройстве",
   passwordRequired: "Требуется пароль",
   confirmPassword: "Подтвердите пароль",

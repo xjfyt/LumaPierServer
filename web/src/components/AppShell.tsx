@@ -6,13 +6,11 @@ import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { cn } from "@cloudflare/kumo/utils";
 import {
-  BookBookmark,
   SquaresFour,
   ClockCounterClockwise,
   Desktop,
   FileText,
   FlowArrow,
-  Folders,
   GearSix,
   GlobeHemisphereWest,
   HardDrives,
@@ -24,14 +22,12 @@ import {
   SlidersHorizontal,
   Sun,
   SignOut,
-  AddressBook,
   Bell,
   WarningCircle,
   CaretDown,
   CaretRight,
   ShareNetwork,
   ShieldCheck,
-  Tag,
   Terminal,
   Ticket,
   SignIn,
@@ -78,10 +74,6 @@ const NAV_ICONS: Record<string, IconType> = {
   notificationRouting: FlowArrow,
   myPeers: Desktop,
   accessibleDevices: Monitor,
-  myAddressBook: AddressBook,
-  myCollections: BookBookmark,
-  myTags: Tag,
-  myShareRules: ShieldCheck,
   myShareRecords: ShareNetwork,
   myLoginLogs: ClockCounterClockwise,
   users: Users,
@@ -92,14 +84,10 @@ const NAV_ICONS: Record<string, IconType> = {
   deploymentTokens: Ticket,
   strategies: SlidersHorizontal,
   strategyAssignments: Rows,
-  tags: Tag,
   devices: Monitor,
   oauth: Key,
-  addressBook: AddressBook,
   deviceAdmission: ShieldCheck,
   blocklistTitle: Prohibit,
-  collections: Folders,
-  shareRules: ShieldCheck,
   shareRecords: ShareNetwork,
   userTokens: Ticket,
   loginLogs: SignIn,
@@ -126,7 +114,6 @@ interface NavItem {
   to: string;
   key: string;
   end?: boolean;
-  indent?: boolean;
   feature?: "self_signed_client";
 }
 
@@ -144,32 +131,20 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
   {
     key: "workspace",
     items: [
+      adminItem("devices"),
+      myItem("myPeers"),
+      myItem("accessibleDevices"),
       { to: "/overview", key: "overview" },
     ],
   },
   {
     key: "deviceAccess",
     items: [
-      adminItem("devices"),
       adminItem("deviceGroups"),
+      adminItem("activeConnections"),
       { to: "/device-admission", key: "deviceAdmission" },
       { to: "/blocklist", key: "blocklistTitle" },
-      adminItem("addressBook"),
-      adminItem("collections"),
-      adminItem("shareRules"),
       adminItem("shareRecords"),
-      adminItem("activeConnections"),
-    ],
-  },
-  {
-    key: "auditRecords",
-    items: [
-      adminItem("consoleAudit"),
-      adminItem("loginLogs"),
-      adminItem("auditConn"),
-      adminItem("auditFile"),
-      adminItem("auditAlarm"),
-      adminItem("recordFiles"),
     ],
   },
   {
@@ -185,12 +160,22 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
     ],
   },
   {
+    key: "auditRecords",
+    items: [
+      adminItem("consoleAudit"),
+      adminItem("loginLogs"),
+      adminItem("auditConn"),
+      adminItem("auditFile"),
+      adminItem("auditAlarm"),
+      adminItem("recordFiles"),
+    ],
+  },
+  {
     key: "policyDeployment",
     items: [
       adminItem("deploymentTokens"),
       adminItem("strategies"),
       adminItem("strategyAssignments"),
-      adminItem("tags"),
     ],
   },
   {
@@ -209,9 +194,6 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
     key: "mySpace",
     items: [
       { to: "/my", key: "myInfo", end: true },
-      myItem("myPeers"),
-      myItem("accessibleDevices"),
-      myItem("myAddressBook"),
       myItem("myShareRecords"),
       myItem("myLoginLogs"),
     ],
@@ -313,7 +295,7 @@ export function AppShell({
       Object.fromEntries(
         NAV_SECTIONS.map((section) => [
           section.key,
-          section.key === "workspace" || section.key === "deviceAccess" ||
+          section.key === "workspace" || section.key === (isAdmin ? "deviceAccess" : "mySpace") ||
             section.items.some((item) => isItemActive(location.pathname, item)),
         ]),
       ),
@@ -401,14 +383,11 @@ export function AppShell({
   const activeTitle = activeItem ? t(activeItem.key) : undefined;
 
   useEffect(() => {
-    const activeSection = visibleNavSections.find((section) =>
-      section.items.some((item) => isItemActive(location.pathname, item)),
-    );
     if (!activeSection) return;
     setOpenSections((state) =>
       state[activeSection.key] ? state : { ...state, [activeSection.key]: true },
     );
-  }, [location.pathname, visibleNavSections]);
+  }, [location.pathname, activeSection]);
 
   return (
     <div className="admin-shell relative flex h-full overflow-hidden bg-kumo-base text-kumo-default">
@@ -465,7 +444,7 @@ export function AppShell({
             ? "min(280px, calc(100vw - 48px))"
             : navCompact
               ? 68
-              : 232,
+              : 240,
         }}
         aria-label={isMobile && mobileNavOpen ? t("mainNavigation") : undefined}
         aria-modal={isMobile && mobileNavOpen ? true : undefined}
@@ -474,11 +453,11 @@ export function AppShell({
       >
         <div
           className={cn(
-            "console-brand flex h-16 shrink-0 items-center gap-3 px-5 text-[18px] font-semibold",
+            "console-brand flex h-14 shrink-0 items-center gap-2.5 px-5 text-base font-semibold",
             navCompact && "justify-center px-0",
           )}
         >
-          <img src={logoUrl} alt="" className="size-8 shrink-0 object-contain" />
+          <img src={logoUrl} alt={navCompact ? appTitle : ""} className="size-7 shrink-0 object-contain" />
           {!navCompact && (
             <span className="truncate" title={appTitle}>
               {appTitle}
@@ -491,7 +470,7 @@ export function AppShell({
           )}
         </div>
         <nav
-          className="flex-1 overflow-y-auto px-3 py-4"
+          className="flex-1 overflow-y-auto overscroll-contain px-2 py-3"
           aria-label={t("mainNavigation")}
         >
           {visibleNavSections.map((section) => {
@@ -500,12 +479,12 @@ export function AppShell({
               isItemActive(location.pathname, item),
             );
             return (
-              <div key={section.key} className="mb-1">
+              <div key={section.key} className={section.key === "workspace" ? "nav-workspace" : "mb-1"}>
                 {!navCompact && section.key !== "workspace" && (
                   <button
                     type="button"
                     className={cn(
-                      "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium transition-colors max-md:min-h-11",
+                      "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium motion-safe:transition-colors max-md:min-h-11",
                       sectionActive && "nav-section-active",
                     )}
                     aria-expanded={openSections[section.key] ?? true}
@@ -517,7 +496,7 @@ export function AppShell({
                     }
                   >
                     <SectionIcon size={18} />
-                    <span className="flex-1">{t(section.key)}</span>
+                    <span className="min-w-0 flex-1 wrap-anywhere">{t(section.key)}</span>
                     <CaretDown
                       size={14}
                       className={cn(
@@ -544,7 +523,6 @@ export function AppShell({
                         cn(
                           "admin-nav-link relative my-0.5 flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
                           navCompact ? "justify-center" : section.key !== "workspace" && "nav-child min-h-9 pl-8",
-                          item.indent && !navCompact && "pl-7",
                           isActive && "font-semibold",
                         )
                       }
@@ -553,15 +531,6 @@ export function AppShell({
                         const Icon = NAV_ICONS[item.key] ?? Rows;
                         return (
                           <>
-                            {item.indent && !navCompact && (
-                              <span
-                                className={cn(
-                                  "absolute left-3 top-1/2 h-4 w-px -translate-y-1/2 rounded-full",
-                                  isActive ? "bg-kumo-brand" : "bg-kumo-line",
-                                )}
-                                aria-hidden="true"
-                              />
-                            )}
                             <Icon size={18} weight={isActive ? "fill" : "regular"} />
                             {!navCompact && (
                               <span className="min-w-0 leading-5 [overflow-wrap:anywhere]">{t(item.key)}</span>
@@ -577,13 +546,13 @@ export function AppShell({
         </nav>
         {accountName && canAccessConsolePath("/my", isAdmin, restrictedConsoleRole(routeNames)) && (
           <Link to="/my" className="nav-account" title={accountName} aria-label={`${t("myInfo")} · ${accountName}`} onClick={closeMobileNav}>
-            <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-300/15 text-sm font-semibold text-sky-100">
+            <span aria-hidden className="nav-avatar grid size-8 shrink-0 place-items-center rounded-full text-sm font-semibold">
               {Array.from(accountName.trim())[0]?.toUpperCase() || <User size={17} />}
             </span>
             {!navCompact && <>
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-white">{accountName}</span>
-                <span className="text-xs text-slate-300">{t("myInfo")}</span>
+                <span className="block truncate font-medium">{accountName}</span>
+                <span className="text-xs text-kumo-subtle">{t("myInfo")}</span>
               </span>
               <CaretRight size={14} aria-hidden />
             </>}
@@ -595,7 +564,7 @@ export function AppShell({
         className="flex min-w-0 flex-1 flex-col"
         inert={isMobile && mobileNavOpen}
       >
-        <header className="console-topbar flex h-16 shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
+        <header className="console-topbar flex h-14 shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-1 sm:gap-3">
           <Button
             ref={mobileNavToggleRef}

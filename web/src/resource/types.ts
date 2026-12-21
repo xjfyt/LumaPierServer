@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 export type FieldType =
   | "text"
   | "number"
-  | "color"
   | "avatar"
   | "relation"
   | "oauth_provider"
@@ -14,7 +13,6 @@ export type FieldType =
   | "select"
   | "expiration"
   | "strategy_options"
-  | "tag_names"
   | "scope_tags"
   | "textarea";
 
@@ -40,7 +38,6 @@ export interface FieldDef {
   type: FieldType;
   options?: SelectOption[];
   relation?: RelationDef;
-  tagHistory?: RelationDef;
   hint?: string; // i18n key
   placeholder?: string; // i18n key
   visibleWhen?: (form: Record<string, unknown>, editing: boolean) => boolean;
@@ -52,8 +49,6 @@ export interface FieldDef {
   /** For `switch` fields backing a non-boolean column. */
   switchOn?: unknown;
   switchOff?: unknown;
-  /** Field used to derive the default RustDesk tag color. */
-  colorSeedField?: string;
   /** Fields reset to their default value when this field changes. */
   resetFieldsOnChange?: string[];
 }

@@ -19,11 +19,20 @@ export function restrictedConsoleRole(
 }
 
 export function authenticatedHome(isAdmin: boolean, role?: RestrictedConsoleRole): string {
-  if (isAdmin) return "/overview";
+  if (isAdmin) return "/peers";
   if (role === "audit") return "/console-audit";
   if (role === "devices") return "/peers";
   if (role === "delegated") return "/delegated-admin";
-  return "/my";
+  return "/my/peer";
+}
+
+export function destinationAfterLogin(routeNames?: readonly string[], requestedPath = ""): string {
+  const isAdmin = hasAdminAccess(routeNames);
+  const role = restrictedConsoleRole(routeNames, requestedPath);
+  if (requestedPath && requestedPath !== "/" && canAccessConsolePath(requestedPath, isAdmin, role)) {
+    return requestedPath;
+  }
+  return authenticatedHome(isAdmin, role);
 }
 
 export function canAccessConsolePath(
@@ -39,6 +48,8 @@ export function canAccessConsolePath(
     return false;
   }
   const pathname = location.split(/[?#]/, 1)[0];
+  // Retired inventory links may still be bookmarked or passed to the login page.
+  if (/^\/(?:my\/)?(?:address_book(?:_collection(?:_rule)?)?|tags?)(?:\/|$)/i.test(pathname)) return false;
   if (pathname === "/delegated-admin") return role === "delegated";
   if (pathname === "/my/accessible") return !isAdmin && !role;
   if (isAdmin) return true;

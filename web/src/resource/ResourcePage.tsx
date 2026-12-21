@@ -14,10 +14,11 @@ import { UserPasswordResetForm } from "../components/UserPasswordResetForm";
 import { AvatarPreview } from "../components/AvatarPreview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeviceStatusWall } from "../components/DeviceStatusWall";
+import { PreferenceImportButton } from "../components/DevicePreferences";
 import { useDeviceWatch } from "../components/DeviceWatch";
 import { FleetViews } from "../components/FleetViews";
 import { deviceWatchParams } from "../lib/deviceWatch";
-import { fleetStorageKey, initialDeviceMode, type FleetMode } from "../lib/fleetViews";
+import { fleetStorageKey, initialDeviceMode, recentDevicesFirst, toggleRecentDevices, type FleetMode } from "../lib/fleetViews";
 import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
@@ -59,22 +60,6 @@ interface ListResult {
 const PAGE_SIZE = 10;
 const RELATION_PAGE_SIZE = 200;
 
-const TAG_COLORS = [
-  { name: "red", hex: "#f44336", value: 0xfff44336 },
-  { name: "green", hex: "#4caf50", value: 0xff4caf50 },
-  { name: "blue", hex: "#2196f3", value: 0xff2196f3 },
-  { name: "orange", hex: "#ff9800", value: 0xffff9800 },
-  { name: "purple", hex: "#9c27b0", value: 0xff9c27b0 },
-  { name: "grey", hex: "#9e9e9e", value: 0xff9e9e9e },
-  { name: "cyan", hex: "#00bcd4", value: 0xff00bcd4 },
-  { name: "lime", hex: "#cddc39", value: 0xffcddc39 },
-  { name: "teal", hex: "#009688", value: 0xff009688 },
-  { name: "pink", hex: "#f48fb1", value: 0xfff48fb1 },
-  { name: "indigo", hex: "#3f51b5", value: 0xff3f51b5 },
-  { name: "brown", hex: "#795548", value: 0xff795548 },
-  { name: "yellow", hex: "#ffff00", value: 0xffffff00 },
-] as const;
-
 function initialForm(cfg: ResourceConfig, row?: Record<string, unknown>) {
   const f: Record<string, unknown> = {};
   for (const field of cfg.fields) {
@@ -87,44 +72,11 @@ function initialForm(cfg: ResourceConfig, row?: Record<string, unknown>) {
   return f;
 }
 
-function tagColorFromName(name: string) {
-  const lower = name.trim().toLowerCase();
-  const named = TAG_COLORS.find((c) => c.name === lower);
-  if (named) return named.value;
-  const palette = TAG_COLORS.filter((c) => c.name !== "yellow");
-  const sum = Array.from(name).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  return palette[sum % palette.length]?.value ?? TAG_COLORS[0].value;
-}
-
-function argbToHex(value: unknown) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  return `#${((n >>> 0) & 0x00ffffff).toString(16).padStart(6, "0")}`;
-}
-
-function hexToArgb(hex: string) {
-  const normalized = hex.trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) return 0;
-  return 0xff000000 + Number.parseInt(normalized, 16);
-}
-
 function normalizeFormPayload(cfg: ResourceConfig, source: Record<string, unknown>) {
   const payload = { ...source };
   for (const field of cfg.fields) {
-    if (field.type === "color") {
-      const current = Number(payload[field.name] ?? 0);
-      if (!Number.isFinite(current) || current <= 0) {
-        const seed = String(
-          payload[field.colorSeedField ?? "name"] ?? "",
-        ).trim();
-        payload[field.name] = tagColorFromName(seed || "tag");
-      }
-    }
     if (field.type === "expiration") {
       payload[field.name] = expirationValueToTimestamp(payload[field.name]);
-    }
-    if (field.type === "tag_names") {
-      payload[field.name] = stringArrayValue(payload[field.name]);
     }
     if (field.type === "scope_tags") {
       payload[field.name] = stringArrayValue(payload[field.name]).join(",");
@@ -169,11 +121,10 @@ export function ResourcePage({
   const displayTimeZone = auditTimeZone ?? (adminConfig.data?.timezone?.trim() || undefined);
 
   const [searchParams] = useSearchParams();
-  const linkedDeviceId = cfg.name === "address_book" ? searchParams.get("id") : null;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [filters, setFilters] = useState(() => linkedFilters(cfg.name, searchParams));
-  const exactDeviceId = filters.exact_id === "true" || Boolean(linkedDeviceId && filters.id === linkedDeviceId);
+  const exactDeviceId = filters.exact_id === "true";
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
   const invalidDates = Boolean(auditTimeZone) && invalidAuditRange(draft);
@@ -229,7 +180,7 @@ export function ResourcePage({
     refetchInterval: tracksPresence || groupPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
     refetchOnWindowFocus: tracksPresence || groupPresence,
     // Unchanged heartbeats still need to age out on each successful poll.
-    notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "dataUpdatedAt"] : undefined,
+    notifyOnChangeProps: tracksPresence ? ["data", "error", "isLoading", "isFetching", "dataUpdatedAt"] : undefined,
     queryFn: async ({ signal }) => {
       const result = await apiGet<ListResult>(`${cfg.api}/list`, {
         page,
@@ -322,7 +273,7 @@ export function ResourcePage({
     onSuccess: () => void qc.invalidateQueries({ queryKey: [cfg.name] }),
   });
 
-  const list = filters.inspection && error ? [] : data?.list ?? [];
+  const list = (tracksPresence || filters.inspection) && error ? [] : data?.list ?? [];
   const rows = tracksPresence && data?.as_of
     ? list.map((row): Record<string, unknown> => ({ ...row, as_of: data.as_of }))
     : list;
@@ -394,6 +345,19 @@ export function ResourcePage({
                 </Button>
               )}
             </div>
+            {cfg.filters?.some((field) => field.name === "order_by") && (
+              <Button variant="secondary" type="button" aria-pressed={recentDevicesFirst(draft)}
+                className="aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand max-sm:min-h-11"
+                onClick={() => {
+                  const next = toggleRecentDevices(draft);
+                  move?.clearSelection();
+                  setDraft(next);
+                  setFilters(next);
+                  setPage(1);
+                }}>
+                {t("remoteRecentFirst")}
+              </Button>
+            )}
             {fleetKey && (
               <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} filters={draft} fields={cfg.filters ?? []}
                 apply={(view) => {
@@ -405,7 +369,8 @@ export function ResourcePage({
                   setAppliedView((version) => version + 1);
                 }} />
             )}
-            <Button variant="secondary" disabled={isLoading || emptyWatch} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
+            {cfg.name === "my_peer" && <PreferenceImportButton />}
+            <Button variant="secondary" disabled={isFetching || emptyWatch || draft !== filters} aria-busy={isFetching} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
               <ArrowClockwise size={16} aria-hidden />
             </Button>
           </div>
@@ -453,6 +418,7 @@ export function ResourcePage({
           !error && rows.length > 0 && (
             <DeviceStatusWall key={JSON.stringify([deviceView, page, pageSize, filters, appliedView])}
               rows={rows} updatedAt={data?.as_of ? data.as_of * 1000 : dataUpdatedAt} timeZone={displayTimeZone}
+              renderRemote={cfg.columns.find((column) => column.key.endsWith("peer_actions"))?.render}
               renderWatch={watch?.button} renderIdentity={cfg.columns.find((column) => column.key === "id")?.render} />
           )
         ) : (
@@ -479,7 +445,7 @@ export function ResourcePage({
                   {move && <Table.Cell data-label={stackedOnMobile ? t("moveSelect") : undefined}>{move.checkbox(i)}</Table.Cell>}
                   {cfg.columns.map((c) => (
                     <Table.Cell key={c.key} data-label={stackedOnMobile ? t(c.label) : undefined}
-                      className={c.hideOnMobile ? "hidden sm:table-cell" : c.key === "__peer_actions" ? "peer-quick-actions" : undefined}>
+                      className={c.hideOnMobile ? "hidden sm:table-cell" : c.key.endsWith("peer_actions") ? "peer-quick-actions" : undefined}>
                       {c.render
                         ? c.render(row, t)
                         : asText(row[c.key], c.key, displayTimeZone)}
@@ -615,10 +581,8 @@ export function ResourcePage({
                           const fullWidth =
                             field.type === "textarea" ||
                             field.type === "switch" ||
-                            field.type === "color" ||
                             field.type === "avatar" ||
                             field.type === "strategy_options" ||
-                            field.type === "tag_names" ||
                             field.type === "scope_tags" ||
                             field.type === "oauth_provider";
                           return (
@@ -836,30 +800,6 @@ function FieldInput({
     );
   }
 
-  if (field.type === "tag_names") {
-    return (
-      <TagNamesInput
-        field={field}
-        value={value}
-        form={form}
-        locked={locked}
-        onChange={onChange}
-      />
-    );
-  }
-
-  if (field.type === "color") {
-    return (
-      <TagColorInput
-        field={field}
-        value={value}
-        form={form}
-        locked={locked}
-        onChange={onChange}
-      />
-    );
-  }
-
   if (field.type === "avatar") {
     return (
       <AvatarInput
@@ -1027,82 +967,6 @@ function ExpirationInput({
         </span>
       )}
     </label>
-  );
-}
-
-function TagNamesInput({
-  field,
-  value,
-  form,
-  locked,
-  onChange,
-}: {
-  field: FieldDef;
-  value: unknown;
-  form: Record<string, unknown>;
-  locked: boolean;
-  onChange: (v: unknown) => void;
-}) {
-  const { t } = useTranslation();
-  const relation = field.relation;
-  const api = typeof relation?.api === "function" ? relation.api(form) : relation?.api;
-  const params =
-    typeof relation?.params === "function"
-      ? relation.params(form)
-      : relation?.params ?? {};
-  const historyRelation = field.tagHistory;
-  const historyApi =
-    typeof historyRelation?.api === "function"
-      ? historyRelation.api(form)
-      : historyRelation?.api;
-  const historyParams =
-    typeof historyRelation?.params === "function"
-      ? historyRelation.params(form)
-      : historyRelation?.params ?? {};
-  const adminTagNeedsUser =
-    api === "/api/admin/tag" && Number(form.user_id ?? 0) <= 0;
-  const selected = stringArrayValue(value);
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["tag-names", field.name, api, params],
-    enabled: Boolean(api) && !adminTagNeedsUser,
-    queryFn: () =>
-      apiGet<ListResult>(`${api}/list`, {
-        page: 1,
-        page_size: RELATION_PAGE_SIZE,
-        ...params,
-      }),
-  });
-  const {
-    data: historyData,
-    isLoading: historyLoading,
-    error: historyError,
-  } = useQuery({
-    queryKey: ["tag-name-history", field.name, historyApi, historyParams],
-    enabled: Boolean(historyApi) && !adminTagNeedsUser,
-    queryFn: () =>
-      apiGet<ListResult>(`${historyApi}/list`, {
-        page: 1,
-        page_size: RELATION_PAGE_SIZE,
-        ...historyParams,
-      }),
-  });
-  const options = Array.from(new Set([
-    ...(data?.list ?? []).map((row) => String(row.name ?? "").trim()),
-    ...(historyData?.list ?? []).flatMap((row) => stringArrayValue(row.tags)),
-  ])).filter(Boolean);
-  const queryError = error ?? historyError;
-  const pending = isLoading || historyLoading;
-  const disabled = locked || pending || Boolean(queryError) || adminTagNeedsUser;
-  const description = queryError
-    ? queryError.message || t("operationFailed")
-    : adminTagNeedsUser
-      ? t("selectUserFirst")
-      : pending
-        ? t("loading")
-        : t(field.hint ?? "tagInputHint");
-  return (
-    <TagPicker label={t(field.label)} value={selected} options={options}
-      description={description} onChange={onChange} disabled={disabled} allowCustom />
   );
 }
 
@@ -1288,66 +1152,6 @@ function relationLabel(row: Record<string, unknown>, fields: string[]) {
     return `${String(main)} (#${String(id)})`;
   }
   return String(main ?? "");
-}
-
-function TagColorInput({
-  field,
-  value,
-  form,
-  locked,
-  onChange,
-}: {
-  field: FieldDef;
-  value: unknown;
-  form: Record<string, unknown>;
-  locked: boolean;
-  onChange: (v: unknown) => void;
-}) {
-  const { t } = useTranslation();
-  const seed = String(form[field.colorSeedField ?? "name"] ?? "");
-  const colorValue = Number(value) > 0 ? Number(value) : tagColorFromName(seed || "tag");
-  const hex = argbToHex(colorValue) || "#f44336";
-
-  return (
-    <div className="rounded-lg border border-kumo-line bg-kumo-base p-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm">{t(field.label)}</span>
-        <label className="inline-flex items-center gap-2 text-xs text-kumo-subtle">
-          <span>{hex}</span>
-          <input
-            aria-label={t(field.label)}
-            type="color"
-            className="size-8 rounded border border-kumo-line bg-transparent p-0"
-            value={hex}
-            disabled={locked}
-            onChange={(e) => onChange(hexToArgb(e.target.value))}
-          />
-        </label>
-      </div>
-      <div className="grid grid-cols-7 gap-2 sm:grid-cols-[repeat(13,minmax(0,1fr))]">
-        {TAG_COLORS.map((c) => (
-          <button
-            key={c.name}
-            type="button"
-            className="flex size-8 items-center justify-center rounded-md border border-kumo-line focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand disabled:opacity-50"
-            style={{ backgroundColor: c.hex }}
-            aria-label={`${t(field.label)} ${c.name}`}
-            disabled={locked}
-            onClick={() => onChange(c.value)}
-          >
-            {c.value === colorValue && (
-              <span className="size-3 rounded-full bg-kumo-elevated shadow-sm" />
-            )}
-          </button>
-        ))}
-      </div>
-      {field.hint && (
-        <span className="mt-2 block text-xs text-kumo-subtle">
-          {t(field.hint)}
-        </span>
-      )}
-    </div>
-  );
 }
 
 function AvatarInput({

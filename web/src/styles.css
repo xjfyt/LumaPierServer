@@ -51,9 +51,14 @@
   --text-sm--line-height: 1.45;
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.45;
-  --console-canvas: light-dark(#f4f6fa, #0d1422);
+  --console-canvas: light-dark(#f7fafd, #0d1422);
   --console-panel: light-dark(#fff, #162134);
-  --console-edge: light-dark(#dee5ef, #2b3a51);
+  --console-edge: light-dark(#dfe8f1, #2b3a51);
+  --console-navigation: light-dark(#eff5fa, #121e31);
+  --console-nav-hover: light-dark(#e6eff8, #20324a);
+  --console-nav-selected: light-dark(#dfecfa, #1e3c61);
+  --console-nav-marker: light-dark(#2769d8, #7dbbff);
+  --console-nav-ink: light-dark(#174fa9, #bbdcff);
   --console-accent: light-dark(#e7f1ff, #203d60);
   --console-mute: light-dark(#f7f9fc, #1b2a40);
   --shadow-panel: 0 3px 9px -4px rgb(25 55 96 / 6%), 0 1px 2px rgb(25 55 96 / 3%);
@@ -62,7 +67,7 @@
 }
 
 [data-mode] {
-  --text-color-kumo-default: light-dark(#16243c, #e1eaf6);
+  --text-color-kumo-default: light-dark(#172943, #e1eaf6);
   --text-color-kumo-subtle: light-dark(#586982, #abbbd2);
   --text-color-kumo-link: light-dark(#175bd3, #8cc3ff);
   --text-color-kumo-brand: var(--text-color-kumo-link);
@@ -134,7 +139,7 @@ body {
 }
 
 .console-topbar {
-  background: var(--console-panel);
+  background: var(--console-navigation);
   border-bottom: 1px solid var(--console-edge);
 }
 
@@ -144,7 +149,7 @@ body {
 
 .console-topbar :is(button, select, a):hover {
   color: var(--text-color-kumo-default);
-  background: var(--color-kumo-tint);
+  background: var(--console-nav-selected);
 }
 
 .console-topbar select option {
@@ -153,16 +158,16 @@ body {
 }
 
 .admin-mobile-nav {
-  background: linear-gradient(166deg, #14294a, #0f203b 42%, #0d1b32);
-  color: #d7e4f7;
-  --scrollbar-thumb: #ffffff30;
-  --scrollbar-thumb-hover: #ffffff60;
+  background: var(--console-navigation);
+  color: var(--text-color-kumo-default);
+  border-inline-end: 1px solid var(--console-edge);
+  --scrollbar-thumb: light-dark(#afc2d6, #425670);
+  --scrollbar-thumb-hover: light-dark(#8098b1, #7287a2);
   --scrollbar-track: transparent;
 }
 
 .console-brand {
-  color: white;
-  border-bottom: 1px solid #ffffff14;
+  border-bottom: 1px solid var(--console-edge);
   letter-spacing: -0.02em;
 }
 
@@ -171,25 +176,35 @@ body {
 }
 
 .admin-mobile-nav nav :is(a, button) {
-  border-radius: 0.55rem;
+  border-radius: 0.45rem;
+}
+
+.nav-workspace:not(:last-child) {
+  margin-bottom: 0.625rem;
+  padding-bottom: 0.625rem;
+  border-bottom: 1px solid var(--console-edge);
+}
+
+.nav-workspace a svg {
+  color: var(--console-nav-marker);
 }
 
 .admin-mobile-nav .nav-child {
-  color: #bccde5;
+  color: light-dark(#405574, #bccde5);
 }
 
 .admin-mobile-nav :is(a, button):hover {
-  color: white;
-  background: #ffffff10;
+  color: var(--text-color-kumo-default);
+  background: var(--console-nav-hover);
 }
 
 .admin-mobile-nav .nav-section-active {
-  color: #fff;
+  color: var(--console-nav-ink);
   font-weight: 600;
 }
 
 .admin-mobile-nav .nav-section-active > svg:first-child {
-  color: #74bafe;
+  color: var(--console-nav-marker);
 }
 
 .admin-mobile-nav nav svg {
@@ -197,9 +212,18 @@ body {
 }
 
 .admin-mobile-nav .admin-nav-link[aria-current="page"] {
-  color: white;
-  background-color: #2563df;
-  box-shadow: inset 0 1px 0 #ffffff1c, 0 2px 6px #071a3933;
+  color: var(--console-nav-ink);
+  background-color: var(--console-nav-selected);
+}
+
+.admin-nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  height: 1.125rem;
+  width: 0.21875rem;
+  border-radius: 99px;
+  background: var(--console-nav-marker);
 }
 
 .nav-account {
@@ -207,19 +231,33 @@ body {
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-  border-top: 1px solid #ffffff1c;
-  padding: 1rem 1.125rem max(1rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--console-edge);
+  padding: 0.875rem 1rem max(0.875rem, env(safe-area-inset-bottom));
   font-size: var(--text-sm);
 }
 
+.nav-avatar {
+  background: var(--console-nav-selected);
+  color: var(--console-nav-ink);
+  border: 1px solid light-dark(#ccdef3, #35577a);
+}
+
 .admin-mobile-nav :is(button, a):focus-visible {
-  outline-color: #a7d8ff;
+  outline-color: var(--color-kumo-focus);
   outline-offset: -3px;
 }
 
 @media (forced-colors: active) {
+  .admin-mobile-nav :is(button, a):focus-visible {
+    outline-color: Highlight;
+  }
+
   .admin-mobile-nav .admin-nav-link[aria-current="page"] {
     border-inline-start: 4px solid Highlight;
+  }
+
+  .admin-nav-link[aria-current="page"]::before {
+    display: none;
   }
 }
 
@@ -280,9 +318,9 @@ body {
   }
 
   .peer-quick-actions > div {
-    width: 9.25rem;
+    width: 14rem;
     min-width: min-content;
-    row-gap: 0;
+    row-gap: 0.375rem;
   }
 }
 

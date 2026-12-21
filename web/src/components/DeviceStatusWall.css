@@ -25,6 +25,13 @@
   box-shadow: var(--shadow-panel);
 }
 
+/* Keep the heartbeat and buttons aligned across a mixed online/offline row.
+   Longer translated notices can still wrap and grow the card. */
+.device-wall:has(.wall-card[data-excluded="false"] .peer-quick-actions > [role="status"])
+  .wall-card .peer-quick-actions {
+  min-height: 3.875rem;
+}
+
 .wall-card:focus-within,
 .wall-card:hover {
   border-color: color-mix(in srgb, var(--color-kumo-brand) 35%, var(--console-edge));
@@ -90,6 +97,11 @@
 }
 
 @media (max-width: 639px) {
+  .device-wall:has(.wall-card[data-excluded="false"] .peer-quick-actions > [role="status"])
+    .wall-card .peer-quick-actions {
+    min-height: 4.375rem;
+  }
+
   .wall-filters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

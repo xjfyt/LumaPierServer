@@ -27,3 +27,13 @@ it("keeps a plain identity read-only and omits controls and access values not su
   expect(html).not.toContain("deviceAccessState");
   expect(html).not.toContain('aria-haspopup="dialog"');
 });
+
+it("uses only the remote actions supplied by the role-filtered list", () => {
+  const rows = [{ id: "A" }, { id: "B" }];
+  const plain = renderToStaticMarkup(<DeviceStatusWall rows={rows} updatedAt={0} />);
+  expect(plain).not.toContain("quickActions");
+  const html = renderToStaticMarkup(<DeviceStatusWall rows={rows} updatedAt={0}
+    renderRemote={(row, t) => <button>{t("quickActions")} {String(row.id)}</button>} />);
+  expect(html).toContain("quickActions A");
+  expect(html).toContain("quickActions B");
+});

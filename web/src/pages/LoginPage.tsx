@@ -7,12 +7,7 @@ import { Input } from "@cloudflare/kumo/components/input";
 import { ArrowRight, LockKey, User } from "@phosphor-icons/react";
 import { InlineMessage } from "../components/InlineMessage";
 import { LanguageSelect } from "../components/LanguageSelect";
-import {
-  authenticatedHome,
-  canAccessConsolePath,
-  hasAdminAccess,
-  restrictedConsoleRole,
-} from "../lib/access";
+import { destinationAfterLogin } from "../lib/access";
 import { AppTitle, useAppBranding } from "../lib/adminTitle";
 import { apiGet, apiPost, ApiError } from "../lib/api";
 import { clearOidcCode, getOidcCode, setOidcCode, setToken } from "../lib/auth";
@@ -139,21 +134,14 @@ export function LoginPage() {
       ? locationState.from
       : "";
 
-  const finishLogin = (res: LoginResult, fallbackPath: string) => {
+  const finishLogin = (res: LoginResult) => {
     if (!res.token) {
       setError(t("loginFailed"));
       return;
     }
     const changeRequired = Boolean(res.must_change_password);
     setToken(res.token, changeRequired);
-    const isAdmin = hasAdminAccess(res.route_names);
-    const role = restrictedConsoleRole(res.route_names, loginRedirectPath);
-    const target =
-      loginRedirectPath && canAccessConsolePath(loginRedirectPath, isAdmin, role)
-        ? loginRedirectPath
-        : isAdmin
-          ? fallbackPath
-          : authenticatedHome(false, role);
+    const target = destinationAfterLogin(res.route_names, loginRedirectPath);
     navigate(changeRequired ? "/change-password" : target, { replace: true });
   };
 
@@ -181,7 +169,7 @@ export function LoginPage() {
         code,
       });
       clearOidcCode();
-      if (!beginVerification(res)) finishLogin(res, "/");
+      if (!beginVerification(res)) finishLogin(res);
     } catch (err) {
       clearOidcCode();
       const ae = err as ApiError;
@@ -283,7 +271,7 @@ export function LoginPage() {
         platform: platformName(),
       });
       if (beginVerification(res)) return;
-      finishLogin(res, "/overview");
+      finishLogin(res);
     } catch (err) {
       const ae = err as ApiError;
       setError(ae.message || t("loginFailed"));
@@ -316,7 +304,7 @@ export function LoginPage() {
         trustBrowser: isTotp && challenge.canTrustBrowser && trustBrowser,
         platform: platformName(),
       });
-      finishLogin(res, "/overview");
+      finishLogin(res);
     } catch (err) {
       const ae = err as ApiError;
       setError(ae.message || t("loginFailed"));
@@ -449,7 +437,7 @@ export function LoginPage() {
         password: setupPassword,
         confirmPassword: setupConfirmPassword,
       });
-      finishLogin(res, "/overview");
+      finishLogin(res);
     } catch (err) {
       const ae = err as ApiError;
       setError(ae.message || t("operationFailed"));

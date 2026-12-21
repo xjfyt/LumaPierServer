@@ -24,8 +24,24 @@ export function fleetStorageKey(account: string | undefined, role: string) {
 
 export function initialDeviceMode(resource: string, view: string | null, canWatch: boolean): FleetMode {
   if (resource === "peers" && canWatch && view === "watch") return "watch";
-  if (resource === "accessible_peer" && view === null) return "wall";
+  if ((resource === "accessible_peer" || resource === "my_peer") && view === null) return "wall";
   return view === "wall" && ["peers", "my_peer", "accessible_peer"].includes(resource) ? "wall" : "table";
+}
+
+export function recentDevicesFirst(filters: Record<string, string>): boolean {
+  return filters.order_by === "last_online_time" && filters.order === "desc";
+}
+
+export function toggleRecentDevices(filters: Record<string, string>) {
+  const next = { ...filters };
+  if (recentDevicesFirst(filters)) {
+    delete next.order_by;
+    delete next.order;
+  } else {
+    next.order_by = "last_online_time";
+    next.order = "desc";
+  }
+  return next;
 }
 
 // Only store explicit peer search inputs. Never serialize the list request,

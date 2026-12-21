@@ -105,7 +105,7 @@ export function ConnectionGrantsPanel() {
                 <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{group.name}</span>
                 <Button type="button" variant="ghost" size="sm" className="max-sm:min-h-11"
                   aria-label={t("connectionGrantRevokeLabel", { name: group.name })}
-                  onClick={() => { save.reset(); setAction({ group, revoke: true }); }}>{t("bookRevoke")}</Button>
+                  onClick={() => { save.reset(); setAction({ group, revoke: true }); }}>{t("revokeAccess")}</Button>
               </li>
             );
           })}
@@ -116,12 +116,12 @@ export function ConnectionGrantsPanel() {
         <ConnectionPreview />
       </div>
       {action && (
-        <ConfirmDialog open destructive={action.revoke} title={t(action.revoke ? "bookRevoke" : "connectionGrantAdd")}
+        <ConfirmDialog open destructive={action.revoke} title={t(action.revoke ? "revokeAccess" : "connectionGrantAdd")}
           description={t(action.revoke ? "connectionGrantRevokeConfirm" : "connectionGrantAddConfirm", {
             source: sources.data?.list.find((item) => item.id === source)?.name ?? "",
             target: action.group.name,
           })}
-          cancelLabel={t("cancel")} confirmLabel={t(action.revoke ? "bookRevoke" : "connectionGrantAdd")}
+          cancelLabel={t("cancel")} confirmLabel={t(action.revoke ? "revokeAccess" : "connectionGrantAdd")}
           loading={save.isPending} error={save.isError ? t("operationFailed") : undefined}
           onConfirm={() => save.mutate(action)} onOpenChange={(open) => { if (!open) setAction(undefined); }} />
       )}

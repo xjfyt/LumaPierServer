@@ -90,7 +90,8 @@ async function initialize(page) {
     await code.fill(otp.generate());
     await button(page, "验证并登录").click();
   }
-  await page.waitForURL("**/#/overview");
+  await page.waitForURL("**/#/peers");
+  await page.locator('nav a[href="#/peers"][aria-current="page"]').waitFor();
   if (process.env.LUMAPIER_QA_REQUIRE_TOTP !== "1") {
     const reminder = page.getByText(/二次验证为可选项/);
     await reminder.waitFor();
@@ -98,6 +99,8 @@ async function initialize(page) {
     await reminder.waitFor({ state: "hidden" });
     console.log("PASS  fresh administrator entered the console without enrolling in 2FA");
   }
+  await page.locator('nav a[href="#/overview"]').click();
+  await page.waitForURL("**/#/overview");
   await page.getByText("客户端接入", { exact: true }).waitFor();
   const { data: config } = await (await setupConfig).json();
   if (config.id_server?.trim() && config.key?.trim() && config.mobile_config_text) {
@@ -338,6 +341,8 @@ async function verifyMember(browser, delegated) {
     }
     assert.equal(await page.locator('nav a[href="#/admin-roles"]').count(), 0);
   } else {
+    await page.waitForURL("**/#/my/peer");
+    await page.locator('nav a[href="#/my/peer"][aria-current="page"]').waitFor();
     const [response] = await Promise.all([
       page.waitForResponse((r) => new URL(r.url()).pathname === "/api/admin/my/peer/accessible/list"),
       page.getByRole("link", { name: "可连接设备" }).click(),

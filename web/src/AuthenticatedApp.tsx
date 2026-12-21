@@ -27,7 +27,6 @@ import {
 } from "./lib/access";
 
 // Keep every role's landing page available without a second route request.
-const AddressBookPage = lazy(() => import("./pages/AddressBookPage").then((m) => ({ default: m.AddressBookPage })));
 const BlocklistPage = lazy(() => import("./pages/BlocklistPage").then((m) => ({ default: m.BlocklistPage })));
 const ConsoleAuditRetention = lazy(() => import("./pages/ConsoleAuditRetention").then((m) => ({ default: m.ConsoleAuditRetention })));
 const DiagnosticsPage = lazy(() => import("./pages/DiagnosticsPage").then((m) => ({ default: m.DiagnosticsPage })));
@@ -145,7 +144,6 @@ function AuthenticatedRoutes() {
         <Route path="/control-roles" element={<RolesPage key="control" kind="control" />} />
         <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/my" element={<MyProfilePage />} />
-        <Route path="/my/address_book" element={<AddressBookPage />} />
         <Route path="/messages" element={<MessageCenterPage />} />
         <Route
           path="/notification-routing"
@@ -168,7 +166,7 @@ function AuthenticatedRoutes() {
           path="/oauth/bind/:code"
           element={<Navigate to="/my#login-methods" replace />}
         />
-        {ALL_RESOURCES.filter((resource) => resource.name !== "my_address_book").map((resource) => (
+        {ALL_RESOURCES.map((resource) => (
           <Route
             key={resource.name}
             path={resourcePath(resource)}

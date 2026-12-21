@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   authenticatedHome,
   canAccessConsolePath,
+  destinationAfterLogin,
   hasAdminAccess,
   restrictedConsoleRole,
 } from "./access";
@@ -14,8 +15,30 @@ describe("console access", () => {
   });
 
   it("uses a role-appropriate landing page", () => {
-    expect(authenticatedHome(true)).toBe("/overview");
-    expect(authenticatedHome(false)).toBe("/my");
+    expect(authenticatedHome(true)).toBe("/peers");
+    expect(authenticatedHome(false)).toBe("/my/peer");
+    expect(destinationAfterLogin(["*"], "/")).toBe("/peers");
+    expect(destinationAfterLogin(["MyPeer"])).toBe("/my/peer");
+    expect(destinationAfterLogin(["AuditReader"], "/my/peer")).toBe("/console-audit");
+    expect(destinationAfterLogin(["DeviceGroupOperator"], "/my")).toBe("/peers");
+    expect(destinationAfterLogin(["ScopedAdministrator"])).toBe("/delegated-admin");
+  });
+
+  it("restores allowed links including OAuth, without expanding the account scope", () => {
+    expect(destinationAfterLogin(["*"], "/overview")).toBe("/overview");
+    expect(destinationAfterLogin(["MyPeer"], "/oauth/action")).toBe("/oauth/action");
+    expect(destinationAfterLogin(["AuditReader", "DeviceGroupOperator"], "/peers?view=wall")).toBe("/peers?view=wall");
+    expect(destinationAfterLogin(["MyPeer"], "/peers?view=wall")).toBe("/my/peer");
+    expect(destinationAfterLogin(["*"], "//example.com")).toBe("/peers");
+  });
+
+  it("sends retired inventory URLs back to a role-appropriate device list", () => {
+    for (const path of ["/address_book", "/tags", "/my/tag", "/my/address_book?tag=2",
+      "/address_book_collection", "/my/address_book_collection_rule/"]) {
+      expect(destinationAfterLogin(["*"], path)).toBe("/peers");
+      expect(destinationAfterLogin(["MyPeer"], path)).toBe("/my/peer");
+    }
+    expect(destinationAfterLogin(["MyPeer"], "/my/shareRecord")).toBe("/my/shareRecord");
   });
 
   it("keeps standard users in personal and messaging routes", () => {

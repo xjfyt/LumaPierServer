@@ -211,8 +211,8 @@ export function BlocklistPage() {
         )}
         {rules.length > pageSize && (
           <div className="flex justify-end gap-2 border-t border-kumo-line p-4">
-            <Button size="sm" variant="secondary" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t("bookPrevious")}</Button>
-            <Button size="sm" variant="secondary" disabled={(currentPage + 1) * pageSize >= rules.length} onClick={() => setPage(currentPage + 1)}>{t("bookNext")}</Button>
+            <Button size="sm" variant="secondary" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t("consolePreviousPage")}</Button>
+            <Button size="sm" variant="secondary" disabled={(currentPage + 1) * pageSize >= rules.length} onClick={() => setPage(currentPage + 1)}>{t("consoleNextPage")}</Button>
           </div>
         )}
       </section>

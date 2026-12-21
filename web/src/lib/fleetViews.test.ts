@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { FilterDef } from "../resource/types";
 import {
   FLEET_NAME_LIMIT, FLEET_VIEW_LIMIT, fleetStorageKey, initialDeviceMode, inspections,
-  parseFleetViews, validFleetFilters,
+  parseFleetViews, recentDevicesFirst, toggleRecentDevices, validFleetFilters,
 } from "./fleetViews";
 
 const fields: FilterDef[] = [
@@ -24,10 +24,21 @@ it("opens watch links only where stars are available and keeps the member wall d
   expect(initialDeviceMode("peers", "watch", true)).toBe("watch");
   expect(initialDeviceMode("peers", "watch", false)).toBe("table");
   expect(initialDeviceMode("peers", "wall", true)).toBe("wall");
+  expect(initialDeviceMode("my_peer", null, false)).toBe("wall");
+  expect(initialDeviceMode("my_peer", "table", false)).toBe("table");
   expect(initialDeviceMode("accessible_peer", null, false)).toBe("wall");
   for (const resource of ["my_peer", "users", "accessible_peer"]) {
     expect(initialDeviceMode(resource, "watch", true)).toBe("table");
   }
+});
+
+it("sorts the whole result by most recent heartbeat without widening current filters", () => {
+  const filters = { alias: "Lab", online: "true", group_id: "4", inspection: "ungrouped" };
+  const sorted = toggleRecentDevices({ ...filters, order_by: "id" });
+  expect(recentDevicesFirst(sorted)).toBe(true);
+  expect(sorted).toEqual({ ...filters, order_by: "last_online_time", order: "desc" });
+  expect(toggleRecentDevices(sorted)).toEqual(filters);
+  expect(recentDevicesFirst(sorted)).toBe(true);
 });
 
 it("restores exact matches and inspection intersections, never watch membership or credentials", () => {

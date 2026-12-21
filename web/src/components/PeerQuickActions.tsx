@@ -1,123 +1,121 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { Browser, Desktop } from "@phosphor-icons/react";
 import { Button } from "@cloudflare/kumo/components/button";
-import { apiPost, ApiError } from "../lib/api";
-import {
-  openWebClientPeer,
-  rustdeskNativeUri,
-} from "../lib/rustdeskLinks";
-type PeerActionScope = "admin" | "my";
+import { apiPost } from "../lib/api";
+import { currentUserQueryKey, getAuthSessionId, mustChangePassword } from "../lib/auth";
+import { devicePresence } from "../lib/devicePresence";
+import { DevicePreferenceButton } from "./DevicePreferences";
+import { type CurrentAccount, lumaPierNativeUri, openWebClientPeer, validConsolePeerId } from "../lib/rustdeskLinks";
 
-function openNativeClient(peerId: string) {
-  const a = document.createElement("a");
-  a.href = rustdeskNativeUri(peerId);
-  a.rel = "noreferrer";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+export type PeerActionScope = "admin" | "my" | "accessible";
+
+function unavailable(row: Record<string, unknown>, scope: PeerActionScope) {
+  if (!validConsolePeerId(row.id)) return "remoteInvalidId";
+  // The grants endpoint already filters disabled devices and omits status and row_id.
+  if (row.status !== 1 && !(scope === "accessible" && row.status === undefined)) {
+    return row.status === 2 ? "remoteDisabled" : "remoteUnknownState";
+  }
+  const presence = devicePresence(row.last_online_time, row.as_of);
+  if (presence === "offline") return "remoteOffline";
+  if (presence === "noHeartbeat") return "remoteUnknownState";
 }
 
-export function PeerQuickActions({
-  peerId,
-  rowId,
-  scope = "my",
-  showAddressBook = true,
-}: {
-  peerId: string;
-  rowId?: number;
-  scope?: PeerActionScope;
-  showAddressBook?: boolean;
+export function PeerQuickActions({ row, scope, details = false }: {
+  row: Record<string, unknown>;
+  scope: PeerActionScope;
+  details?: boolean;
 }) {
   const { t } = useTranslation();
+  const hint = useId();
   const [message, setMessage] = useState("");
-  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [openingWebClient, setOpeningWebClient] = useState(false);
-  const peerBase = scope === "admin" ? "/api/admin/peer" : "/api/admin/my/peer";
+  const [opening, setOpening] = useState(false);
+  const peerId = String(row.id ?? "");
+  const device = [row.alias || row.hostname, peerId].filter(Boolean).join(" · ");
+  const rowId = scope !== "accessible" && typeof row.row_id === "number"
+    && Number.isSafeInteger(row.row_id) && row.row_id > 0 ? row.row_id : undefined;
+  const reason = unavailable(row, scope);
+  const client = useQueryClient();
+  const session = getAuthSessionId();
+  const currentAccount = () => client.getQueryData<CurrentAccount>(currentUserQueryKey(session));
+  const native = session && rowId && lumaPierNativeUri(row, currentAccount());
 
-  const addToAddressBook = async () => {
-    if (!rowId) {
-      setMessage(t("missingPeerRow"));
-      return;
-    }
-    setLoading(true);
-    setMessage("");
-    try {
-      await apiPost("/api/admin/my/address_book/batchCreateFromPeers", {
-        collection_id: 0,
-        peer_ids: [rowId],
-        tags: [],
-      });
-      setMessage(t("addedToAddressBook"));
-    } catch (err) {
-      const ae = err as ApiError;
-      setMessage(ae.message || t("operationFailed"));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const requestSysinfoRefresh = async () => {
-    if (!rowId) {
-      setMessage(t("missingPeerRow"));
-      return;
-    }
+  async function requestRefresh() {
+    if (!rowId || refreshing) return;
     setRefreshing(true);
     setMessage("");
     try {
-      await apiPost(`${peerBase}/sysinfo-refresh`, { row_id: rowId });
+      const base = scope === "admin" ? "/api/admin/peer" : "/api/admin/my/peer";
+      await apiPost(base + "/sysinfo-refresh", { row_id: rowId });
       setMessage(t("refreshDeviceInfoSent"));
-    } catch (err) {
-      const ae = err as ApiError;
-      setMessage(ae.message || t("operationFailed"));
+    } catch {
+      setMessage(t("operationFailed"));
     } finally {
       setRefreshing(false);
     }
-  };
+  }
 
-  const openWebClient = async () => {
-    setOpeningWebClient(true);
-    try {
-      await openWebClientPeer(peerId);
-    } finally {
-      setOpeningWebClient(false);
+  async function launchWeb() {
+    if (reason || opening) return;
+    if (getAuthSessionId() !== session) {
+      setMessage(t("remoteLaunchFailed"));
+      return;
     }
-  };
+    setOpening(true);
+    setMessage("");
+    try {
+      await openWebClientPeer(peerId, undefined, rowId);
+    } catch {
+      setMessage(t("remoteLaunchFailed"));
+    } finally {
+      setOpening(false);
+    }
+  }
 
-  if (!peerId) return null;
+  function launchNative() {
+    if (reason || !native) return;
+    if (getAuthSessionId() !== session || mustChangePassword() || native !== lumaPierNativeUri(row, currentAccount())) {
+      setMessage(t("remoteLaunchFailed"));
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = native;
+    link.rel = "noreferrer";
+    link.click();
+    setMessage(t("remoteNativeHint"));
+  }
 
+  const info = reason ? t(reason) : message;
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <Button size="sm" variant="ghost" onClick={() => openNativeClient(peerId)}>
-        {t("client")}
+    <div role="group" aria-label={t("quickActions") + " · " + device}
+      className="peer-quick-actions flex flex-wrap content-start items-center gap-1.5">
+      <Button type="button" size="sm" variant="primary" className="min-h-9 min-w-fit flex-1 justify-center max-sm:min-h-11"
+        disabled={!!reason || opening} aria-busy={opening}
+        aria-label={t("remoteWeb") + " · " + device} aria-describedby={info ? hint : undefined}
+        onClick={() => void launchWeb()}>
+        <Browser size={16} aria-hidden />{t("remoteWeb")}
       </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={openingWebClient}
-        onClick={() => void openWebClient()}
-      >
-        {t("webClient")}
-      </Button>
-      {showAddressBook && (
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={loading}
-          onClick={addToAddressBook}
-        >
-          {t("addToAddressBook")}
+      {native && (
+        <Button type="button" size="sm" variant="secondary" className="min-h-9 min-w-fit flex-1 justify-center max-sm:min-h-11"
+          disabled={!!reason || opening} title={reason || opening ? undefined : t("remoteNativeHint")}
+          aria-label={t("remoteNative") + " · " + device} aria-describedby={info ? hint : undefined}
+          onClick={launchNative}>
+          <Desktop size={16} aria-hidden />{t("remoteNative")}
         </Button>
       )}
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={refreshing}
-        onClick={requestSysinfoRefresh}
-      >
-        {t("refreshDeviceInfo")}
-      </Button>
-      {message && <span className="text-xs text-kumo-subtle">{message}</span>}
+      {!details && scope === "my" && rowId && row.status === 1 && (
+        <DevicePreferenceButton key={rowId} row={row} />
+      )}
+      {details && rowId && (
+        <Button type="button" size="sm" variant="ghost" className="min-h-9 max-sm:min-h-11"
+          disabled={refreshing} aria-busy={refreshing} onClick={() => void requestRefresh()}>
+          {t("refreshDeviceInfo")}
+        </Button>
+      )}
+      {info && <span id={hint} role="status"
+        className="w-full min-w-full whitespace-normal text-xs leading-5 text-kumo-subtle">{info}</span>}
     </div>
   );
 }

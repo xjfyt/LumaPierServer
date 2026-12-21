@@ -12,10 +12,11 @@ import "./DeviceStatusWall.css";
 
 const pageFilters = ["all", "online", "offline", "noHeartbeat"] as const;
 
-export function DeviceStatusWall({ rows, renderIdentity, renderWatch, updatedAt, timeZone }: {
+export function DeviceStatusWall({ rows, renderIdentity, renderWatch, renderRemote, updatedAt, timeZone }: {
   rows: Record<string, unknown>[];
   renderIdentity?: ColumnDef["render"];
   renderWatch?: ColumnDef["render"];
+  renderRemote?: ColumnDef["render"];
   updatedAt: number;
   timeZone?: string;
 }) {
@@ -129,6 +130,7 @@ export function DeviceStatusWall({ rows, renderIdentity, renderWatch, updatedAt,
                 </span>
                 {heartbeat}
               </p>
+              {renderRemote && <div className="mt-3">{renderRemote(row, t)}</div>}
             </li>
           );
         })}

@@ -5,7 +5,7 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Table } from "@cloudflare/kumo/components/table";
 import {
-  AddressBook, ArrowClockwise, ArrowRight, ArrowUpRight, Clock, Desktop,
+  ArrowClockwise, ArrowRight, ArrowUpRight, Clock, ClockClockwise, Desktop,
   FolderOpen, MonitorPlay, PlugsConnected, Plus, ShareNetwork, SignIn, Users, X,
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
@@ -38,7 +38,6 @@ interface Overview {
     users: number;
     admins: number;
     active_connections: number;
-    address_books: number;
     share_records: number;
     login_logs: number;
     audit_connections: number;
@@ -238,7 +237,7 @@ function OverviewMetrics({ data, auditTimeZone }: { data: Overview; auditTimeZon
 function ResourceTotals({ totals }: { totals: Overview["totals"] }) {
   const { t, i18n } = useTranslation();
   const items = [
-    ["addressBook", totals.address_books, "/address_book", AddressBook],
+    ["auditConn", totals.audit_connections, "/audit_conn", ClockClockwise],
     ["shareRecords", totals.share_records, "/share_record", ShareNetwork],
     ["loginLogs", totals.login_logs, "/login_log", SignIn],
     ["auditFile", totals.audit_files, "/audit_file", FolderOpen],
