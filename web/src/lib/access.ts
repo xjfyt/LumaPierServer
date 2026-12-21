@@ -19,7 +19,7 @@ export function restrictedConsoleRole(
 }
 
 export function authenticatedHome(isAdmin: boolean, role?: RestrictedConsoleRole): string {
-  if (isAdmin) return "/peers";
+  if (isAdmin) return "/overview";
   if (role === "audit") return "/console-audit";
   if (role === "devices") return "/peers";
   if (role === "delegated") return "/delegated-admin";

@@ -69,8 +69,6 @@ async function initialize(page) {
   await field(page, "用户名").fill(admin.name);
   await field(page, "密码").fill(admin.password);
   await field(page, "确认密码").fill(admin.password);
-  const setupConfig = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === "/api/admin/config/deployment", { timeout: 90_000 });
   await button(page, "创建管理员").click();
   const setup = button(page, "设置 2FA");
   await setup.or(page.locator("#main-content")).first().waitFor();
@@ -90,8 +88,21 @@ async function initialize(page) {
     await code.fill(otp.generate());
     await button(page, "验证并登录").click();
   }
-  await page.waitForURL("**/#/peers");
-  await page.locator('nav a[href="#/peers"][aria-current="page"]').waitFor();
+  await page.waitForURL("**/#/overview");
+  // The workspace shortcuts are another navigation landmark with overlapping links.
+  const navigation = page.getByRole("navigation", { name: "主导航", exact: true });
+  await navigation.locator('a[href="#/overview"][aria-current="page"]').waitFor();
+  await page.getByRole("heading", { name: "管理工作台", exact: true, level: 1 }).waitFor();
+  for (const path of ["peers", "active_connection", "device-admission", "users", "groups", "admin-roles"]) {
+    assert.ok(await navigation.locator(`a[href="#/${path}"]`).isVisible(), path);
+  }
+  const deployments = button(navigation, "策略与部署");
+  assert.equal(await deployments.getAttribute("aria-expanded"), "false");
+  await deployments.click();
+  const history = navigation.locator('a[href="#/deployment_tokens/events"]');
+  await history.waitFor();
+  await deployments.click();
+  await history.waitFor({ state: "hidden" });
   if (process.env.LUMAPIER_QA_REQUIRE_TOTP !== "1") {
     const reminder = page.getByText(/二次验证为可选项/);
     await reminder.waitFor();
@@ -99,10 +110,11 @@ async function initialize(page) {
     await reminder.waitFor({ state: "hidden" });
     console.log("PASS  fresh administrator entered the console without enrolling in 2FA");
   }
-  await page.locator('nav a[href="#/overview"]').click();
-  await page.waitForURL("**/#/overview");
-  await page.getByText("客户端接入", { exact: true }).waitFor();
-  const { data: config } = await (await setupConfig).json();
+  const [setupConfig] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/admin/config/deployment"),
+    button(page, "客户端接入").click(),
+  ]);
+  const { data: config } = await setupConfig.json();
   if (config.id_server?.trim() && config.key?.trim() && config.mobile_config_text) {
     const image = page.getByRole("img", { name: "RustDesk 移动端服务端配置二维码" });
     await image.waitFor();
@@ -110,7 +122,9 @@ async function initialize(page) {
     assert.equal(await image.evaluate((img) => img.src.startsWith("data:image/png;") && img.naturalWidth === 384), true);
     console.log("PASS  mobile setup QR rendered locally");
   }
-  console.log("PASS  administrator setup and welcome");
+  await button(dialog(page), "关闭").click();
+  await dialog(page).waitFor({ state: "hidden" });
+  console.log("PASS  management hub, administrator navigation and client setup");
 }
 
 async function verifyOverview(page) {
@@ -343,6 +357,7 @@ async function verifyMember(browser, delegated) {
   } else {
     await page.waitForURL("**/#/my/peer");
     await page.locator('nav a[href="#/my/peer"][aria-current="page"]').waitFor();
+    assert.equal(await page.locator('nav a[href="#/overview"], nav a[href="#/users"], nav a[href="#/peers"]').count(), 0);
     const [response] = await Promise.all([
       page.waitForResponse((r) => new URL(r.url()).pathname === "/api/admin/my/peer/accessible/list"),
       page.getByRole("link", { name: "可连接设备" }).click(),

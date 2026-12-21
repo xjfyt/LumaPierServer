@@ -26,6 +26,7 @@ import { apiGet } from "../lib/api";
 import { getAuthSessionId } from "../lib/auth";
 import { formatDateTime } from "../lib/dateFormat";
 import { overviewStart } from "../lib/overviewStart";
+import { AccountBreakdown, AttentionQueue, ManagementShortcuts, type ManagementTotals } from "./ManagementHub";
 import "./OverviewPage.css";
 
 interface Overview {
@@ -34,9 +35,7 @@ interface Overview {
   version: string;
   start_time: string;
   uptime_seconds: number;
-  totals: FleetTotals & {
-    users: number;
-    admins: number;
+  totals: FleetTotals & ManagementTotals & {
     active_connections: number;
     share_records: number;
     login_logs: number;
@@ -93,12 +92,12 @@ export function OverviewPage() {
   const deployment = useQuery({
     queryKey: ["welcome-configuration", session],
     queryFn: ({ signal }) => apiGet<ClientConfiguration>("/api/admin/config/deployment", undefined, signal),
-    enabled: firstDevice || open,
+    enabled: open,
     gcTime: 0,
   });
   const refresh = () => {
     void overview.refetch();
-    if (firstDevice || open) {
+    if (open) {
       void deployment.refetch();
       void cache.invalidateQueries({ queryKey: ["client-bundle", session] });
     }
@@ -121,7 +120,8 @@ export function OverviewPage() {
       <ClientBundleDownloads />
     </WelcomeConfiguration>
   );
-  const mismatch = !validActivityDays(data.activity) || data.activity.length !== range;
+  const activity = validActivityDays(data.activity) ? data.activity : undefined;
+  const mismatch = activity?.length !== range;
   return (
     <div className="ops-overview">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -141,39 +141,45 @@ export function OverviewPage() {
             onClick={refresh} title={t("refresh")} aria-label={t("refresh")}>
             <ArrowClockwise size={17} aria-hidden className={overview.isFetching ? "motion-safe:animate-spin" : ""} />
           </Button>
-          {!firstDevice && (
-            <Dialog.Root open={open} onOpenChange={setOpen}>
-              <Dialog.Trigger render={<Button variant="primary" />}>
-                <Plus size={17} weight="bold" aria-hidden />{t("clientConnection")}
-              </Dialog.Trigger>
-              <Dialog className={`${resourceFormDialogPanelClass} ops-setup`}>
-                <Dialog.Title className="sr-only">{t("clientConnection")}</Dialog.Title>
-                <div className="min-h-0 overflow-auto overscroll-contain">{clientSetup}</div>
-                <div className="flex shrink-0 justify-end gap-2 border-t border-kumo-line p-3">
-                  <Button variant="secondary" onClick={refresh} disabled={deployment.isFetching || overview.isFetching}>
-                    <ArrowClockwise size={16} aria-hidden />{t("refresh")}
-                  </Button>
-                  <Dialog.Close render={<Button variant="primary" />}><X size={15} aria-hidden />{t("close")}</Dialog.Close>
-                </div>
-              </Dialog>
-            </Dialog.Root>
-          )}
+          <InviteUser />
+          <Dialog.Root open={open} onOpenChange={setOpen}>
+            <Dialog.Trigger render={<Button variant="primary" />}>
+              <Plus size={17} weight="bold" aria-hidden />{t("clientConnection")}
+            </Dialog.Trigger>
+            <Dialog className={`${resourceFormDialogPanelClass} ops-setup`}>
+              <Dialog.Title className="sr-only">{t("clientConnection")}</Dialog.Title>
+              <div className="min-h-0 overflow-auto overscroll-contain">{clientSetup}</div>
+              <div className="flex shrink-0 justify-end gap-2 border-t border-kumo-line p-3">
+                <Button variant="secondary" onClick={refresh} disabled={deployment.isFetching || overview.isFetching}>
+                  <ArrowClockwise size={16} aria-hidden />{t("refresh")}
+                </Button>
+                <Dialog.Close render={<Button variant="primary" />}><X size={15} aria-hidden />{t("close")}</Dialog.Close>
+              </div>
+            </Dialog>
+          </Dialog.Root>
         </div>
       </header>
       {overview.error && (
         <InlineMessage tone="error">{t(mismatch ? "opsRangeFailed" : "overviewStale")} {overview.error.message}</InlineMessage>
       )}
-      {firstDevice && <>
-        {clientSetup}
-        <section className="admin-surface flex flex-wrap items-center justify-between gap-3 border border-kumo-line px-5 py-4">
+      {firstDevice && (
+        <section className="admin-surface flex flex-wrap items-center justify-between gap-3 border border-kumo-line px-5 py-3">
           <p className="max-w-3xl text-sm leading-6 text-kumo-subtle">{t("firstDeviceHint")}</p>
-          <div className="flex flex-wrap items-center gap-3">
-            <Link to="/diagnostics" className="ops-link">{t("diagnostics")}</Link>
-            <InviteUser />
-          </div>
+          <Link to="/diagnostics" className="ops-link">{t("diagnostics")}<ArrowRight size={14} aria-hidden /></Link>
         </section>
-      </>}
+      )}
       <OverviewMetrics data={data} auditTimeZone={auditTimeZone} />
+      <ManagementShortcuts />
+      <div className="ops-columns">
+        <div className="ops-stack ops-feed">
+          <RecentActivity data={data} timeZone={auditTimeZone ?? "UTC"} />
+          <ResourceTotals totals={data.totals} />
+        </div>
+        <div className="ops-stack content-start">
+          <AttentionQueue totals={data.totals} auditDay={activity?.at(-1)?.day} />
+          <AccountBreakdown totals={data.totals} />
+        </div>
+      </div>
       <div className="ops-columns">
         <ActivityTrend days={data.activity} auditTimeZone={auditTimeZone}
           pending={overview.isPlaceholderData} range={range} changeRange={(next) => {
@@ -183,14 +189,8 @@ export function OverviewPage() {
         <FleetPresence totals={data.totals} />
       </div>
       <div className="ops-columns items-start">
-        <div className="ops-stack">
-          <RecentActivity data={data} timeZone={auditTimeZone ?? "UTC"} />
-          <ResourceTotals totals={data.totals} />
-        </div>
-        <div className="ops-stack">
-          <FleetChecks totals={data.totals} />
-          <Platforms data={data} />
-        </div>
+        <Platforms data={data} />
+        <FleetChecks totals={data.totals} />
       </div>
       <footer className="flex flex-wrap justify-between gap-2 text-xs tabular-nums text-kumo-subtle">
         <Link to="/diagnostics" className="ops-link">{t("consoleVersion")} {data.version}<ArrowUpRight size={14} aria-hidden /></Link>
@@ -209,22 +209,22 @@ function OverviewMetrics({ data, auditTimeZone }: { data: Overview; auditTimeZon
   const items = [
     ["opsDeviceCount", totals.devices, "/peers", Desktop, "blue",
       t("opsOnlineDevices", { count: totals.online_devices })],
+    ["opsUsers", totals.users, "/users", Users, "amber", t("adminCount", { count: totals.admins })],
     ["activeConnections", totals.active_connections, "/active_connection", PlugsConnected, "teal",
       `${t("auditConn")} · ${totals.audit_connections.toLocaleString(i18n.language)}`],
     ["opsSessions", today?.sessions, today && auditTimeZone ? `/audit_conn?from=${today.day}&to=${today.day}` : "/audit_conn",
       MonitorPlay, "violet", yesterday ? t("opsYesterday", { value: yesterday.sessions.toLocaleString(i18n.language) }) : "—"],
-    ["opsUsers", totals.users, "/users", Users, "amber", t("adminCount", { count: totals.admins })],
   ] as const;
   return (
     <div className="ops-metrics">
       {items.map(([label, value, to, Icon, color, hint]) => (
         <Link key={label} className="admin-surface ops-metric" to={to}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="ops-icon" data-color={color}><Icon size={22} weight="duotone" aria-hidden /></span>
-            <ArrowUpRight className="ops-arrow" size={16} aria-hidden />
+          <div className="flex items-center gap-2">
+            <span className="ops-icon" data-color={color}><Icon size={20} weight="duotone" aria-hidden /></span>
+            <h2 className="flex-1 text-sm font-medium text-kumo-subtle">{t(label)}</h2>
+            <ArrowUpRight className="ops-arrow shrink-0" size={16} aria-hidden />
           </div>
-          <h2 className="mt-3 text-sm font-medium text-kumo-subtle">{t(label)}</h2>
-          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
             <strong>{value?.toLocaleString(i18n.language) ?? "—"}</strong>
             <span className="text-xs text-kumo-subtle">{hint}</span>
           </div>
@@ -298,6 +298,7 @@ function RecentActivity({ data, timeZone }: { data: Overview; timeZone: string }
 
 function RecentLoginTable({ rows, timeZone }: { rows: Overview["recent_logins"]; timeZone: string }) {
   const { t } = useTranslation();
+  if (!rows.length) return <TableState tone="empty">{t("noData")}</TableState>;
   return (
     <TableScrollRegion label={t("loginLogs")} className="ops-recent [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
       <Table>
@@ -326,7 +327,6 @@ function RecentLoginTable({ rows, timeZone }: { rows: Overview["recent_logins"];
           ))}
         </Table.Body>
       </Table>
-      {rows.length === 0 && <TableState tone="empty">{t("noData")}</TableState>}
     </TableScrollRegion>
   );
 }
@@ -344,6 +344,7 @@ function RecentDevice({ id, name, field }: { id: string; name?: string; field: "
 
 function RecentConnectionTable({ rows, timeZone }: { rows: Overview["recent_connections"]; timeZone: string }) {
   const { t } = useTranslation();
+  if (!rows.length) return <TableState tone="empty">{t("noData")}</TableState>;
   return (
     <TableScrollRegion label={t("auditConn")} className="ops-recent [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
       <Table>
@@ -374,7 +375,6 @@ function RecentConnectionTable({ rows, timeZone }: { rows: Overview["recent_conn
           ))}
         </Table.Body>
       </Table>
-      {rows.length === 0 && <TableState tone="empty">{t("noData")}</TableState>}
     </TableScrollRegion>
   );
 }

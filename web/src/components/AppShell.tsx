@@ -41,7 +41,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { clearToken, getAuthSessionId } from "../lib/auth";
-import { canAccessConsolePath, restrictedConsoleRole } from "../lib/access";
+import { canAccessConsolePath, restrictedConsoleRole, type RestrictedConsoleRole } from "../lib/access";
 import { AppTitle, useAppBranding } from "../lib/adminTitle";
 import { storagePath } from "../lib/storageProfiles";
 import { getMode, setMode } from "../lib/theme";
@@ -64,6 +64,7 @@ const NAV_ICONS: Record<string, IconType> = {
   deviceAccess: Desktop,
   auditRecords: ClockCounterClockwise,
   orgAccounts: UsersThree,
+  operationsSecurity: ShieldCheck,
   systemOps: GearSix,
   policyDeployment: SlidersHorizontal,
   mySpace: User,
@@ -82,6 +83,7 @@ const NAV_ICONS: Record<string, IconType> = {
   controlRoles: SlidersHorizontal,
   deviceGroups: HardDrives,
   deploymentTokens: Ticket,
+  deploymentEvents: ClockCounterClockwise,
   strategies: SlidersHorizontal,
   strategyAssignments: Rows,
   devices: Monitor,
@@ -127,23 +129,25 @@ const myItem = (key: string): NavItem => {
   return { to: resource ? resourcePath(resource) : `/${key}`, key };
 };
 
-const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
+// Placement and permission checks are independent. The same visible routes
+// feed the keyboard palette, breadcrumbs and both navigation layouts.
+const navSections = (isAdmin: boolean): { key: string; items: NavItem[] }[] => [
   {
     key: "workspace",
-    items: [
-      adminItem("devices"),
+    items: isAdmin ? [
+      { to: "/overview", key: "overview" },
+      adminItem("activeConnections"),
+      { to: "/device-admission", key: "deviceAdmission" },
+    ] : [
       myItem("myPeers"),
       myItem("accessibleDevices"),
-      { to: "/overview", key: "overview" },
     ],
   },
   {
     key: "deviceAccess",
     items: [
+      adminItem("devices"),
       adminItem("deviceGroups"),
-      adminItem("activeConnections"),
-      { to: "/device-admission", key: "deviceAdmission" },
-      { to: "/blocklist", key: "blocklistTitle" },
       adminItem("shareRecords"),
     ],
   },
@@ -155,7 +159,15 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
       adminItem("groups"),
       { to: "/admin-roles", key: "adminRoles" },
       { to: "/control-roles", key: "controlRoles" },
-      adminItem("oauth"),
+    ],
+  },
+  {
+    key: "operationsSecurity",
+    items: [
+      { to: "/diagnostics", key: "diagnostics" },
+      { to: "/blocklist", key: "blocklistTitle" },
+      { to: "/serverCmd", key: "serverCommands" },
+      { to: "/geo-routing", key: "geoRouting" },
       adminItem("userTokens"),
     ],
   },
@@ -173,7 +185,8 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
   {
     key: "policyDeployment",
     items: [
-      adminItem("deploymentTokens"),
+      { ...adminItem("deploymentTokens"), end: true },
+      adminItem("deploymentEvents"),
       adminItem("strategies"),
       adminItem("strategyAssignments"),
     ],
@@ -182,20 +195,10 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
     key: "systemOps",
     items: [
       { to: "/settings", key: "systemSettings" },
-      { to: "/diagnostics", key: "diagnostics" },
+      adminItem("oauth"),
       { to: storagePath, key: "storageConfiguration" },
-      { to: "/serverCmd", key: "serverCommands" },
-      { to: "/geo-routing", key: "geoRouting" },
       { to: "/webclient-settings", key: "webClientSettings" },
       { to: "/self-signed-client", key: "selfSignedClients", feature: "self_signed_client" },
-    ],
-  },
-  {
-    key: "mySpace",
-    items: [
-      { to: "/my", key: "myInfo", end: true },
-      myItem("myShareRecords"),
-      myItem("myLoginLogs"),
     ],
   },
   {
@@ -213,6 +216,15 @@ const NAV_SECTIONS: { key: string; items: NavItem[] }[] = [
       { to: "/developer/openapi", key: "developerOpenapi" },
     ],
   },
+  {
+    key: "mySpace",
+    items: [
+      { to: "/my", key: "myInfo", end: true },
+      ...(isAdmin ? [myItem("myPeers")] : []),
+      myItem("myShareRecords"),
+      myItem("myLoginLogs"),
+    ],
+  },
 ];
 
 const isItemActive = (pathname: string, item: NavItem) => {
@@ -222,6 +234,11 @@ const isItemActive = (pathname: string, item: NavItem) => {
 
 const MOBILE_QUERY = "(max-width: 767px)";
 const TOTP_REMINDER_SKIP_KEY = "admin-totp-reminder-skip-session";
+const RESTRICTED_ROLE_LABEL: Record<RestrictedConsoleRole, string> = {
+  audit: "consoleRoleAuditReader",
+  devices: "consoleRoleOperator",
+  delegated: "consoleRoleScopedAdministrator",
+};
 
 function MessageShortcut() {
   const { t } = useTranslation();
@@ -281,7 +298,7 @@ export function AppShell({
   const [dark, setDark] = useState(() => getMode() === "dark");
   const visibleNavSections = useMemo(
     () =>
-      NAV_SECTIONS.map((section) => ({
+      navSections(isAdmin).map((section) => ({
         ...section,
         items: section.items.filter((item) =>
           canAccessConsolePath(item.to, isAdmin, restrictedConsoleRole(routeNames, item.to)) &&
@@ -293,9 +310,11 @@ export function AppShell({
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(
     () =>
       Object.fromEntries(
-        NAV_SECTIONS.map((section) => [
+        visibleNavSections.map((section) => [
           section.key,
-          section.key === "workspace" || section.key === (isAdmin ? "deviceAccess" : "mySpace") ||
+          section.key === "workspace" || (isAdmin
+            ? ["deviceAccess", "orgAccounts"].includes(section.key)
+            : !!restrictedConsoleRole(routeNames) || section.key === "mySpace") ||
             section.items.some((item) => isItemActive(location.pathname, item)),
         ]),
       ),
@@ -381,6 +400,22 @@ export function AppShell({
     isItemActive(location.pathname, item),
   );
   const activeTitle = activeItem ? t(activeItem.key) : undefined;
+  const restricted = restrictedConsoleRole(routeNames, location.pathname);
+  const workspace = t(isAdmin ? "platformConsole" : restricted ? "scopedConsole" : "personalConsole");
+  const roleLabel = t(isAdmin ? "isAdmin" : restricted ? RESTRICTED_ROLE_LABEL[restricted] : "consoleRoleMember");
+  const account = accountName && (
+    <>
+      <span aria-hidden className="nav-avatar grid size-8 shrink-0 place-items-center rounded-full text-sm font-semibold">
+        {Array.from(accountName.trim())[0]?.toUpperCase() || <User size={17} />}
+      </span>
+      {!navCompact && (
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{accountName}</span>
+          <span className="block truncate text-xs text-kumo-subtle" title={roleLabel}>{roleLabel}</span>
+        </span>
+      )}
+    </>
+  );
 
   useEffect(() => {
     if (!activeSection) return;
@@ -390,7 +425,8 @@ export function AppShell({
   }, [location.pathname, activeSection]);
 
   return (
-    <div className="admin-shell relative flex h-full overflow-hidden bg-kumo-base text-kumo-default">
+    <div className="admin-shell relative flex h-full overflow-hidden bg-kumo-base text-kumo-default"
+      data-workspace={isAdmin ? "admin" : restricted ? "restricted" : "member"}>
       <AppTitle pageTitle={activeTitle} />
       <a
         href="#main-content"
@@ -443,8 +479,8 @@ export function AppShell({
           width: isMobile
             ? "min(280px, calc(100vw - 48px))"
             : navCompact
-              ? 68
-              : 240,
+              ? 64
+              : 224,
         }}
         aria-label={isMobile && mobileNavOpen ? t("mainNavigation") : undefined}
         aria-modal={isMobile && mobileNavOpen ? true : undefined}
@@ -453,14 +489,15 @@ export function AppShell({
       >
         <div
           className={cn(
-            "console-brand flex h-14 shrink-0 items-center gap-2.5 px-5 text-base font-semibold",
+            "console-brand flex h-16 shrink-0 items-center gap-2.5 px-4 text-base font-semibold",
             navCompact && "justify-center px-0",
           )}
         >
           <img src={logoUrl} alt={navCompact ? appTitle : ""} className="size-7 shrink-0 object-contain" />
           {!navCompact && (
-            <span className="truncate" title={appTitle}>
-              {appTitle}
+            <span className="min-w-0 leading-5" title={appTitle}>
+              <span className="block truncate">{appTitle}</span>
+              <span className="block truncate text-xs font-medium tracking-normal text-kumo-subtle">{workspace}</span>
             </span>
           )}
           {isMobile && (
@@ -470,11 +507,12 @@ export function AppShell({
           )}
         </div>
         <nav
-          className="flex-1 overflow-y-auto overscroll-contain px-2 py-3"
+          className="flex-1 overflow-y-auto overscroll-contain px-2 py-2"
           aria-label={t("mainNavigation")}
         >
           {visibleNavSections.map((section) => {
             const SectionIcon = NAV_ICONS[section.key] ?? Rows;
+            const expanded = navCompact || (openSections[section.key] ?? true);
             const sectionActive = section.items.some((item) =>
               isItemActive(location.pathname, item),
             );
@@ -487,7 +525,8 @@ export function AppShell({
                       "flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium motion-safe:transition-colors max-md:min-h-11",
                       sectionActive && "nav-section-active",
                     )}
-                    aria-expanded={openSections[section.key] ?? true}
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? `nav-${section.key}` : undefined}
                     onClick={() =>
                       setOpenSections((state) => ({
                         ...state,
@@ -501,62 +540,65 @@ export function AppShell({
                       size={14}
                       className={cn(
                         "transition-transform motion-reduce:transition-none",
-                        !(openSections[section.key] ?? true) && "-rotate-90",
+                        !expanded && "-rotate-90",
                       )}
                     />
                   </button>
                 )}
-                {(navCompact || (openSections[section.key] ?? true)) &&
-                  section.items.map((item) => (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.end}
-                      title={t(item.key)}
-                      aria-label={t(item.key)}
-                      onClick={(event) => {
-                        if (!isMobile || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                        focusWorkspaceAfterNavigation.current = location.pathname !== item.to;
-                        closeMobileNav();
-                      }}
-                      className={({ isActive }) =>
-                        cn(
-                          "admin-nav-link relative my-0.5 flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
-                          navCompact ? "justify-center" : section.key !== "workspace" && "nav-child min-h-9 pl-8",
-                          isActive && "font-semibold",
-                        )
-                      }
-                    >
-                      {({ isActive }) => {
-                        const Icon = NAV_ICONS[item.key] ?? Rows;
-                        return (
-                          <>
-                            <Icon size={18} weight={isActive ? "fill" : "regular"} />
-                            {!navCompact && (
-                              <span className="min-w-0 leading-5 [overflow-wrap:anywhere]">{t(item.key)}</span>
-                            )}
-                          </>
-                        );
-                      }}
-                    </NavLink>
-                  ))}
+                {expanded && (
+                  <div id={`nav-${section.key}`}>
+                    {section.items.map((item) => (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        end={item.end}
+                        title={t(item.key)}
+                        aria-label={t(item.key)}
+                        onClick={(event) => {
+                          if (!isMobile || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          focusWorkspaceAfterNavigation.current = location.pathname !== item.to;
+                          closeMobileNav();
+                        }}
+                        className={({ isActive }) =>
+                          cn(
+                            "admin-nav-link relative my-0.5 flex min-h-10 items-center gap-3 px-3 py-2 text-sm max-md:min-h-11",
+                            navCompact ? "justify-center" : section.key !== "workspace" && "nav-child min-h-9 pl-8",
+                            isActive && "font-semibold",
+                          )
+                        }
+                      >
+                        {({ isActive }) => {
+                          const Icon = NAV_ICONS[item.key] ?? Rows;
+                          return (
+                            <>
+                              <Icon size={18} weight={isActive ? "fill" : "regular"} />
+                              {!navCompact && (
+                                <span className="min-w-0 leading-5 [overflow-wrap:anywhere]">{t(item.key)}</span>
+                              )}
+                            </>
+                          );
+                        }}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}
         </nav>
-        {accountName && canAccessConsolePath("/my", isAdmin, restrictedConsoleRole(routeNames)) && (
-          <Link to="/my" className="nav-account" title={accountName} aria-label={`${t("myInfo")} · ${accountName}`} onClick={closeMobileNav}>
-            <span aria-hidden className="nav-avatar grid size-8 shrink-0 place-items-center rounded-full text-sm font-semibold">
-              {Array.from(accountName.trim())[0]?.toUpperCase() || <User size={17} />}
-            </span>
-            {!navCompact && <>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{accountName}</span>
-                <span className="text-xs text-kumo-subtle">{t("myInfo")}</span>
-              </span>
-              <CaretRight size={14} aria-hidden />
-            </>}
-          </Link>
+        {accountName && (
+          canAccessConsolePath("/my", isAdmin, restricted) ? (
+            <Link to="/my" className="nav-account" title={`${accountName} · ${roleLabel}`}
+              aria-label={`${t("myInfo")} · ${accountName} · ${roleLabel}`} onClick={closeMobileNav}>
+              {account}
+              {!navCompact && <CaretRight size={14} aria-hidden />}
+            </Link>
+          ) : (
+            <div className="nav-account" title={`${accountName} · ${roleLabel}`}>
+              {account}
+              {navCompact && <span className="sr-only">{accountName} · {roleLabel}</span>}
+            </div>
+          )
         )}
       </div>
 
@@ -595,7 +637,7 @@ export function AppShell({
           )}
           {activeSection && activeTitle && (
             <div className="hidden min-w-0 items-center gap-2 text-sm md:flex">
-              <span className="truncate text-kumo-subtle">{t(activeSection.key)}</span>
+              <span className="truncate text-kumo-subtle">{activeSection.key === "workspace" ? workspace : t(activeSection.key)}</span>
               <CaretRight size={13} className="shrink-0 text-slate-400" aria-hidden />
               <span className="truncate font-medium" title={activeTitle}>{activeTitle}</span>
             </div>

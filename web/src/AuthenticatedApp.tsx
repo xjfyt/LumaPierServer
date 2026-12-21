@@ -87,8 +87,9 @@ export default function AuthenticatedApp() {
 function AuthenticatedRoutes() {
   const { t } = useTranslation();
   const location = useLocation();
+  const userKey = currentUserQueryKey();
   const currentUser = useQuery({
-    queryKey: currentUserQueryKey(),
+    queryKey: userKey,
     queryFn: () => apiGet<CurrentUserAccess>("/api/admin/user/current"),
   });
 
@@ -136,7 +137,7 @@ function AuthenticatedRoutes() {
         />
       }>
         <Route path="/" element={<Navigate to={home} replace />} />
-        <Route path="/overview" element={<OverviewPage />} />
+        {isAdmin && <Route path="/overview" element={<OverviewPage key={userKey[1]} />} />}
         <Route path="/blocklist" element={<BlocklistPage />} />
         <Route path="/device-admission" element={<DeviceAdmissionPage />} />
         <Route path="/delegated-admin" element={<DelegatedAdminPage />} />

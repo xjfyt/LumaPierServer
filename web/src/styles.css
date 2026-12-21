@@ -139,7 +139,7 @@ body {
 }
 
 .console-topbar {
-  background: var(--console-navigation);
+  background: var(--console-panel);
   border-bottom: 1px solid var(--console-edge);
 }
 
@@ -171,6 +171,45 @@ body {
   letter-spacing: -0.02em;
 }
 
+.admin-shell[data-workspace="admin"] {
+  --console-navigation: light-dark(#edf4fc, #121e31);
+  --console-nav-hover: light-dark(#e1edfc, #20324a);
+  --console-nav-selected: light-dark(#d5e7ff, #1e3c61);
+  --console-nav-ink: light-dark(#134da9, #bbdcff);
+  --console-canvas: light-dark(#f4f7fb, #0d1422);
+}
+
+@media (min-width: 768px) {
+  .admin-mobile-nav nav button,
+  .admin-mobile-nav .admin-nav-link {
+    min-height: 2.125rem;
+    padding-block: 0.375rem;
+    column-gap: 0.625rem;
+  }
+
+  .admin-mobile-nav .admin-nav-link.nav-child {
+    min-height: 2rem;
+    font-size: 0.8125rem;
+  }
+
+  .admin-mobile-nav .nav-child svg {
+    width: 1rem;
+  }
+
+  .admin-mobile-nav nav .nav-workspace a {
+    min-height: 2.375rem;
+  }
+
+  .admin-shell[data-workspace="admin"] .admin-workspace {
+    padding-block: 1.25rem;
+    padding-inline: clamp(1rem, 2vw, 1.75rem);
+  }
+
+  .admin-shell[data-workspace="admin"] :is(.admin-surface, .admin-filter-panel) {
+    border-radius: 0.625rem;
+  }
+}
+
 .admin-mobile-nav :is(a, button) {
   color: inherit;
 }
@@ -180,8 +219,8 @@ body {
 }
 
 .nav-workspace:not(:last-child) {
-  margin-bottom: 0.625rem;
-  padding-bottom: 0.625rem;
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--console-edge);
 }
 

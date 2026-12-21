@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Info } from "@phosphor-icons/react";
@@ -25,6 +26,7 @@ import { ControlFields } from "../features/roles/ControlFields";
 import { changedControls, userControls, saveUserControls, type UserControls } from "../features/roles/controlApi";
 import { sameControls, type ControlRestrictions } from "../features/roles/controlPolicy";
 import { roleError } from "../features/roles/RoleControls";
+import { admissionLabels, admissionQuery, admissionStatusMatches, type AdmissionStatus } from "./admissionFilters";
 
 interface AdmissionSettings {
   require_deployment: boolean;
@@ -35,13 +37,12 @@ interface AdmissionSettings {
 interface DeviceReview {
   device_id: string;
   fingerprint: string;
-  status: "pending" | "approved" | "revoked";
+  status: AdmissionStatus;
   updated_at: string;
 }
 
 const admissionKey = ["device-admission"];
 const base = "/api/admin/device-admission";
-const pageSize = 20;
 const deploymentCommand = 'rustdesk --deploy --token "DEPLOYMENT_TOKEN"';
 
 function AdmissionHelp() {
@@ -90,18 +91,30 @@ export function DeviceAdmissionPage() {
   const toasts = useKumoToastManager();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const query = admissionQuery(params, search, page);
+  const session = getAuthSessionId();
+  const changeStatus = (value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set("status", value);
+    else next.delete("status");
+    setPage(1);
+    setParams(next, { replace: true });
+  };
   const [enable, setEnable] = useState<boolean | null>(null);
   const [review, setReview] = useState<{ device: DeviceReview; approved: boolean }>();
   const settings = useQuery({
-    queryKey: [...admissionKey, "settings"],
+    queryKey: [...admissionKey, "settings", session],
     queryFn: () => apiGet<AdmissionSettings>(`${base}/settings`),
     refetchInterval: 5_000,
   });
   const devices = useQuery({
-    queryKey: [...admissionKey, "devices", search, page],
-    queryFn: () => apiGet<{ list: DeviceReview[]; total: number }>(`${base}/list`, { device_id: search, page, page_size: pageSize }),
+    queryKey: [...admissionKey, "devices", session, query],
+    queryFn: ({ signal }) => apiGet<{ list: DeviceReview[]; total: number; status?: string }>(`${base}/list`, query, signal),
     refetchInterval: 15_000,
   });
+  const unsupported = devices.data && !admissionStatusMatches(query.status, devices.data);
+  const results = unsupported ? undefined : devices.data;
   const saveSetting = useMutation({
     mutationFn: (value: boolean) => apiPut(`${base}/settings`, { require_deployment: value }),
     onSuccess: () => {
@@ -118,7 +131,9 @@ export function DeviceAdmissionPage() {
     }),
     onSuccess: () => {
       setReview(undefined);
+      if (query.status && page > 1 && results?.list.length === 1) setPage(page - 1);
       void qc.invalidateQueries({ queryKey: admissionKey });
+      void qc.invalidateQueries({ queryKey: ["overview", session] });
       toasts.add({ title: t("operationSuccess"), variant: "success" });
     },
   });
@@ -152,9 +167,19 @@ export function DeviceAdmissionPage() {
         {settings.error && <TableState tone="error">{settings.error.message}</TableState>}
       </section>
       <section className="min-w-0 rounded-lg border border-kumo-line bg-kumo-elevated">
-        <div className="flex flex-wrap items-end justify-between gap-3 p-4">
+        <div className="flex flex-wrap items-end gap-3 p-4">
           <Input label={t("deviceId")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
-          <Button variant="secondary" onClick={() => void devices.refetch()}>{t("refresh")}</Button>
+          <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+            {t("status")}
+            <select value={query.status ?? ""} className="min-h-9 rounded-lg border border-kumo-line bg-kumo-base px-2 text-sm"
+              onChange={(event) => changeStatus(event.target.value)}>
+              <option value="">{t("all")}</option>
+              {Object.entries(admissionLabels).map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}
+            </select>
+          </label>
+          {(query.status || search) && <Button variant="ghost"
+            onClick={() => { setSearch(""); changeStatus(""); }}>{t("clearFilters")}</Button>}
+          <Button variant="secondary" className="ml-auto" onClick={() => void devices.refetch()}>{t("refresh")}</Button>
         </div>
         <TableScrollRegion label={t("deviceAdmission")}>
           <Table className="min-w-max">
@@ -162,13 +187,11 @@ export function DeviceAdmissionPage() {
               {["deviceId", "admissionFingerprint", "status", "updatedAt", "actions"].map((key) => <Table.Head key={key}>{t(key)}</Table.Head>)}
             </Table.Row></Table.Header>
             <Table.Body>
-              {devices.data?.list.map((device) => (
+              {results?.list.map((device) => (
                 <Table.Row key={device.device_id}>
                   <Table.Cell>{device.device_id}</Table.Cell>
                   <Table.Cell><code className="text-xs">{device.fingerprint}</code></Table.Cell>
-                  <Table.Cell><Badge>{t({
-                    approved: "admissionApproved", pending: "admissionPending", revoked: "admissionRevoked",
-                  }[device.status])}</Badge></Table.Cell>
+                  <Table.Cell><Badge>{t(admissionLabels[device.status])}</Badge></Table.Cell>
                   <Table.Cell>{formatDateTime(device.updated_at)}</Table.Cell>
                   <Table.Cell>
                     <div className="flex gap-1">
@@ -189,10 +212,11 @@ export function DeviceAdmissionPage() {
         </TableScrollRegion>
         {devices.isPending && <TableState tone="loading">{t("loading")}</TableState>}
         {devices.error && <TableState tone="error">{devices.error.message}</TableState>}
-        {devices.data?.total === 0 && <TableState tone="empty">{t("noData")}</TableState>}
-        {devices.data && <div className="flex justify-end gap-2 p-4">
+        {unsupported && <TableState tone="error">{t("admissionFilterUnavailable")}</TableState>}
+        {results?.total === 0 && <TableState tone="empty">{t("noData")}</TableState>}
+        {results && <div className="flex justify-end gap-2 p-4">
           <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{t("consolePreviousPage")}</Button>
-          <Button size="sm" variant="secondary" disabled={page * pageSize >= devices.data.total} onClick={() => setPage(page + 1)}>{t("consoleNextPage")}</Button>
+          <Button size="sm" variant="secondary" disabled={page * query.page_size >= results.total} onClick={() => setPage(page + 1)}>{t("consoleNextPage")}</Button>
         </div>}
       </section>
       <EnrollmentPanel />

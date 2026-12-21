@@ -15,9 +15,12 @@ describe("console access", () => {
   });
 
   it("uses a role-appropriate landing page", () => {
-    expect(authenticatedHome(true)).toBe("/peers");
+    expect(authenticatedHome(true)).toBe("/overview");
     expect(authenticatedHome(false)).toBe("/my/peer");
-    expect(destinationAfterLogin(["*"], "/")).toBe("/peers");
+    expect(destinationAfterLogin(["*"])).toBe("/overview");
+    expect(destinationAfterLogin(["*"], "/")).toBe("/overview");
+    expect(destinationAfterLogin(["MyPeer"], "/overview")).toBe("/my/peer");
+    expect(destinationAfterLogin(["DeviceGroupOperator"], "/overview")).toBe("/peers");
     expect(destinationAfterLogin(["MyPeer"])).toBe("/my/peer");
     expect(destinationAfterLogin(["AuditReader"], "/my/peer")).toBe("/console-audit");
     expect(destinationAfterLogin(["DeviceGroupOperator"], "/my")).toBe("/peers");
@@ -29,13 +32,14 @@ describe("console access", () => {
     expect(destinationAfterLogin(["MyPeer"], "/oauth/action")).toBe("/oauth/action");
     expect(destinationAfterLogin(["AuditReader", "DeviceGroupOperator"], "/peers?view=wall")).toBe("/peers?view=wall");
     expect(destinationAfterLogin(["MyPeer"], "/peers?view=wall")).toBe("/my/peer");
-    expect(destinationAfterLogin(["*"], "//example.com")).toBe("/peers");
+    expect(destinationAfterLogin(["*"], "/peers?view=wall")).toBe("/peers?view=wall");
+    expect(destinationAfterLogin(["*"], "//example.com")).toBe("/overview");
   });
 
-  it("sends retired inventory URLs back to a role-appropriate device list", () => {
+  it("sends retired inventory URLs back to each role's home", () => {
     for (const path of ["/address_book", "/tags", "/my/tag", "/my/address_book?tag=2",
       "/address_book_collection", "/my/address_book_collection_rule/"]) {
-      expect(destinationAfterLogin(["*"], path)).toBe("/peers");
+      expect(destinationAfterLogin(["*"], path)).toBe("/overview");
       expect(destinationAfterLogin(["MyPeer"], path)).toBe("/my/peer");
     }
     expect(destinationAfterLogin(["MyPeer"], "/my/shareRecord")).toBe("/my/shareRecord");
