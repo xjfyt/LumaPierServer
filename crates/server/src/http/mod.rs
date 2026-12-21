@@ -9,6 +9,8 @@ mod connection_grant;
 mod remote_backup;
 mod storage_profiles;
 mod delegated_admin;
+mod desktop_devices;
+mod desktop_live;
 pub mod developer;
 mod developer_openapi;
 mod device_preferences;

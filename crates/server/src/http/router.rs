@@ -24,6 +24,8 @@ pub fn build(state: AppState) -> Router {
         .merge(crate::http::developer::routes())
         .merge(super::enrollment::routes())
         .merge(super::login_devices::routes())
+        .merge(super::desktop_devices::routes())
+        .merge(super::desktop_live::routes())
         .merge(super::web_guest::routes())
         .merge(super::client_bundle::routes())
         .merge(super::client_download::routes())

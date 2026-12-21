@@ -1,0 +1,171 @@
+//! Native, foreground desktop assistance. Only server-issued IDs are routable.
+//! Routing state and media are local to this process and vanish on disconnect.
+mod hub;
+mod protocol;
+
+use super::{middleware::RustClientUser, response};
+use crate::{
+    services::{desktop_devices, user},
+    state::AppState,
+};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket},
+        State, WebSocketUpgrade,
+    },
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use hub::{Hub, Identity, Link, MAX_FRAME};
+use sea_orm::DatabaseConnection;
+use std::{
+    sync::{LazyLock, Mutex, MutexGuard},
+    time::Duration,
+};
+use tokio::time::{interval, timeout, MissedTickBehavior};
+
+static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
+const RECHECK: Duration = Duration::from_secs(4);
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_COMMAND: usize = 1024;
+
+fn hub() -> MutexGuard<'static, Hub> {
+    HUB.lock().unwrap_or_else(|error| {
+        // Fail closed if a task panicked partway through a state transition.
+        let mut state = error.into_inner();
+        *state = Hub::default();
+        HUB.clear_poison();
+        state
+    })
+}
+
+pub(crate) fn online(id: &str) -> bool {
+    hub().online(id)
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new().route("/api/desktop/live", get(connect))
+}
+
+async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<Identity, StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let (account, login) = user::info_by_access_token(db, token)
+        .await
+        .map_err(|_| unavailable)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if account.must_change_password {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let id = desktop_devices::current(db, &account, &login)
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let name = login
+        .device_id
+        .strip_prefix("lumapier-desktop:")
+        .ok_or(StatusCode::FORBIDDEN)?;
+    Ok(Identity {
+        id,
+        owner: account.id,
+        name: name.to_string(),
+        session: login.id,
+    })
+}
+
+async fn connect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    caller: RustClientUser,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.contains_key(header::ORIGIN)
+        || headers.contains_key("api-token")
+        || headers.get_all(header::AUTHORIZATION).iter().count() != 1
+    {
+        return response::unauthorized();
+    }
+    let identity = match authenticate(&state.db, &caller.token).await {
+        Ok(identity) if identity.owner == caller.user.id => identity,
+        Ok(_) => return response::unauthorized(),
+        Err(status) => return status.into_response(),
+    };
+    // Reserve atomically before upgrading. A competing process cannot replace
+    // a live desktop. Dropping a failed upgrade also drops the reservation.
+    let (owner, session, id) = (identity.owner, identity.session, identity.id.clone());
+    let joined = hub().join(identity);
+    let Some((link, outbound)) = joined else {
+        return if online(&id) {
+            StatusCode::CONFLICT.into_response()
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        };
+    };
+    let registration = Registration(link);
+    ws.max_frame_size(MAX_FRAME)
+        .max_message_size(MAX_FRAME)
+        .on_upgrade(move |socket| {
+            serve(
+                socket,
+                state.db,
+                caller.token,
+                owner,
+                session,
+                registration,
+                outbound,
+            )
+        })
+}
+
+struct Registration(Link);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        hub().leave(&self.0);
+    }
+}
+
+async fn serve(
+    mut socket: WebSocket,
+    db: DatabaseConnection,
+    token: String,
+    owner: i32,
+    session: i32,
+    registration: Registration,
+    mut outbound: tokio::sync::mpsc::Receiver<hub::Packet>,
+) {
+    let link = &registration.0;
+    let mut verify = interval(RECHECK);
+    verify.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    verify.tick().await;
+    loop {
+        tokio::select! {
+            _ = verify.tick() => {
+                let Ok(Ok(current)) = timeout(IO_TIMEOUT, authenticate(&db, &token)).await else { break };
+                if current.owner != owner || current.session != session || current.id != link.id
+                    || !hub().tick(link, true) { break; }
+            }
+            next = outbound.recv() => {
+                let Some(packet) = next else { break };
+                if !hub().deliverable(link, &packet) {
+                    continue;
+                }
+                if !matches!(timeout(IO_TIMEOUT, socket.send(packet.message)).await, Ok(Ok(()))) {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                let keep = match incoming {
+                    Some(Ok(Message::Text(text))) if text.len() <= MAX_COMMAND => {
+                        let Ok(command) = serde_json::from_str(&text) else { break };
+                        hub().command(link, command)
+                    }
+                    Some(Ok(Message::Binary(bytes))) => hub().frame(link, bytes),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => true,
+                    _ => false,
+                };
+                if !keep { break; }
+            }
+        }
+    }
+}
