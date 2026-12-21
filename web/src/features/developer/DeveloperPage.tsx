@@ -6,12 +6,7 @@ import { useTranslation } from "react-i18next";
 import { apiGet, apiPost } from "../../lib/api";
 import { getAuthSessionId } from "../../lib/auth";
 import { environmentExample, sdkExamples } from "./examples";
-
-interface Scope {
-  id: string;
-  label: string;
-  admin_only: boolean;
-}
+import { availableScopes, isConsoleOperation, type Scope } from "./scopes";
 
 interface KeyMetadata {
   id: number;
@@ -45,8 +40,6 @@ const scopeMessages: Record<string, string> = {
   "device-groups:read": "developerScopeDeviceGroupsRead",
   "device-groups:write": "developerScopeDeviceGroupsWrite",
   "strategies:read": "developerScopeStrategiesRead",
-  "address-books:read": "developerScopeAddressBooksRead",
-  "address-books:write": "developerScopeAddressBooksWrite",
 };
 
 function CodeBlock({ code, label }: { code: string; label: string }) {
@@ -79,12 +72,13 @@ function ApiKeys({ isAdmin }: { isAdmin: boolean }) {
   const scopes = useQuery({ queryKey: ["developer-scopes", session], queryFn: () => apiGet<Scope[]>(`${base}/scopes`) });
   const [name, setName] = useState("");
   const [days, setDays] = useState(90);
-  const [selected, setSelected] = useState(["profile:read", "devices:read", "address-books:read"]);
+  const [selected, setSelected] = useState(["profile:read", "devices:read"]);
   const [busy, setBusy] = useState(false);
   const [hasSecret, setHasSecret] = useState(false);
   const [message, setMessage] = useState("");
   const secretRef = useRef<HTMLInputElement>(null);
-  const visibleScopes = scopes.data?.filter((scope) => isAdmin || !scope.admin_only) ?? [];
+  const visibleScopes = availableScopes(scopes.data ?? [], isAdmin);
+  const requestedScopes = visibleScopes.filter(({ id }) => selected.includes(id)).map(({ id }) => id);
 
   useEffect(() => {
     const field = secretRef.current;
@@ -93,12 +87,12 @@ function ApiKeys({ isAdmin }: { isAdmin: boolean }) {
 
   async function createKey(event: React.FormEvent) {
     event.preventDefault();
-    if (!name.trim() || !selected.length) { setMessage(t("developerNameRequired")); return; }
+    if (!name.trim() || !requestedScopes.length) { setMessage(t("developerNameRequired")); return; }
     setBusy(true);
     setMessage("");
     try {
       const generated = await apiPost<{ key: string; metadata: KeyMetadata }>(`${base}/keys`, {
-        name: name.trim(), scopes: selected, expires_at: Math.floor(Date.now() / 1000) + days * 86400,
+        name: name.trim(), scopes: requestedScopes, expires_at: Math.floor(Date.now() / 1000) + days * 86400,
       });
       if (secretRef.current) {
         secretRef.current.value = generated.key;
@@ -161,7 +155,7 @@ function ApiKeys({ isAdmin }: { isAdmin: boolean }) {
             </div>
           </div>
           <p className="text-xs leading-5 text-kumo-subtle">{t("developerSecureHint")}</p>
-          <Button type="submit" disabled={!name.trim() || !selected.length}>{t(busy ? "developerCreating" : "developerGenerate")}</Button>
+          <Button type="submit" disabled={!name.trim() || !requestedScopes.length}>{t(busy ? "developerCreating" : "developerGenerate")}</Button>
         </fieldset>
       </form>
       <p role="status" className="text-sm text-kumo-default">{message}</p>
@@ -202,12 +196,12 @@ function OpenApiReference() {
   const spec = useQuery({ queryKey: ["developer-openapi"], queryFn: () => apiGet<OpenApi>("/api/v1/openapi.json"), staleTime: 300000 });
   return <div className="space-y-6">
     <p className="max-w-3xl text-sm leading-6 text-kumo-subtle">{t("developerOpenapiIntro")}</p>
-    <div className="flex flex-wrap gap-4 text-sm text-kumo-link underline"><a href="/api/v1/openapi.json" download="rustdesk-console-openapi.json">{t("developerDownloadSpec")}</a><a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">{t("developerViewSpec")}</a></div>
+    <div className="flex flex-wrap gap-4 text-sm text-kumo-link underline"><a href="/api/v1/openapi.json" download="lumapier-openapi.json">{t("developerDownloadSpec")}</a><a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">{t("developerViewSpec")}</a></div>
     <section className={`${cardClass} space-y-4`}><h2 className="font-semibold">{t("developerAuth")}</h2><p className="text-sm leading-6 text-kumo-subtle">{t("developerAuthHint")}</p><p className="text-sm">{t("developerApiBase")}: <code>/api/v1</code></p><h2 className="font-semibold">{t("developerPagination")}</h2><p className="text-sm leading-6 text-kumo-subtle">{t("developerPaginationHint")}</p></section>
     <section className={cardClass}><h2 className="font-semibold">{t("developerOperations")}</h2>
       {spec.isPending && <p className="mt-4 text-sm" role="status">{t("loading")}</p>}
       {spec.isError && <div role="alert" className="mt-4 text-sm"><p>{t("developerLoadFailed")}</p><Button className="mt-3" variant="secondary" onClick={() => void spec.refetch()}>{t("developerRetry")}</Button></div>}
-      <ul className="mt-4 divide-y divide-kumo-line">{Object.entries(spec.data?.paths ?? {}).flatMap(([path, methods]) => Object.entries(methods).filter(([method]) => ["get", "post", "patch", "put", "delete"].includes(method)).map(([method, operation]) => <li key={`${method}:${path}`} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start">
+      <ul className="mt-4 divide-y divide-kumo-line">{Object.entries(spec.data?.paths ?? {}).filter(([path]) => isConsoleOperation(path)).flatMap(([path, methods]) => Object.entries(methods).filter(([method]) => ["get", "post", "patch", "put", "delete"].includes(method)).map(([method, operation]) => <li key={`${method}:${path}`} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start">
         <code className="shrink-0 text-xs font-semibold uppercase text-kumo-subtle sm:w-16">{method}</code>
         <div className="min-w-0 space-y-1">
           <code className="break-all text-sm">{path}</code>

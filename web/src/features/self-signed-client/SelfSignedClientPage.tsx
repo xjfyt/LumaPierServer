@@ -38,7 +38,6 @@ type Category = "config" | "local" | "display" | "builtin";
 const fieldClass = "min-h-10 w-full min-w-0 rounded-md border border-kumo-line bg-kumo-base px-3 py-2 text-sm text-kumo-default focus:outline-none focus:ring-2 focus:ring-kumo-brand";
 const restrictions = [
   ["disable-settings", "selfSignedDisableSettings"],
-  ["disable-ab", "selfSignedDisableAb"],
   ["disable-account", "selfSignedDisableAccount"],
   ["disable-installation", "selfSignedDisableInstallation"],
   ["disable-tcp-listen", "selfSignedDisableTcp"],

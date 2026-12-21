@@ -62,8 +62,6 @@ export const developerMessages = {
     developerScopeDeviceGroupsRead: "Read device groups",
     developerScopeDeviceGroupsWrite: "Create device groups",
     developerScopeStrategiesRead: "Read strategies",
-    developerScopeAddressBooksRead: "Read your personal address book",
-    developerScopeAddressBooksWrite: "Create and delete personal address book entries",
   },
   "zh-CN": {
     developerAccess: "开发者接入",
@@ -128,8 +126,6 @@ export const developerMessages = {
     developerScopeDeviceGroupsRead: "读取设备组",
     developerScopeDeviceGroupsWrite: "创建设备组",
     developerScopeStrategiesRead: "读取策略",
-    developerScopeAddressBooksRead: "读取自己的个人通讯录",
-    developerScopeAddressBooksWrite: "新增和删除个人通讯录条目",
   },
   ru: {
     developerAccess: "Доступ для разработчиков",
@@ -194,7 +190,5 @@ export const developerMessages = {
     developerScopeDeviceGroupsRead: "Читать группы устройств",
     developerScopeDeviceGroupsWrite: "Создавать группы устройств",
     developerScopeStrategiesRead: "Читать стратегии",
-    developerScopeAddressBooksRead: "Читать личную адресную книгу",
-    developerScopeAddressBooksWrite: "Создавать и удалять записи в личной адресной книге",
   },
 };

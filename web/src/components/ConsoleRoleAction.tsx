@@ -9,18 +9,9 @@ import { useTranslation } from "react-i18next";
 import { DialogBody, DialogFooter, DialogHeader, dialogPanelClass } from "./DialogLayout";
 import { InlineMessage } from "./InlineMessage";
 import { apiGet, apiPut } from "../lib/api";
+import { assignmentForSave, type Assignment, type CombinedAssignment } from "../features/roles/consoleAssignment";
 
-type Assignment =
-  | { role: "member" | "audit_reader" }
-  | { role: "device_group_operator"; group_ids: number[] }
-  | { role: "scoped_administrator"; group_ids: number[]; collection_ids: number[] };
 type Role = Assignment["role"];
-type CombinedAssignment = {
-  role: "combined";
-  audit: boolean;
-  user_group_ids: number[];
-  device_group_ids: number[];
-};
 
 export function ConsoleRoleAction({ id, username }: { id: number; username: string }) {
   const { t } = useTranslation();
@@ -50,7 +41,7 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
   const [draft, setDraft] = useState<Assignment>();
   const assignment = current.data?.role === "combined" ? current.data : draft ?? current.data;
   const groupIds = assignment && "group_ids" in assignment ? assignment.group_ids : [];
-  const collectionIds = assignment?.role === "scoped_administrator" ? assignment.collection_ids : [];
+  const pending = assignmentForSave(current.data, draft);
   const save = useMutation({
     mutationFn: (value: Assignment) => apiPut(path, value),
     onSuccess: (_, value) => {
@@ -103,9 +94,12 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
                 value={assignment.role}
                 items={(Object.keys(labels) as Role[]).map((role) => ({ value: role, label: labels[role] }))}
                 onValueChange={(role) => {
-                  if (role === "device_group_operator") setDraft({ role, group_ids: [] });
+                  if (!role || role === assignment.role) return;
+                  // Restore the server assignment (including legacy scopes) when undoing a role switch.
+                  if (role === current.data?.role) setDraft(undefined);
+                  else if (role === "device_group_operator") setDraft({ role, group_ids: [] });
                   else if (role === "scoped_administrator") setDraft({ role, group_ids: [], collection_ids: [] });
-                  else if (role) setDraft({ role });
+                  else setDraft({ role });
                 }}
               >
                 {(Object.keys(labels) as Role[]).map((role) => (
@@ -131,12 +125,6 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
                     ids={groupIds}
                     onChange={(group_ids) => setDraft({ ...assignment, group_ids })}
                   />
-                  <ScopePicker
-                    path="/api/admin/delegation-collections"
-                    label={t("delegationSharedCollections")}
-                    ids={collectionIds}
-                    onChange={(collection_ids) => setDraft({ ...assignment, collection_ids })}
-                  />
                 </>
               )}
             </>
@@ -145,9 +133,8 @@ function RoleForm({ id, close }: { id: number; close: () => void }) {
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={save.isPending} onClick={close}>{t("cancel")}</Button>
-        <Button variant="primary" loading={save.isPending} disabled={!draft || current.isFetching || current.isError
-          || (draft.role === "device_group_operator" && groupIds.length === 0)
-          || (draft.role === "scoped_administrator" && groupIds.length + collectionIds.length === 0)} onClick={() => draft && save.mutate(draft)}>
+        <Button variant="primary" loading={save.isPending} disabled={!pending || current.isFetching || current.isError}
+          onClick={() => pending && save.mutate(pending)}>
           {t("save")}
         </Button>
       </DialogFooter>
