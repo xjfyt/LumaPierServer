@@ -1,6 +1,6 @@
 # LumaPierServer 远程协助服务端
 
-[下载预发布版](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/LumaPier) · [开源许可](LICENSE)
+[beta.11 预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.11) · [全部版本](https://github.com/xjfyt/LumaPierServer/releases) · [部署指南](docs/02-getting-started/01-deploy.md) · [文档中心](docs/README.md) · [验收和缺口](docs/08-progress/01-acceptance.md) · [各平台客户端](https://github.com/xjfyt/LumaPier) · [开源许可](LICENSE)
 
 ## 一、项目简介
 
@@ -8,7 +8,7 @@ LumaPierServer 为 LumaPier 提供自托管的远程协助服务。管理台集�
 
 **当前为 0.1 试用版。** 管理后台使用 PostgreSQL 17，hbbs 的设备注册索引保留 SQLite。原生客户端已在隔离桌面验证直连、中继和管理员断开。与官方 Pro 的差异按[逐项验收表](docs/08-progress/01-acceptance.md)登记。浏览器远控和跨平台打包请先看[平台状态](docs/11-hosts/01-support.md)。
 
-[beta.10](docs/08-progress/06-beta10.md) 包含新版网页远控、管理台、会话限制和远程输入修复。打开 `/webclient/`，使用客户端账号登录，再输入设备 ID 或选择获准的设备。原入口保留在页脚「经典版」。详见[网页连接步骤](docs/02-getting-started/01-deploy.md)及[本轮回归范围](docs/08-progress/05-current.md)。
+[beta.11](docs/08-progress/07-beta11.md) 增加网页本机输入法，支持桌面和移动客户端使用企业单点登录并完成本站二步验证。打开 `/webclient/`，使用客户端账号登录，再输入设备 ID 或选择获准的设备。原入口保留在页脚「经典版」。详见[网页连接步骤](docs/02-getting-started/01-deploy.md)及[本轮回归范围](docs/08-progress/05-current.md)。
 
 ![LumaPier 网页远控，浅色模式](docs/assets/web-client.jpg)
 
@@ -16,7 +16,7 @@ LumaPierServer 为 LumaPier 提供自托管的远程协助服务。管理台集�
 
 ### 1、使用离线镜像
 
-在 Linux 主机运行 `docker version --format '{{.Server.Arch}}'`，根据结果从[预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10)下载对应的两份附件。先按[离线部署和校验](docs/02-getting-started/02-offline.md)核对摘要与平台。包内含应用、网页、信令、中继、PostgreSQL 镜像和中文手册。
+在 Linux 主机运行 `docker version --format '{{.Server.Arch}}'`，根据结果从[预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.11)下载对应的两份附件。如尚未列出附件，可查阅[上一版说明](docs/08-progress/06-beta10.md)。先按[离线部署和校验](docs/02-getting-started/02-offline.md)核对摘要与平台。包内含应用、网页、信令、中继、PostgreSQL 镜像和中文手册。
 
 | 主机架构 | 下载归档和同名校验文件 |
 | --- | --- |
