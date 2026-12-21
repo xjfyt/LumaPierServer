@@ -367,7 +367,7 @@ const en: Record<string, string> = {
   deviceIdentity: "Identity",
   hardwareSystem: "Hardware & system",
   standardClientMetricsHint:
-    "The standard RustDesk client reports static CPU, memory, OS, and heartbeat data. It does not report live CPU/RAM/disk usage to the console.",
+    "Hardware details reflect the latest client report. Live resource usage is unavailable.",
   activeConnectionCount: "{{count}} active",
   trustedDevicePolicy: "Trusted-device policy",
   enableTrustedDevicesForPeer: "Enable trusted-device policy",
@@ -1504,7 +1504,7 @@ const zhCN: Record<string, string> = {
   deviceIdentity: "身份信息",
   hardwareSystem: "硬件与系统",
   standardClientMetricsHint:
-    "标准 RustDesk 客户端只会上报静态 CPU、内存、系统信息和心跳数据，不会上报实时 CPU/RAM/磁盘使用率。",
+    "硬件信息来自客户端最近一次上报，暂不提供实时资源使用率。",
   activeConnectionCount: "{{count}} 条活跃",
   trustedDevicePolicy: "可信设备策略",
   enableTrustedDevicesForPeer: "启用可信设备策略",

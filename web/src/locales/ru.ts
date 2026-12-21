@@ -345,7 +345,7 @@ export const ru: Record<string, string> = {
   deviceIdentity: "Идентификация",
   hardwareSystem: "Оборудование и система",
   standardClientMetricsHint:
-    "Стандартный клиент RustDesk передаёт статические данные о CPU, памяти, ОС и heartbeat. Он не передаёт в консоль текущую загрузку CPU/RAM/диска.",
+    "Данные об оборудовании взяты из последнего отчёта клиента. Текущая загрузка ресурсов недоступна.",
   activeConnectionCount: "{{count}} активно",
   trustedDevicePolicy: "Политика доверенных устройств",
   enableTrustedDevicesForPeer: "Включить политику доверенных устройств",
