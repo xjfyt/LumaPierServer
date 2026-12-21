@@ -14,7 +14,7 @@ use crate::http::middleware::{AcceptLang, BackendUser, ClientIp};
 use crate::http::response as resp;
 use crate::http::security_audit::AuditContext;
 use crate::services;
-use crate::services::login_security::{DeviceLoginInfo, LoginChallenge};
+use crate::services::login_security::{ChallengeAudience, DeviceLoginInfo, LoginChallenge};
 use crate::services::user::LoginProof;
 use crate::state::AppState;
 use crate::support::oauth_cache::{OauthCacheItem, ACTION_BIND, ACTION_LOGIN};
@@ -77,13 +77,7 @@ pub async fn oidc_auth(
     AcceptLang(lang): AcceptLang,
     Json(f): Json<OidcAuthRequest>,
 ) -> Response {
-    use entity::login_log::{CLIENT_APP, CLIENT_NATIVE, CLIENT_WEB};
-    // Only the console endpoint can create a console login attempt.
-    let client = match f.device_info.r#type.as_str() {
-        CLIENT_APP => CLIENT_APP,
-        CLIENT_WEB | "browser" => CLIENT_WEB,
-        _ => CLIENT_NATIVE,
-    };
+    let client = super::api::client_login_type(&f.device_info.r#type);
     match begin_value(&state, &f, client).await {
         Ok(v) => resp::no_store(Json(v).into_response()),
         Err(message) => resp::error(state.tr(&lang, &message)),
@@ -94,12 +88,6 @@ pub async fn oidc_auth(
 pub struct OidcAuthQuery {
     #[serde(default)]
     pub code: String,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum OidcClient {
-    Console,
-    Native,
 }
 
 enum OidcLogin {
@@ -113,7 +101,6 @@ enum PollError {
     Invalid,
     Pending,
     Failed,
-    NativeMfa,
     Provider(&'static str),
     ConsolePolicy(&'static str),
 }
@@ -130,7 +117,6 @@ impl PollError {
             .into_response(),
             Self::Failed => resp::error(state.tr(lang, "LoginFailed")),
             Self::Provider(message) => resp::fail(101, state.tr(lang, message)),
-            Self::NativeMfa => resp::error(state.tr(lang, "OauthNativeVerification")),
             Self::ConsolePolicy(message) => resp::fail(101, message),
         }
     }
@@ -141,14 +127,14 @@ async fn auth_query_pre(
     state: &AppState,
     ip: &str,
     code: &str,
-    client: OidcClient,
+    client: ChallengeAudience,
     audit: &AuditContext,
 ) -> Result<OidcLogin, PollError> {
     let Some(pending) = state.oauth_cache.get_poll(code) else {
         audit.decision("federated", "rejected", "attempt_expired");
         return Err(PollError::Expired);
     };
-    let console = matches!(client, OidcClient::Console);
+    let console = matches!(client, ChallengeAudience::Console);
     if pending.action != ACTION_LOGIN
         || (pending.device_type == entity::login_log::CLIENT_WEB_ADMIN) != console
     {
@@ -203,9 +189,11 @@ async fn auth_query_pre(
             .await
             .map_err(|_| PollError::Failed)?;
         if let Some(kind) = kind {
-            if !console {
-                audit.decision("federated", "rejected", "native_challenge_unsupported");
-                return Err(PollError::NativeMfa);
+            // The bundled web viewer only handles a final token on its OAuth
+            // poll. Direct it to web approval instead of consuming a challenge.
+            if device.client_type == entity::login_log::CLIENT_WEB {
+                audit.decision("federated", "rejected", "web_challenge_unsupported");
+                return Err(PollError::Provider("OauthNativeVerification"));
             }
             let challenge = services::login_security::create_federated_challenge(
                 &state.db,
@@ -267,11 +255,13 @@ pub async fn oidc_auth_query(
 ) -> Response {
     let avatar_base_url = request_public_base(&headers, &state);
     resp::no_store(
-        match auth_query_pre(&state, &ip, &q.code, OidcClient::Native, &audit).await {
+        match auth_query_pre(&state, &ip, &q.code, ChallengeAudience::Native, &audit).await {
             Ok(OidcLogin::Session(u, ut, method)) => {
                 super::api::client_session_response(&audit, method, &u, ut, &avatar_base_url)
             }
-            Ok(OidcLogin::Challenge(_, _)) => resp::error(state.tr(&lang, "LoginFailed")),
+            Ok(OidcLogin::Challenge(u, challenge)) => {
+                super::api::client_challenge_response(&u, challenge, &avatar_base_url)
+            }
             Err(PollError::Provider(message)) => resp::error(state.tr(&lang, message)),
             Err(error) => error.response(&state, &lang),
         },
@@ -438,7 +428,7 @@ pub async fn admin_oidc_auth_query(
     audit: AuditContext,
     Query(q): Query<OidcAuthQuery>,
 ) -> Response {
-    match auth_query_pre(&state, &ip, &q.code, OidcClient::Console, &audit).await {
+    match auth_query_pre(&state, &ip, &q.code, ChallengeAudience::Console, &audit).await {
         Ok(OidcLogin::Session(u, ut, method)) => {
             super::admin::console_session_response(&audit, method, &u, ut)
         }
@@ -634,6 +624,9 @@ mod tests {
             schema.create_table_from_entity(entity::login_log::Entity),
             schema.create_table_from_entity(entity::system_setting::Entity),
             schema.create_table_from_entity(entity::oauth::Entity),
+            schema.create_table_from_entity(entity::user_third::Entity),
+            schema.create_table_from_entity(entity::login_verification::Entity),
+            schema.create_table_from_entity(entity::totp_counter::Entity),
         ] {
             db.execute(backend.build(&stmt)).await.unwrap();
         }
@@ -690,6 +683,191 @@ mod tests {
         .await;
         assert_eq!(response.headers()["cache-control"], "no-store");
         response_json(response).await
+    }
+
+    async fn bound_state(totp: bool) -> (AppState, tempfile::TempDir, String) {
+        let mut state = login_state().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Arc::make_mut(&mut state.config);
+        cfg.app.disable_pwd_login = true;
+        cfg.security.totp_key_file = tmp.path().join("totp.key").display().to_string();
+        let seed = services::login_security::generate_totp_secret();
+        let sealed = crate::support::totp_vault::TotpVault::load(cfg, true)
+            .unwrap()
+            .seal(42, &seed)
+            .unwrap();
+        entity::user::ActiveModel {
+            id: Set(42),
+            username: Set("member".into()),
+            is_admin: Set(Some(totp)),
+            tfa_enabled: Set(totp),
+            tfa_secret: Set(if totp { sealed } else { String::new() }),
+            email_verification_enabled: Set(!totp),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        entity::oauth::ActiveModel {
+            op: Set("SSO".into()),
+            oauth_type: Set("oidc".into()),
+            issuer: Set("https://issuer.example.test".into()),
+            client_id: Set("fixture".into()),
+            client_secret: Set("fixture-secret".into()),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        entity::user_third::ActiveModel {
+            id: Set(7),
+            user_id: Set(42),
+            op: Set("SSO".into()),
+            open_id: Set("subject".into()),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        (state, tmp, seed)
+    }
+
+    async fn native_verify(state: &AppState, secret: &str, email: &str, totp: &str) -> Value {
+        use crate::http::api::{login, LoginForm};
+        response_json(
+            login(
+                State(state.clone()),
+                AcceptLang("en".into()),
+                ClientIp("127.0.0.1".into()),
+                HeaderMap::new(),
+                AuditContext::default(),
+                Json(LoginForm {
+                    secret: secret.into(),
+                    verification_code: email.into(),
+                    tfa_code: totp.into(),
+                    ..Default::default()
+                }),
+            )
+            .await,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn native_federated_totp_issues_one_admin_session_only_on_the_originating_route() {
+        let (state, _tmp, seed) = bound_state(true).await;
+        state.oauth_cache.set(
+            "state",
+            OauthCacheItem {
+                user_id: 42,
+                binding_id: Some(7),
+                op: "SSO".into(),
+                action: ACTION_LOGIN.into(),
+                device_type: entity::login_log::CLIENT_NATIVE.into(),
+                id: "original-device".into(),
+                poll_secret: "poll".into(),
+                ..Default::default()
+            },
+            300,
+        );
+        let challenge = native_poll(&state, "state.poll").await;
+        assert_eq!(challenge["type"], "email_check");
+        assert_eq!(challenge["tfa_type"], "tfa_check");
+        assert_eq!(challenge["access_token"], "");
+        assert_eq!(challenge["user"]["name"], "member");
+        let secret = challenge["secret"].as_str().unwrap();
+        let code = services::login_security::test_totp_code(&seed, 0);
+        let wrong_route = crate::http::admin::login(
+            State(state.clone()),
+            AcceptLang("en".into()),
+            ClientIp("127.0.0.1".into()),
+            AuditContext::default(),
+            HeaderMap::new(),
+            Json(crate::http::admin::LoginForm {
+                secret: secret.into(),
+                tfa_code: code.clone(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(response_json(wrong_route).await["code"], 101);
+        let result = native_verify(&state, secret, "", &code).await;
+        let token = result["access_token"].as_str().unwrap();
+        let (account, session) = services::user::info_by_access_token(&state.db, token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(account.is_admin());
+        assert_eq!(session.auth_level, services::user::AUTH_TOTP);
+        assert_eq!(session.device_id, "original-device");
+        let log = entity::login_log::Entity::find()
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(log.r#type, entity::login_log::TYPE_OAUTH);
+        assert_eq!(log.client, entity::login_log::CLIENT_NATIVE);
+        assert!(native_verify(&state, secret, "", &code).await["error"].is_string());
+        assert!(native_poll(&state, "state.poll").await["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn native_federated_email_requires_native_challenge_and_live_binding() {
+        use entity::{login_log, login_verification};
+        use sha2::{Digest, Sha256};
+        let (state, _tmp, _) = bound_state(false).await;
+        // Simulate an issued email code without configuring an outbound mail server.
+        for (secret, client, binding) in [
+            ("console", login_log::CLIENT_WEB_ADMIN, Some(7)),
+            ("missing", login_log::CLIENT_NATIVE, None),
+            ("valid", login_log::CLIENT_APP, Some(7)),
+            ("revoked", login_log::CLIENT_NATIVE, Some(7)),
+        ] {
+            login_verification::ActiveModel {
+                user_id: Set(42),
+                secret: Set(secret.into()),
+                kind: Set(login_verification::KIND_EMAIL.into()),
+                device_type: Set(client.into()),
+                federated: Set(true),
+                oauth_binding_id: Set(binding),
+                code_hash: Set(format!("{:x}", Sha256::digest(format!("{secret}:123456")))),
+                expires_at: Set(chrono::Utc::now().timestamp() + 60),
+                ..Default::default()
+            }
+            .insert(&state.db)
+            .await
+            .unwrap();
+        }
+        for secret in ["console", "missing"] {
+            assert!(native_verify(&state, secret, "123456", "").await["error"].is_string());
+        }
+        assert!(services::login_security::verify_login_challenge(
+            &state.db,
+            &state.config,
+            "console",
+            Some("123456"),
+            None,
+            ChallengeAudience::Console
+        )
+        .await
+        .is_ok());
+        assert_eq!(
+            native_verify(&state, "valid", "123456", "").await["type"],
+            "access_token"
+        );
+        entity::user_third::Entity::delete_by_id(7)
+            .exec(&state.db)
+            .await
+            .unwrap();
+        assert!(native_verify(&state, "revoked", "123456", "").await["error"].is_string());
+        assert_eq!(
+            entity::user_token::Entity::find()
+                .all(&state.db)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     async fn approve(state: &AppState, key: &str, admin: bool, level: i32) -> (Value, i32) {

@@ -446,11 +446,7 @@ pub async fn login(
             &form.secret,
             Some(&form.verification_code),
             Some(&form.tfa_code),
-            if state.config.app.disable_pwd_login {
-                services::login_security::ChallengeSources::FederatedOnly
-            } else {
-                services::login_security::ChallengeSources::All
-            },
+            services::login_security::ChallengeAudience::Native,
         )
         .await
         {
@@ -461,18 +457,15 @@ pub async fn login(
                 return resp::error(state.tr(&lang, &e));
             }
         };
-        if verified.federated {
-            return resp::error(state.tr(&lang, "OauthVerifyInConsole"));
-        }
         let user = verified.account;
         let device = verified.device;
-        let method = super::admin::challenge_method(false, verified.kind);
+        let method = super::admin::challenge_method(verified.federated, verified.kind);
         audit.subject(user.id);
         if !user.is_enabled() {
             audit.decision(method, "rejected", "account_disabled");
             return resp::error(state.tr(&lang, "UserDisabled"));
         }
-        let ut = match services::user::login(
+        let ut = match services::user::login_with_binding(
             &state.db,
             &state.jwt,
             &state.config,
@@ -483,9 +476,15 @@ pub async fn login(
                 device_id: device.id,
                 uuid: device.uuid,
                 ip,
-                login_type: login_log::TYPE_ACCOUNT.to_owned(),
+                login_type: if verified.federated {
+                    login_log::TYPE_OAUTH
+                } else {
+                    login_log::TYPE_ACCOUNT
+                }
+                .to_owned(),
                 platform: device.os,
             },
+            verified.oauth_binding_id,
         )
         .await
         {
@@ -564,7 +563,7 @@ pub async fn login(
         &user,
         services::user::LoginEvent {
             proof: services::user::LoginProof::SingleFactor,
-            client: form.device_info.r#type.clone(),
+            client: device.client_type,
             device_id: form.id.clone(),
             uuid: form.uuid.clone(),
             ip,
@@ -621,6 +620,15 @@ pub(super) fn client_session_response(
     )
 }
 
+/// A caller's device metadata cannot select the console challenge audience.
+pub(super) fn client_login_type(reported: &str) -> &'static str {
+    match reported {
+        login_log::CLIENT_APP => login_log::CLIENT_APP,
+        login_log::CLIENT_WEB | "browser" => login_log::CLIENT_WEB,
+        _ => login_log::CLIENT_NATIVE,
+    }
+}
+
 fn client_login_device_info(
     form: &LoginForm,
     ip: &str,
@@ -630,7 +638,7 @@ fn client_login_device_info(
         uuid: form.uuid.clone(),
         name: form.device_info.name.clone(),
         os: form.device_info.os.clone(),
-        client_type: form.device_info.r#type.clone(),
+        client_type: client_login_type(&form.device_info.r#type).to_owned(),
         ip: ip.to_string(),
         auto_login: form.auto_login,
     }

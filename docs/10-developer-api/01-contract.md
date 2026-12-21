@@ -19,7 +19,8 @@
 | `POST /api/oidc/auth` | 传 JSON，`op` 使用登录选项给出的名称，`id`、`uuid` 和 `deviceInfo` 描述请求设备。成功返回浏览器打开的 `url` 和仅供发起端轮询的 `code`，初始请求保留 5 分钟。客户端不能借设备类型创建管理台登录请求 |
 | `GET /api/admin/oauth/info`、`POST /api/admin/oauth/confirm` | 使用已登录的管理台会话，分别以查询参数和 JSON 字段 `code` 传入浏览器确认页标识。只处理待确认的网页授权。确认时先复核来源会话，不符合条件或已过期返回业务错误 101。权限见[网页授权说明](../03-config/03-sign-in.md) |
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
-| `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。过期、撤销或需要补充验证时返回错误。禁止缓存响应 |
+| `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
+| `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |

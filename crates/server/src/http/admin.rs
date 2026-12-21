@@ -23,7 +23,7 @@ use crate::http::security_audit::AuditContext;
 use crate::services;
 use crate::services::{audit, audit_devices};
 use crate::services::console_roles::ConsoleRole;
-use crate::services::login_security::{ChallengeSources, VerificationKind};
+use crate::services::login_security::{ChallengeAudience, VerificationKind};
 use crate::services::user::{LoginProof, AUTH_ENROLLMENT, AUTH_TOTP};
 use crate::state::AppState;
 use crate::support::admin_config::{AdminPanelConfig, logo_is_valid};
@@ -94,11 +94,7 @@ pub async fn login(
             &f.secret,
             Some(&f.verification_code),
             Some(&f.tfa_code),
-            if state.config.app.disable_pwd_login {
-                ChallengeSources::FederatedOnly
-            } else {
-                ChallengeSources::All
-            },
+            ChallengeAudience::Console,
         )
         .await
         {

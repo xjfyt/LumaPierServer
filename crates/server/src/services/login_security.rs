@@ -883,9 +883,9 @@ pub async fn confirm_password_reset(
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum ChallengeSources {
-    All,
-    FederatedOnly,
+pub enum ChallengeAudience {
+    Native,
+    Console,
 }
 
 #[derive(Debug)]
@@ -903,8 +903,9 @@ pub async fn verify_login_challenge(
     secret: &str,
     email_code: Option<&str>,
     totp_code: Option<&str>,
-    sources: ChallengeSources,
+    audience: ChallengeAudience,
 ) -> Result<VerifiedChallenge, String> {
+    use ::entity::login_log::{CLIENT_APP, CLIENT_NATIVE, CLIENT_WEB, CLIENT_WEB_ADMIN};
     let now_ts = Utc::now().timestamp();
     let mut query = login_verification::Entity::find()
         .filter(login_verification::Column::Secret.eq(secret.trim()))
@@ -913,7 +914,14 @@ pub async fn verify_login_challenge(
             login_verification::KIND_TOTP,
         ]))
         .filter(login_verification::Column::VerifiedAt.eq(0));
-    if let ChallengeSources::FederatedOnly = sources {
+    // Filter before consuming a code or advancing the account's TOTP counter.
+    // The login routes store a server-selected device type at issuance.
+    query = query.filter(match audience {
+        ChallengeAudience::Native => login_verification::Column::DeviceType
+            .is_in([CLIENT_NATIVE, CLIENT_APP, CLIENT_WEB]),
+        ChallengeAudience::Console => login_verification::Column::DeviceType.eq(CLIENT_WEB_ADMIN),
+    });
+    if config.app.disable_pwd_login {
         query = query.filter(login_verification::Column::Federated.eq(true));
     }
     let challenge = query
@@ -921,7 +929,7 @@ pub async fn verify_login_challenge(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "The verification code is incorrect or has expired".to_string())?;
-    if challenge.expires_at < now_ts {
+    if challenge.expires_at < now_ts || challenge.federated != challenge.oauth_binding_id.is_some() {
         return Err("The verification code is incorrect or has expired".to_string());
     }
     let u = user::Entity::find_by_id(challenge.user_id)
@@ -1650,7 +1658,7 @@ mod tests {
         let reserve =
             || create_login_challenge(&db, &account, &device, VerificationKind::Totp, "en");
         let verify = |challenge, code| {
-            verify_login_challenge(&db, &config, challenge, None, Some(code), ChallengeSources::All)
+            verify_login_challenge(&db, &config, challenge, None, Some(code), ChallengeAudience::Native)
         };
         let first = reserve().await.unwrap();
         let second = reserve().await.unwrap();
@@ -1729,6 +1737,7 @@ mod tests {
         login_verification::ActiveModel {
             user_id: Set(account.id),
             secret: Set("challenge".into()),
+            device_type: Set(::entity::login_log::CLIENT_NATIVE.into()),
             kind: Set(login_verification::KIND_EMAIL.into()),
             code_hash: Set(hash_code("challenge", "123456")),
             expires_at: Set(Utc::now().timestamp() + 60),
@@ -1743,7 +1752,7 @@ mod tests {
             "challenge",
             Some("wrong"),
             None,
-            ChallengeSources::All
+            ChallengeAudience::Native
         )
         .await
         .is_err());
@@ -1753,7 +1762,7 @@ mod tests {
             "challenge",
             Some("123456"),
             None,
-            ChallengeSources::All
+            ChallengeAudience::Native
         )
         .await
         .is_err());
@@ -1849,7 +1858,7 @@ mod tests {
                 &challenge.secret,
                 None,
                 Some("invalid"),
-                ChallengeSources::All
+                ChallengeAudience::Native
             )
             .await
             .is_err());
