@@ -20,6 +20,8 @@ const en = {
   submit: "Connect",
   canvas: "Remote screen",
   inputText: "Send text to device",
+  localIme: "Local IME",
+  imeHint: "Switch languages locally. Only confirmed text is sent.",
   connecting: "Connecting to the device…",
   approval: "Enter the device password or wait for approval.",
   wrongPassword: "That password did not work. Try again.",
@@ -50,6 +52,8 @@ const zh = {
   submit: "连接",
   canvas: "远程画面",
   inputText: "向设备输入文字",
+  localIme: "本机输入法",
+  imeHint: "在本机用 Shift 切换中英文，选词后自动发送",
   connecting: "正在连接设备…",
   approval: "请输入设备密码，或等待设备上的人员批准。",
   wrongPassword: "密码不正确，请重试。",
@@ -80,6 +84,8 @@ const ru = {
   submit: "Подключиться",
   canvas: "Удалённый экран",
   inputText: "Отправить текст на устройство",
+  localIme: "Локальный ввод",
+  imeHint: "Переключайте язык локально. Отправляется только готовый текст.",
   connecting: "Подключение к устройству…",
   approval: "Введите пароль устройства или дождитесь подтверждения.",
   wrongPassword: "Пароль не подошёл. Попробуйте снова.",
@@ -156,6 +162,7 @@ function startViewer(root: HTMLElement) {
   const password = root.querySelector<HTMLInputElement>("#guest-password")!;
   const canvas = root.querySelector<HTMLCanvasElement>("#guest-canvas")!;
   const textInput = root.querySelector<HTMLTextAreaElement>("#guest-text-input");
+  const ime = root.querySelector<HTMLButtonElement>("#guest-ime");
 
   const note = root.querySelector<HTMLElement>("#guest-note")!;
   const target = guestMode ? guestLaunch?.peer_id : webLaunch?.id;
@@ -197,6 +204,9 @@ function startViewer(root: HTMLElement) {
   const pressed = new Map<string, string>();
   const pointers = new Map<number, { button: number; x: number; y: number }>();
   let composing = false;
+  let pendingComposition = "";
+  let commitTimer: number | undefined;
+  let localIme = false;
   let displays: DisplayInfo[] = [];
   let screen = 0;
   let requestedScreen: number | undefined;
@@ -230,8 +240,27 @@ function startViewer(root: HTMLElement) {
     if (textInput) textInput.value = "";
   }
 
+  function textReady() {
+    return active && keyboard && textInput && !textInput.hidden && document.activeElement === textInput;
+  }
+
+  function flushComposition() {
+    if (commitTimer === undefined) return;
+    window.clearTimeout(commitTimer);
+    commitTimer = undefined;
+    const value = pendingComposition;
+    pendingComposition = "";
+    if (value && textReady()) {
+      moves.flush();
+      connection.inputString(value);
+    }
+  }
+
   function resetInput(release: boolean) {
     moves.cancel();
+    window.clearTimeout(commitTimer);
+    commitTimer = undefined;
+    pendingComposition = "";
     clearText();
     // Release before a local transition. A permission notice or remote close
     // can only clear local state, never send input on the old authorization.
@@ -254,6 +283,7 @@ function startViewer(root: HTMLElement) {
     passwordForm.hidden = true;
     canvas.hidden = true;
     displayField.hidden = true;
+    if (ime) ime.hidden = true;
     if (textInput) textInput.hidden = true;
     delete note.dataset.pending;
     finish(key === "unavailable" && webViewer ? "failed" : key);
@@ -263,14 +293,38 @@ function startViewer(root: HTMLElement) {
   function updateInput() {
     if (!keyboard) resetInput(false);
     if (!active) return;
-    if (textInput) textInput.hidden = !keyboard || !matchMedia("(pointer: coarse)").matches;
+    const touch = matchMedia("(pointer: coarse)").matches;
+    if (ime) {
+      ime.hidden = !keyboard || !textInput || touch;
+      ime.ariaPressed = String(localIme);
+      ime.title = text.imeHint;
+    }
+    if (textInput) {
+      textInput.hidden = !keyboard || (!touch && !localIme);
+      textInput.placeholder = localIme ? text.imeHint : "";
+    }
+    canvas.tabIndex = localIme && keyboard ? -1 : 0;
     show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
   }
+
+  function focusInput() {
+    const target = localIme && textInput && !textInput.hidden ? textInput : canvas;
+    target.focus({ preventScroll: true });
+  }
+
+  ime?.addEventListener("click", () => {
+    if (!active || !keyboard || ime.hidden) return;
+    resetInput(true);
+    localIme = !localIme;
+    updateInput();
+    focusInput();
+  });
 
   function waitForFrame() {
     resetInput(true);
     active = false;
     canvas.hidden = true;
+    if (ime) ime.hidden = true;
     if (textInput) textInput.hidden = true;
     if (timing) timing.hidden = true;
     waitingSince = performance.now();
@@ -378,7 +432,7 @@ function startViewer(root: HTMLElement) {
     canvas.hidden = false;
     note.hidden = true;
     updateInput();
-    canvas.focus({ preventScroll: true });
+    focusInput();
   });
 
   passwordForm.addEventListener("submit", (event) => {
@@ -441,7 +495,8 @@ function startViewer(root: HTMLElement) {
   canvas.addEventListener("pointerdown", (event) => {
     if (!active || !keyboard) return;
     event.preventDefault();
-    canvas.focus();
+    flushComposition();
+    focusInput();
     canvas.setPointerCapture(event.pointerId);
     pointer(event, 1);
   });
@@ -459,7 +514,7 @@ function startViewer(root: HTMLElement) {
 
   for (const type of ["keydown", "keyup"] as const) {
     canvas.addEventListener(type, (event) => {
-      if (!active || !keyboard) return;
+      if (!active || !keyboard || localIme) return;
       const down = type === "keydown";
       // event.key changes when Shift is released before its letter. Keep
       // the original name for this physical key until its matching release.
@@ -487,25 +542,43 @@ function startViewer(root: HTMLElement) {
     if (value) connection.inputString(value);
   });
   if (textInput) {
-    const ready = () => active && keyboard && !textInput.hidden && document.activeElement === textInput;
-    const sendText = () => {
-      const value = textInput.value;
-      clearText();
-      if (!ready() || !value) return;
+    textInput.addEventListener("blur", () => resetInput(true));
+    textInput.addEventListener("keydown", event => {
+      if (!textReady() || composing || event.isComposing || event.keyCode === 229 || event.key === "Process") return;
+      flushComposition();
+      const { key, altKey, ctrlKey, shiftKey, metaKey } = event;
+      // Let the OS handle layout switches and AltGr. Printable characters
+      // and paste arrive as text; the IME owns Enter/arrows while selecting.
+      if (["Shift", "Control", "Alt", "Meta", " "].includes(key) || (ctrlKey && altKey)) return;
+      if (((ctrlKey || metaKey) && key.toLowerCase() === "v") || (shiftKey && key === "Insert")) return;
+      const shortcut = key.length === 1 && (ctrlKey || metaKey || altKey);
+      const name = controlKeys[key] || (shortcut || /^F([1-9]|1[0-2])$/.test(key) ? key : "");
+      if (!name) return;
+      event.preventDefault();
       moves.flush();
-      connection.inputString(value);
-    };
-    textInput.addEventListener("blur", clearText);
-    textInput.addEventListener("paste", event => {
-      if (!ready() || !clipboard) event.preventDefault();
+      connection.inputKey(name, true, false, altKey, ctrlKey, shiftKey, metaKey);
+      connection.inputKey(name, false, false, false, false, false, false);
     });
-    textInput.addEventListener("compositionstart", () => { composing = ready(); });
-    textInput.addEventListener("compositionend", () => {
-      if (composing) sendText();
-      else clearText();
+    textInput.addEventListener("paste", event => {
+      if (!textReady() || !clipboard) event.preventDefault();
+    });
+    textInput.addEventListener("compositionstart", () => {
+      flushComposition();
+      composing = !!textReady();
+    });
+    textInput.addEventListener("compositionend", event => {
+      // Empty data means cancellation even if the browser still shows the draft.
+      const value = event?.data ?? textInput.value;
+      if (composing && textReady() && value) {
+        // Chromium finalizes a draft immediately before blur. Allow blur
+        // to cancel it, but flush ahead of the next deliberate input.
+        pendingComposition = value;
+        commitTimer = window.setTimeout(flushComposition, 0);
+      }
+      clearText();
     });
     textInput.addEventListener("beforeinput", event => {
-      if (!ready() || (!clipboard && event.inputType === "insertFromPaste")) {
+      if (!textReady() || (!clipboard && event.inputType === "insertFromPaste")) {
         event.preventDefault();
         clearText();
         return;
@@ -514,6 +587,7 @@ function startViewer(root: HTMLElement) {
       // A virtual keyboard can issue only beforeinput when the field is empty.
       if (event.inputType === "deleteContentBackward") {
         event.preventDefault();
+        flushComposition();
         moves.flush();
         connection.inputKey("Backspace", true, false, false, false, false, false);
         connection.inputKey("Backspace", false, false, false, false, false, false);
@@ -521,10 +595,15 @@ function startViewer(root: HTMLElement) {
     });
     textInput.addEventListener("input", event => {
       const input = event as InputEvent;
-      if (!ready() || (!clipboard && input.inputType === "insertFromPaste")) return clearText();
+      if (!textReady() || (!clipboard && input.inputType === "insertFromPaste")) return clearText();
       if (composing || input.isComposing) return;
       if (input.inputType === "insertCompositionText" || input.inputType === "insertFromComposition") return clearText();
-      sendText();
+      const value = textInput.value;
+      clearText();
+      if (!value) return;
+      flushComposition();
+      moves.flush();
+      connection.inputString(value);
     });
   }
   window.addEventListener("blur", () => resetInput(true));

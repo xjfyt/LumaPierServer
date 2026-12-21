@@ -7,7 +7,7 @@
   <base href="/webguest/">
   <title>LumaPier</title>
   <link rel="icon" href="favicon.svg">
-  <link rel="stylesheet" href="guest.css">
+  <link rel="stylesheet" href="guest.css?v=lumapier-0.1.0-7">
 </head>
 <body>
   <main id="guest-viewer">
@@ -23,6 +23,7 @@
           <span data-guest-label="display">Display</span>
           <select id="guest-display"></select>
         </label>
+        <button id="guest-ime" type="button" aria-controls="guest-text-input" aria-pressed="false" data-guest-label="localIme" hidden>Local IME</button>
         <button id="guest-fullscreen" type="button" data-guest-label="fullscreen">Fullscreen</button>
         <button id="guest-disconnect" class="guest-disconnect" type="button" data-guest-label="disconnect">Disconnect</button>
       </div>
@@ -41,11 +42,11 @@
         <button class="guest-submit" type="submit" data-guest-label="submit">Connect</button>
       </form>
     </div>
-    <div class="guest-mobile-input">
+    <div class="guest-text-bar">
       <label for="guest-text-input" data-guest-label="inputText">Send text</label>
-      <textarea id="guest-text-input" rows="1" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" hidden></textarea>
+      <textarea id="guest-text-input" rows="1" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" hidden></textarea>
     </div>
   </main>
-  <script type="module" src="js/dist/index.js?v=lumapier-0.1.0-6"></script>
+  <script type="module" src="js/dist/index.js?v=lumapier-0.1.0-7"></script>
 </body>
 </html>

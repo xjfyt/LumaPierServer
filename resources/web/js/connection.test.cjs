@@ -398,8 +398,8 @@ test("Web and guest viewers enable input only after drawing the selected display
   }
 });
 
-async function inputViewer(path) {
-  const nodes = new Map(), timers = new Map(), sent = [];
+async function inputViewer(path, touch = true) {
+  const nodes = new Map(), timers = new Map(), sent = [], modifiers = [];
   const clock = { now: 0, reads: 0 }, captures = new Set(), transitions = [];
   let draw, id = 0;
   const node = key => {
@@ -426,12 +426,12 @@ async function inputViewer(path) {
     switchDisplay() { transitions.push(["switch", sent.length]); }
     close() { transitions.push(["close", sent.length]); }
     inputMouse(mask, x, y) { sent.push([mask, x, y]); }
-    inputKey(name, down) { sent.push([name, down]); }
+    inputKey(name, down, press, ...mods) { sent.push([name, down]); modifiers.push(mods); }
     inputString(value) { sent.push([value]); }
   }
   await loadClient("guest-viewer", {}, {
     Connection, window, document, location: new URL("http://localhost" + path),
-    navigator: { language: "en" }, Option: class {}, matchMedia: () => ({ matches: true }),
+    navigator: { language: "en" }, Option: class {}, matchMedia: () => ({ matches: touch }),
     sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
     localStorage: { getItem: key => key === "lumapier.web.session"
       ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
@@ -454,8 +454,88 @@ async function inputViewer(path) {
   move(0);
   draw({}, clock.now);
   assert.equal(sent.length, 0);
-  return { node, emit, canvas, event, move, advance, draw, window, document, timers, sent, clock, captures, transitions };
+  return { node, emit, canvas, event, move, advance, draw, window, document, timers, sent, clock, captures, transitions, modifiers };
 }
+
+test("Desktop local IME keeps layout switches and candidate selection local, then sends only confirmed text", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const { node, canvas, event, sent, document, modifiers, advance } = await inputViewer(path, false);
+    const field = node("#guest-text-input"), ime = node("#guest-ime");
+    assert.equal(ime.hidden, false);
+    assert.equal(ime.ariaPressed, "false");
+    assert.equal(field.hidden, true);
+    ime.click();
+    assert.equal(ime.ariaPressed, "true");
+    assert.equal(field.hidden, false);
+    assert.equal(document.activeElement, field);
+    node("#guest-display").focus();
+    canvas.pointerdown(event(100));
+    canvas.pointerup(event(100));
+    assert.equal(document.activeElement, field);
+    sent.length = 0;
+    const localKey = (key, options = {}) => field.keydown({ key, ...options, preventDefault() { assert.fail(key); } });
+    localKey("Shift");
+    localKey(" ", { metaKey: true });
+    localKey(" ", { ctrlKey: true });
+    localKey("v", { ctrlKey: true });
+    localKey("a");
+    localKey("Enter", { keyCode: 229 });
+    field.compositionstart();
+    field.value = "zhong";
+    field.input({ isComposing: true });
+    for (const key of ["ArrowLeft", "ArrowDown", "Backspace", "Enter", "Escape", "1"]) localKey(key);
+    assert.deepEqual(sent, []);
+    field.compositionend({ data: "中" });
+    field.value = "中";
+    field.input({ inputType: "insertFromComposition" });
+    advance(1);
+    field.compositionstart();
+    field.value = "quxiao";
+    field.compositionend({ data: "" });
+    field.value = "A";
+    field.input({ inputType: "insertText" });
+    assert.deepEqual(sent.splice(0), [["中"], ["A"]]);
+    let blocked = 0;
+    for (const key of ["a", "ArrowLeft", "Backspace", "Enter"]) {
+      field.keydown({ key, altKey: false, ctrlKey: key === "a", shiftKey: false, metaKey: false,
+        preventDefault() { blocked++; } });
+    }
+    assert.equal(blocked, 4);
+    assert.deepEqual(modifiers[0], [false, true, false, false]);
+    assert.deepEqual(sent.splice(0), [["a", true], ["a", false], ["LeftArrow", true], ["LeftArrow", false],
+      ["Backspace", true], ["Backspace", false], ["Return", true], ["Return", false]]);
+    ime.click();
+    assert.equal(document.activeElement, canvas);
+    assert.equal(field.hidden, true);
+    canvas.keydown({ ...event(0), key: "Shift" });
+    canvas.keyup({ ...event(0), key: "Shift" });
+    assert.deepEqual(sent, [["Shift", true], ["Shift", false]]);
+  }
+});
+
+test("Desktop local IME clears pending text across permission, display and session changes", async () => {
+  for (const path of ["/webclient/viewer.html", "/webguest/"]) {
+    const { node, emit, draw, sent, document, advance } = await inputViewer(path, false);
+    const field = node("#guest-text-input"), ime = node("#guest-ime");
+    ime.click();
+    for (const interrupt of [
+      () => { emit("permission", { keyboard: "false" }); assert.equal(ime.hidden, true);
+        emit("permission", { keyboard: "true" }); field.focus(); },
+      () => { emit("switch_display", { display: "1" }); assert.equal(ime.hidden, true);
+        draw({}, 22); assert.equal(document.activeElement, field); },
+      () => { field.compositionend({ data: "草稿" }); field.blur(); field.focus(); },
+      () => { node("#guest-disconnect").click(); assert.equal(ime.hidden, true); },
+    ]) {
+      field.compositionstart();
+      field.value = "草稿";
+      interrupt();
+      assert.equal(field.value, "");
+      field.compositionend({ data: "草稿" });
+      advance(25);
+      assert.deepEqual(sent, []);
+    }
+  }
+});
 
 test("Web and guest viewers coalesce only absolute mouse hover and order it before input", async () => {
   for (const path of ["/webclient/viewer.html", "/webguest/"]) {
@@ -501,6 +581,7 @@ test("Web and guest viewers coalesce only absolute mouse hover and order it befo
     field.compositionstart();
     field.value = "文字";
     field.compositionend();
+    advance(clock.now);
     assert.deepEqual(sent.splice(0), [[0, 10, 25], [0, 11, 25], [3, 0, -1], [0, 12, 25],
       [0, 13, 25], ["a", true], ["a", false], [0, 14, 25], [0, 15, 25], ["text"],
       [0, 16, 25], [0, 17, 25], ["文字"]]);
@@ -610,6 +691,7 @@ test("Drag releases precede display changes and local close, and never replay af
 test("Soft keyboard discards interrupted composition and sends Backspace on an empty field", async () => {
   for (const path of ["/webclient/viewer.html", "/webguest/"]) {
     const { node, emit, sent, event } = await inputViewer(path);
+    assert.equal(node("#guest-ime").hidden, true);
     const field = node("#guest-text-input");
     const backspace = { ...event(0), inputType: "deleteContentBackward" };
     field.focus();
