@@ -13,7 +13,7 @@
 | --- | --- |
 | 00 约定 | [文档和开发规则](00-doc-rules.md) |
 | 01 概览 | [架构、组件和版本](01-overview/01-architecture.md) |
-| 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) · [双架构离线部署和校验](02-getting-started/02-offline.md) |
+| 02 快速开始 | [安装、桌面登记与首次连接](02-getting-started/01-deploy.md) · [双架构离线部署和校验](02-getting-started/02-offline.md) |
 | 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) · [同机 Nginx 接入 HTTPS 和 WSS](03-config/02-proxy.md) · [客户端网页授权与企业单点登录](03-config/03-sign-in.md) |
 | 04 功能模块 | [用户、权限、设备、策略和审计](04-modules/01-console.md) · [个人设备偏好与旧数据迁移](04-modules/02-device-preferences.md) |
 | 05 维护 | [日常巡检与容量管理](05-maintenance/02-operations.md) · [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
@@ -21,7 +21,7 @@
 | 07 借鉴 | [项目来源与选型记录](07-inspired/00-overview.md) |
 | 08 进度 | [主分支回归范围](08-progress/05-current.md) · [beta.11 下载与升级](08-progress/07-beta11.md) · [beta.10 历史说明](08-progress/06-beta10.md) · [beta.9 历史说明](08-progress/04-beta9.md) · [功能验收和限制](08-progress/01-acceptance.md) · [前期回归清单](08-progress/03-regression.md) · [首轮变更](08-progress/02-changes.md) |
 | 09 历史归档 | [实施计划、接口清单、版本对照和验证设计](09-archive/00-overview.md) |
-| 10 接口 | [客户端、官方脚本和后台 API](10-developer-api/01-contract.md) |
+| 10 接口 | [桌面目录与实时协助、客户端、官方脚本和后台 API](10-developer-api/01-contract.md) |
 | 11 运行平台 | [各平台验证状态](11-hosts/01-support.md) |
 
 ## 二、对照资料

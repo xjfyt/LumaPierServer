@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — [构建环境](../../Dockerfile)、[镜像打包](../../deploy/package.sh)、[镜像工作流](../../.github/workflows/lumapier-images.yml)、[启动器分发](../../deploy/install-client.sh)、[发布预检](../../tools/github-release.py)<br>
 > **维护提示** — 变更锁文件、运行依赖、信令版本、包格式、持续集成或发布条件时同步验证。<br>
-> **最后验证** — 2026-12-19（仅核对管理台入口，原部署验证为 2026-12-13）
+> **最后验证** — 2026-12-21（核对桌面联调入口，原部署验证为 2026-12-13）
 
 ## 一、开发构建
 
@@ -19,6 +19,8 @@ pwsh -NoProfile -File tools/check-docs.ps1 -Mode docs:check:strict
 ```
 
 控制台和网页连接首页在 `web/`，依次输出至 `resources/admin/` 和其子目录 `connect/`，不直接提交构建产物。会话画布、通信组件和经典版位于 `resources/web/`，重建步骤、依赖来源、摘要与许可证见 [VENDOR](../../resources/web/VENDOR.md)。更新这些资源后需重新编译服务端。Linux 为服务端交付平台，Windows 上游兼容性限制见[平台记录](../11-hosts/01-support.md)。
+
+发布包含管理库 298 的服务端前，按[接口约定](../10-developer-api/01-contract.md)单独运行桌面联调，并在隔离的 297 数据副本完成[升级与恢复对账](../05-maintenance/01-recovery.md)。检查离线包的 Nginx 示例含 `/api/desktop/live`。服务端应先于配套桌面客户端切换。
 
 ## 二、服务端镜像
 

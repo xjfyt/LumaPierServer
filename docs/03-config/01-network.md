@@ -3,13 +3,13 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
 > **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
-> **最后验证** — 2026-12-19（仅核对管理台入口，原部署验证为 2026-12-13）
+> **最后验证** — 2026-12-21（核对桌面连接路由，原部署验证为 2026-12-13）
 
 ## 一、端口
 
 | 默认端口 | 用途 | 绑定 |
 | --- | --- | --- |
-| 21114/TCP | 控制台、HTTP API 和内置 Web 客户端 | 固定回环 |
+| 21114/TCP | 控制台、HTTP API、桌面实时通道和内置 Web 客户端 | 固定回环 |
 | 21115/TCP | NAT 类型探测 | LP_BIND |
 | 21116/TCP 和 UDP | ID 注册和信令 | LP_BIND |
 | 21117/TCP | 中继 hbbr | LP_BIND |
@@ -31,7 +31,9 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 多台客户端共用时，使用有效的 HTTPS 反向代理。设置 `.env` 的 `LP_PUBLIC_API` 为完整 API 根地址，如 `https://desk.example.org`，并设置 `LP_WS_ID` 与 `LP_WS_RELAY` 为代理实际提供的两个 WSS 入口。代理须正确转发 WebSocket Upgrade，管理台和首次初始化入口需限制来源。不要在外部网络暴露明文管理连接。修改后使用 `docker compose up -d --wait`，检查「运行总览」中「客户端接入」的地址和重新导出的配置。hbbs 和 hbbr 在同一容器内继续通过回环回查授权。
 
-在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、两条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
+在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、三条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
+
+使用 LumaPier 桌面版 v0.1.1 时，电脑仅需通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
 
 ## 三、部署参数
 

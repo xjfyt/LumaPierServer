@@ -1,0 +1,243 @@
+"""Exercise four simulated desktops on an empty, disposable PostgreSQL installation.
+
+Install the smoke_console.py dependencies plus websockets>=15. Forward the API
+to a private loopback port, run once, then discard the test database.
+
+LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
+
+Only synthetic frames and events are exchanged. No system desktop APIs are used.
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import secrets
+import time
+import uuid
+from contextlib import ExitStack
+
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect
+
+if __package__:
+    from .smoke_console import Console, check
+    from .smoke_device_directory import request
+else:
+    from smoke_console import Console, check
+    from smoke_device_directory import request
+
+
+# 2 x 2 solid grey test image, generated offline with a JPEG encoder.
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwc"
+    "KDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAA"
+    "AAAAAAAAAAD/2gAIAQEAAD8AP//Z"
+)
+MOVE = {"kind": "move", "x": 1234, "y": 4321}
+REGISTER = "/api/desktop/register"
+DEVICES = "/api/desktop/devices"
+PREFERENCE = "/api/desktop/preference"
+
+
+class Desktop:
+    def __init__(self, qa, account, platform, name, installation=None):
+        self.qa = qa
+        self.installation = installation or str(uuid.uuid4())
+        self.name, self.platform = name, platform
+        login = qa.request("/api/login", dict(
+            account, type="account", id="lumapier-desktop:" + name, uuid=self.installation,
+            deviceInfo={"type": "client", "os": platform, "name": name},
+        ))
+        check(login.get("access_token"), "Desktop login failed")
+        self.token = login["access_token"]
+        result = request(qa, REGISTER, self.token, {})
+        self.id = result["id"]
+        check(result["code"] == 0 and re.fullmatch(r"[0-9]{10}", self.id), "Unexpected device ID")
+        check(request(qa, REGISTER, self.token, {}) == result, "Unstable device registration")
+        self.next_call = 0
+
+    def directory(self):
+        page = request(self.qa, DEVICES, self.token)
+        rows = {row["id"]: row for row in page["data"]}
+        check(page["code"] == 0 and page["local_id"] == self.id and len(rows) == len(page["data"]),
+              "Duplicate desktop or incorrect local ID")
+        return rows
+
+    def socket(self):
+        url = self.qa.url.replace("http", "ws", 1) + "/api/desktop/live"
+        return connect(
+            url, additional_headers={"Authorization": "Bearer " + self.token},
+            proxy=None, compression=None, open_timeout=5, close_timeout=2,
+        )
+
+    def open(self, stack):
+        self.ws = stack.enter_context(self.socket())
+        self.expect("ready", id=self.id)
+
+    def send(self, action, **values):
+        self.ws.send(json.dumps(dict(type=action, **values)))
+
+    def expect(self, action, **values):
+        message = json.loads(self.ws.recv(timeout=8))
+        check(all(message.get(k) == v for k, v in dict(type=action, **values).items()),
+              f"Unexpected message while waiting for {action}")
+        return message
+
+    def barrier(self):
+        # Ordered delivery makes a pong a deterministic check that the previous
+        # command was processed. Any unexpected input or frame fails the test.
+        self.send("ping")
+        self.expect("pong")
+
+    def call(self, host, *, watch=False, same=True, failure=None):
+        time.sleep(max(0, self.next_call - time.monotonic()))
+        self.send("call", id=host.id, watch=watch)
+        self.next_call = time.monotonic() + 2.15
+        if failure:
+            self.expect("ended", reason=failure)
+            return
+        sid = self.expect("waiting")["sid"]
+        check(str(uuid.UUID(sid)) == sid, "Expected a fresh session ID")
+        host.expect("offer", sid=sid, id=self.id, name=self.name, same=same, watch=watch)
+        return sid
+
+
+def check_directory(qa, owner_id, household, visitor):
+    first, second, mac = household
+    check(len({d.id for d in [*household, visitor]}) == 4, "Device IDs were reused")
+    for device in household:
+        rows = device.directory()
+        check(set(rows) == {d.id for d in household}, "Incorrect household scope")
+        for other in household:
+            row = rows[other.id]
+            check(row["owner_guid"] == str(owner_id) and row["owned"] and row["status"] == 1
+                  and row["row_id"] > 0 and row["online"] is False
+                  and row["info"] == {"device_name": other.name, "os": other.platform}
+                  and other.installation not in json.dumps(row), "Unexpected desktop metadata")
+    check(set(visitor.directory()) == {visitor.id}, "Unexpected cross-account visibility")
+    change = {"id": mac.id, "expected_version": 0, "alias": "书房"}
+    request(qa, PREFERENCE, visitor.token, change, status=403)
+    check(request(qa, PREFERENCE, first.token, change)["version"] == 1, "Alias write failed")
+    request(qa, PREFERENCE, second.token, change, status=409)
+    request(qa, PREFERENCE, second.token, {"id": mac.id, "expected_version": 1, "favorite": True})
+    check(first.directory()[mac.id]["preference"] ==
+          {"id": mac.id, "favorite": True, "alias": "书房", "version": 2}, "Preference mismatch")
+    print("PASS  stable per-account installation IDs, same hostnames and synced preferences", flush=True)
+
+
+def accept(viewer, host, sid):
+    host.send("accept", sid=sid)
+    for device in (viewer, host):
+        device.expect("started", sid=sid)
+    packet = sid.encode("ascii") + JPEG
+    host.ws.send(packet)
+    check(viewer.ws.recv(timeout=5) == packet, "Frame delivery failed")
+
+
+def end(actor, other, sid, reason="closed"):
+    actor.send("end", sid=sid)
+    for device in (actor, other):
+        device.expect("ended", sid=sid, reason=reason)
+
+
+def check_links(qa, first, second, mac, visitor):
+    with ExitStack() as stack:
+        for device in (first, second, mac, visitor):
+            device.open(stack)
+        check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
+        second.call(second, failure="unavailable")
+        sid = first.call(mac)
+        # Pairing cannot be accepted from the requesting end. The following
+        # messages must not reach the other endpoint until the host accepts.
+        first.send("accept", sid=sid)
+        first.send("input", sid=sid, event=MOVE)
+        first.barrier()
+        mac.ws.send(sid.encode("ascii") + JPEG)
+        mac.barrier()
+        first.barrier()
+        accept(first, mac, sid)
+        try:
+            with mac.socket():
+                raise RuntimeError("Duplicate socket replaced an active host")
+        except InvalidStatus as error:
+            check(error.response.status_code == 409, "Expected duplicate connection conflict")
+        mac.barrier()
+        second.call(mac, failure="busy")
+        first.send("input", sid=sid, event=MOVE)
+        mac.expect("input", sid=sid, event=MOVE)
+        end(first, mac, sid)
+        print("PASS  online presence, self-call rejection, consent, duplicate, busy, JPEG and input", flush=True)
+
+        rejected = visitor.call(second, same=False)
+        end(second, visitor, rejected, "declined")
+        watch = visitor.call(second, same=False, watch=True)
+        accept(visitor, second, watch)
+        visitor.send("input", sid=watch, event=MOVE)
+        visitor.barrier()
+        second.barrier()
+        end(second, visitor, watch)
+        print("PASS  cross-account assistance, refusal and view-only mode", flush=True)
+
+        for device in (first, second, mac, visitor):
+            device.barrier()
+        current = first.call(mac)
+        check(current != sid, "Session ID reused")
+        accept(first, mac, current)
+        first.send("input", sid=sid, event=MOVE)
+        first.barrier()
+        mac.barrier()
+        sessions = request(qa, "/api/login-devices", mac.token)["data"]
+        session = next(row["session_id"] for row in sessions if row["current"])
+        path = f"/api/login-devices/{session}/revoke"
+        request(qa, path, visitor.token, {}, status=404)
+        request(qa, path, first.token, {})
+        first.expect("ended", sid=current, reason="closed")
+        request(qa, DEVICES, mac.token, status=401)
+        check(not first.directory()[mac.id]["online"], "Revoked desktop still online")
+        second.ws.close()
+        deadline = time.monotonic() + 3
+        while first.directory()[second.id]["online"]:
+            check(time.monotonic() < deadline, "Closed desktop still online")
+            time.sleep(.05)
+        print("PASS  session isolation, targeted revocation during control, disconnect and offline state", flush=True)
+
+
+def verify(qa):
+    # Exercise the same account layout as a personal deployment. Even the
+    # initial administrator must only see their own desktops on these routes.
+    check(qa.request("/health")["database"]["status"] == "ok", "Unhealthy database")
+    check(qa.admin("setup/status")["can_initialize"], "Refusing to change an initialized server")
+    stamp = secrets.token_hex(4)
+    owner = {"username": "owner-" + stamp, "password": secrets.token_urlsafe(24)}
+    info = qa.admin("setup/initialize", dict(owner, confirmPassword=owner["password"]))
+    qa.token = info["token"]
+    check(qa.admin("backups")["database"] == "postgresql", "Expected a fresh PostgreSQL instance")
+    owner_id = qa.admin("user/current")["guid"]
+    guest, _ = qa.account("visitor-" + stamp, 1)
+    initial = Desktop(qa, owner, "Windows", "office")
+    first = Desktop(qa, owner, "Windows", "office", initial.installation)
+    check(first.id == initial.id, "Re-login changed the ID")
+    second = Desktop(qa, owner, "Windows", "office")
+    mac = Desktop(qa, owner, "macOS", "studio")
+    visitor = Desktop(qa, guest, "Windows", "office", first.installation)
+    check_directory(qa, owner_id, [first, second, mac], visitor)
+    check_links(qa, first, second, mac, visitor)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--empty-qa-port", type=int, required=True)
+    args = parser.parse_args()
+    if os.environ.get("LUMAPIER_DESKTOP_QA") != "isolated-postgresql":
+        parser.error("Requires LUMAPIER_DESKTOP_QA=isolated-postgresql")
+    qa = Console(args.empty_qa_port)
+    try:
+        verify(qa)
+    finally:
+        qa.http.close()
+
+
+if __name__ == "__main__":
+    main()

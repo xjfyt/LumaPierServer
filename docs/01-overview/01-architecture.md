@@ -3,12 +3,13 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`crates/server/src/http/router.rs`、[会话限制](../../crates/server/src/services/device_admission.rs)、[启动迁移](../../crates/server/src/bootstrap.rs)<br>
 > **维护提示** — 更新母版、协议边界、存储或运行平台后修订。<br>
-> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-21（核对桌面接口和迁移，历史验收按原日期）
 
 ## 一、运行关系
 
 | 层 | 当前组件 | 边界 |
 | --- | --- | --- |
+| LumaPier 桌面版 v0.1.1 | [设备目录](../../crates/server/src/http/desktop_devices.rs)和[实时通道](../../crates/server/src/http/desktop_live.rs) | API 进程为登录实例分配 ID，按账号返回目录。经过被控端同意，画面和输入经同一进程转发。 |
 | Windows 接入 | [LumaPier 启动器 0.1.0](https://github.com/xjfyt/LumaPier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
 | 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/LumaPier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带 LumaPier 启动器的基础包。 |
 | 管理台 | React、Kumo、TypeScript 和 Rust Axum | 管理员通过 `/_admin/` 管理身份、授权和日志，客户端走 `/api/`。 |
@@ -18,6 +19,10 @@
 | 存储 | PostgreSQL 17.10、信令本地 SQLite、持久化目录 | PostgreSQL 存管理业务和审计。hbbs 的 `db_v2.sqlite3` 只维护协议索引。信令密钥、TOTP 密钥和文件另行持久化。 |
 
 ## 二、一次连接
+
+新版桌面连接由被控端逐次同意，或根据本次登录中明确开启的同账号许可自动接受。[桌面协议](../10-developer-api/01-contract.md)使用 WSS，服务端可见中转内容，当前没有端到端加密或 P2P 直连。
+
+以下流程和第三节的控制角色适用于使用 hbbs 的设备。
 
 1. 被控端通过自建服务器登记并上报设备信息。管理员核对实体，绑定用户或设备组。
 2. 主控端登录后获取可见组、设备或通讯录。hbbs 对新受管连接回查账号和目标设备，再决定是否继续协商。
@@ -38,7 +43,7 @@
 
 ## 四、可替换边界
 
-部署将信令和管理 API 放在同一容器，授权回查使用容器回环。数据库在独立容器，未发布数据库端口。生产环境若拆分信令与 API，需要同时调整回查服务、证书和信任配置。当前 [CrossDesk 借鉴](../07-inspired/projects/crossdesk.md) 涉及设备状态墙、趋势和接入检测，未引入第二套远控协议栈。
+部署将信令和管理 API 放在同一容器，授权回查使用容器回环。数据库在独立容器，未发布数据库端口。生产环境若拆分信令与 API，需要同时调整回查服务、证书和信任配置。当前 [CrossDesk 借鉴](../07-inspired/projects/crossdesk.md) 涉及设备状态墙、趋势和接入检测，不涉及新版桌面实时通道。
 
 ## 五、版本核对
 
@@ -50,6 +55,7 @@
 | 294 → 295（主分支） | `control_roles` 新增可空整数列 `extra_denies`，保存额外十项禁用设置。旧记录的空值表示没有额外禁用，原三项保留。升级后对照原有用户和角色检查合并结果。 |
 | 295 → 296 | `audit_conns.audit_instance` 可空，旧记录保留空值。为同号会话查找、回执过期、离线扫描与最近心跳建立四个索引。大表建索引可能阻塞写入，先在隔离副本评估维护窗口。 |
 | 296 → 297（主分支） | 新增按账号和设备行保存的[个人设备偏好](../04-modules/02-device-preferences.md)。首次升级只建表。导入单独预览和确认，保留旧记录。 |
+| 297 → 298 | 新增 `desktop_devices`，按账号和安装标识唯一，同站设备 ID 唯一。为 `login_logs.user_token_id` 建索引。旧登录和 `peers` 不会自动转成桌面设备。 |
 
 管理库结构版本与 PostgreSQL 版本相互独立。需要回退时，用升级前备份与对应旧镜像在独立目录恢复，不要将旧程序直接指向已迁移的库。
 

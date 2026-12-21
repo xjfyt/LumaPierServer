@@ -34,6 +34,20 @@ server {
         proxy_pass http://127.0.0.1:21114;
     }
 
+    # Native desktop signalling, video and input use the API worker. Keep
+    # the full upstream path and the original Authorization / Origin headers.
+    location = /api/desktop/live {
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_pass http://127.0.0.1:21114;
+    }
+
     location = /ws/id {
         proxy_set_header Host $host;
         proxy_set_header Upgrade $http_upgrade;
