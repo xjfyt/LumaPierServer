@@ -274,20 +274,34 @@ async function checkVideoTools(page, mobile, watch) {
     await page.mouse.move(x - 120, y, { steps: 5 });
     await page.mouse.up();
   }
-  await page.waitForFunction(() => document.querySelector(".guest-stage").scrollLeft > 0, null, { timeout: 3000 });
+  // TouchEnd can start a compositor fling. Wait for the positive offset
+  // to settle across animation frames before placing the next tap.
+  await page.waitForFunction(() => {
+    const offset = document.querySelector(".guest-stage").scrollLeft;
+    window.stableFrames = offset > 0 && offset === window.panOffset ? window.stableFrames + 1 : 0;
+    window.panOffset = offset;
+    return window.stableFrames >= 6;
+  }, null, { timeout: 5000 });
   assert.deepEqual(await page.evaluate(() => window.sent), []);
   if (!watch) {
     await pan.click();
-    await stage.evaluate(el => el.scrollTo(180, 100));
-    const rect = await canvas.boundingBox();
+    await stage.evaluate(el => el.scrollTo({ left: 180, top: 100, behavior: "instant" }));
+    // Use the same event instant as the viewer. Playwright's earlier box
+    // and a touch's layout viewport can differ during a mobile relayout.
+    await canvas.evaluate(el => el.addEventListener("pointerdown", event => {
+      const { left, top } = el.getBoundingClientRect();
+      window.tap = { x: event.clientX - left, y: event.clientY - top, scrollLeft: el.parentElement.scrollLeft };
+    }, { capture: true, once: true }));
     const stageRect = await stage.boundingBox();
     const px = Math.round(stageRect.x + 50), py = Math.round(stageRect.y + 60);
     if (mobile) await page.touchscreen.tap(px, py);
     else await page.mouse.click(px, py);
-    const buttons = await page.evaluate(() => window.buttons.splice(0));
+    const { buttons, tap } = await page.evaluate(() => ({ buttons: window.buttons.splice(0), tap: window.tap }));
     assert.deepEqual(buttons.map(b => b[0]), [9, 10]);
-    assert(Math.abs(buttons[0][1] - (px - rect.x - 1280)) <= 1);
-    assert(Math.abs(buttons[0][2] - (py - rect.y)) <= 1);
+    assert.equal(tap.scrollLeft, 180);
+    const context = JSON.stringify({ mobile, px, py, tap, buttons });
+    assert(Math.abs(buttons[0][1] - (tap.x - 1280)) <= 1, context);
+    assert(Math.abs(buttons[0][2] - tap.y) <= 1, context);
   }
   if (mobile) await page.setViewportSize({ width: 740, height: 360 });
   await options.click();
