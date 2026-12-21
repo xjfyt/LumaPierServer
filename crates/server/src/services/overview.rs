@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 
-use entity::{address_book, audit_conn, audit_file, peer, share_record, user};
+use entity::{address_book, audit_alarm, audit_conn, audit_file, peer, share_record, user};
 
 use super::{active_connection, audit, audit_devices, login_log, peer::Inspection};
 mod activity;
@@ -52,6 +52,9 @@ pub struct OverviewTotals {
     pub stale_devices: u64,
     pub disabled_devices: u64,
     pub ungrouped_devices: u64,
+    pub unassigned_devices: u64,
+    pub pending_admissions: u64,
+    pub today_alerts: u64,
     pub active_connections: u64,
     pub address_books: u64,
     pub share_records: u64,
@@ -202,6 +205,9 @@ pub async fn load(
             stale_devices: fleet.stale,
             disabled_devices: fleet.disabled,
             ungrouped_devices: fleet.ungrouped,
+            unassigned_devices: fleet.unassigned,
+            pending_admissions: super::device_admission::pending_count(db).await?,
+            today_alerts: today_alerts(db, now, audit::audit_timezone()).await?,
             active_connections: active_connection::count(db).await?,
             address_books: address_book::Entity::find().count(db).await?,
             share_records: share_record::Entity::find().count(db).await?,
@@ -214,6 +220,19 @@ pub async fn load(
         recent_logins,
         recent_connections,
     })
+}
+
+async fn today_alerts(
+    db: &DatabaseConnection,
+    now: DateTime<Utc>,
+    zone: chrono_tz::Tz,
+) -> Result<u64, sea_orm::DbErr> {
+    let today = now.with_timezone(&zone).date_naive();
+    let since = audit::start_of_day(today, zone).map_err(|e| sea_orm::DbErr::Custom(e.into()))?;
+    audit_alarm::Entity::find()
+        .filter(audit_alarm::Column::CreatedAt.between(since, now.naive_utc()))
+        .count(db)
+        .await
 }
 
 fn platform_name(os: &str) -> &'static str {
@@ -242,6 +261,7 @@ struct FleetSummary {
     stale: u64,
     disabled: u64,
     ungrouped: u64,
+    unassigned: u64,
     platforms: Vec<NameCount>,
 }
 
@@ -255,6 +275,7 @@ struct PlatformTotals {
     stale: i64,
     disabled: i64,
     ungrouped: i64,
+    unassigned: i64,
 }
 
 async fn fleet_summary(
@@ -286,6 +307,10 @@ async fn fleet_summary(
         .expr_as(matching(Inspection::Stale), "stale")
         .expr_as(matching(Inspection::Disabled), "disabled")
         .expr_as(matching(Inspection::Ungrouped), "ungrouped")
+        .expr_as(
+            Func::count(Expr::case(peer::Column::UserId.eq(0), 1).finally(Option::<i32>::None)),
+            "unassigned",
+        )
         .group_by(os_key)
         .into_model::<PlatformTotals>()
         .all(db)
@@ -300,6 +325,7 @@ async fn fleet_summary(
         fleet.stale += group.stale as u64;
         fleet.disabled += group.disabled as u64;
         fleet.ungrouped += group.ungrouped as u64;
+        fleet.unassigned += group.unassigned as u64;
         *counts.entry(platform_name(&group.os_name)).or_insert(0) += group.devices as u64;
     }
     fleet.platforms = counts
@@ -350,6 +376,37 @@ mod tests {
         assert_eq!(platform_name("Darwin 23"), "macOS");
         assert_eq!(platform_name(""), "Unknown");
         assert_eq!(platform_name("FreeBSD"), "Other");
+    }
+
+    #[tokio::test]
+    async fn alert_count_starts_at_audit_midnight_and_excludes_future_events() {
+        use sea_orm::{ActiveModelTrait, Database, Schema, Set};
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let backend = db.get_database_backend();
+        db.execute(
+            backend.build(&Schema::new(backend).create_table_from_entity(audit_alarm::Entity)),
+        )
+        .await
+        .unwrap();
+        // In New York this day starts at 05:00 UTC. It is not a 24-hour day.
+        let now = "2026-03-08T19:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        for hour in [4, 5, 19, 20] {
+            audit_alarm::ActiveModel {
+                created_at: Set(now.date_naive().and_hms_opt(hour, 0, 0)),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            today_alerts(&db, now, chrono_tz::America::New_York)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(today_alerts(&db, now, chrono_tz::UTC).await.unwrap(), 3);
     }
 
     #[tokio::test]

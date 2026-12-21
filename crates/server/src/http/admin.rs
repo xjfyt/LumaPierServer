@@ -2790,6 +2790,7 @@ pub async fn tag_delete(
 
 #[derive(Deserialize, Default)]
 pub struct PeerQuery {
+    pub owner_id: Option<i32>,
     pub row_ids: Option<String>,
     pub inspection: Option<String>,
     #[serde(default)]
@@ -2827,6 +2828,11 @@ impl PeerQuery {
     ) -> Result<services::peer::PeerListResult, sea_orm::DbErr> {
         use services::peer::{DirectoryScope, Inspection};
 
+        if let Some(owner) = self.owner_id {
+            if owner < 0 || user_id.is_some() || scope.is_some() {
+                return Err(sea_orm::DbErr::Custom("Invalid device owner filter".into()));
+            }
+        }
         let f = services::peer::PeerFilters {
             user_id,
             time_ago: self.time_ago,
@@ -2840,6 +2846,7 @@ impl PeerQuery {
         let page = self.page.unwrap_or(0);
         let size = self.page_size.unwrap_or(0);
         if scope.is_none()
+            && self.owner_id.is_none()
             && self.row_ids.is_none()
             && self.inspection.is_none()
             && self.group_id.is_none()
@@ -2902,6 +2909,7 @@ impl PeerQuery {
             None
         };
         let directory = services::peer::DirectoryFilter {
+            owner_id: self.owner_id,
             row_ids,
             inspection,
             scope,
@@ -2916,11 +2924,28 @@ impl PeerQuery {
     }
 }
 
+pub(super) enum PeerListMetadata<'a> {
+    Fleet { owner_id: Option<i32> },
+    Scoped,
+    Personal(&'a HashMap<i32, services::device_preferences::Preference>),
+}
+
 pub(super) async fn peer_list_response(
     db: &sea_orm::DatabaseConnection,
     result: services::peer::PeerListResult,
-    preferences: Option<&HashMap<i32, services::device_preferences::Preference>>,
+    metadata: PeerListMetadata<'_>,
 ) -> Response {
+    let owners = if matches!(metadata, PeerListMetadata::Fleet { .. }) {
+        match services::peer::owner_names(db, &result.list).await {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "Unable to load device owners");
+                return resp::fail(101, "Unable to load device owners");
+            }
+        }
+    } else {
+        HashMap::new()
+    };
     let groups = match device_group_names(db, result.list.iter().map(|peer| peer.group_id)).await {
         Ok(groups) => groups,
         Err(error) => {
@@ -2937,11 +2962,22 @@ pub(super) async fn peer_list_response(
                 .get(&peer.group_id)
                 .map(String::as_str)
                 .unwrap_or_default());
-            // Only the personal inventory supplies owner-scoped preferences.
-            if let Some(pref) = preferences.and_then(|map| map.get(&peer.row_id)) {
-                row["preference"] = json!({
-                    "favorite": pref.favorite, "version": pref.version, "alias": pref.alias
-                });
+            match &metadata {
+                PeerListMetadata::Fleet { .. } => {
+                    row["owner_id"] = json!(peer.user_id);
+                    row["owner_name"] = json!(owners
+                        .get(&peer.user_id)
+                        .map(String::as_str)
+                        .unwrap_or_default());
+                }
+                PeerListMetadata::Personal(preferences) => {
+                    if let Some(pref) = preferences.get(&peer.row_id) {
+                        row["preference"] = json!({
+                            "favorite": pref.favorite, "version": pref.version, "alias": pref.alias
+                        });
+                    }
+                }
+                PeerListMetadata::Scoped => {}
             }
             row
         })
@@ -2953,6 +2989,9 @@ pub(super) async fn peer_list_response(
     if let Some(inspection) = result.inspection {
         data["inspection"] = json!(inspection);
     }
+    if let PeerListMetadata::Fleet { owner_id: Some(id) } = metadata {
+        data["owner_id"] = json!(id);
+    }
     resp::success(data)
 }
 
@@ -2961,14 +3000,20 @@ pub async fn peer_list(
     access: DeviceAccess,
     Query(q): Query<PeerQuery>,
 ) -> Response {
-    let scope = match &access {
-        DeviceAccess::Admin => None,
-        DeviceAccess::Operator { group_ids, .. } => {
-            Some(services::peer::DirectoryScope::DeviceGroups(group_ids))
-        }
+    let (scope, metadata) = match &access {
+        DeviceAccess::Admin => (
+            None,
+            PeerListMetadata::Fleet {
+                owner_id: q.owner_id,
+            },
+        ),
+        DeviceAccess::Operator { group_ids, .. } => (
+            Some(services::peer::DirectoryScope::DeviceGroups(group_ids)),
+            PeerListMetadata::Scoped,
+        ),
     };
     match q.list(&state.db, None, scope).await {
-        Ok(r) => peer_list_response(&state.db, r, None).await,
+        Ok(r) => resp::no_store(peer_list_response(&state.db, r, metadata).await),
         Err(e) => resp::fail(101, e.to_string()),
     }
 }

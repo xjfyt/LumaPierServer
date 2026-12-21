@@ -187,9 +187,14 @@ async fn admin_memberships_merge_only_permissions_on_the_same_group() {
         current["data"]["device_groups"],
         json!([{"id":1,"name":"West"}])
     );
+    let page = console(&state, "GET", web_devices, Value::Null, 1).await;
+    assert_eq!(page["data"]["total"], 1);
+    assert!(page["data"]["list"][0].get("owner_name").is_none());
+    assert!(page["data"]["list"][0].get("owner_id").is_none());
+    let owner_query = "/api/admin/peer/list?owner_id=1";
     assert_eq!(
-        console(&state, "GET", web_devices, Value::Null, 1).await["data"]["total"],
-        1
+        console(&state, "GET", owner_query, Value::Null, 1).await["code"],
+        101
     );
     assert_eq!(
         console(

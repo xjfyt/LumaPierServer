@@ -185,12 +185,36 @@ pub async fn record_deployment(tx: &DatabaseTransaction, key: &DeviceKey) -> Res
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(i32)]
+pub enum AdmissionStatus {
+    Pending = PENDING,
+    Approved = APPROVED,
+    Revoked = REVOKED,
+}
+
 #[derive(Serialize)]
 pub struct AdmissionView {
     pub device_id: String,
     pub fingerprint: String,
-    pub status: &'static str,
+    pub status: AdmissionStatus,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct AdmissionPage {
+    #[serde(flatten)]
+    rows: ::entity::ListResult<AdmissionView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<AdmissionStatus>,
+}
+
+pub(super) async fn pending_count(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    device_admission::Entity::find()
+        .filter(device_admission::Column::Status.eq(PENDING))
+        .count(db)
+        .await
 }
 
 pub async fn list(
@@ -198,14 +222,19 @@ pub async fn list(
     page: u64,
     size: u64,
     device_id: Option<String>,
-) -> Result<::entity::ListResult<AdmissionView>, DbErr> {
+    status: Option<AdmissionStatus>,
+) -> Result<AdmissionPage, DbErr> {
     let (page, size) = paginate(page, size);
     let mut query = device_admission::Entity::find();
     if let Some(id) = device_id.filter(|id| !id.trim().is_empty()) {
         query = query.filter(device_admission::Column::DeviceId.contains(id.trim()));
     }
+    if let Some(status) = status {
+        query = query.filter(device_admission::Column::Status.eq(status as i32));
+    }
     let paginated = query
         .order_by_desc(device_admission::Column::UpdatedAt)
+        .order_by_asc(device_admission::Column::DeviceId)
         .paginate(db, size);
     let total = paginated.num_items().await?;
     let rows = paginated.fetch_page(page - 1).await?;
@@ -218,19 +247,17 @@ pub async fn list(
                 .map(|pk| format!("{:x}", Sha256::digest(pk)))
                 .unwrap_or_default(),
             status: match row.status {
-                APPROVED => "approved",
-                REVOKED => "revoked",
-                _ => "pending",
+                APPROVED => AdmissionStatus::Approved,
+                REVOKED => AdmissionStatus::Revoked,
+                _ => AdmissionStatus::Pending,
             },
             updated_at: row.updated_at.and_utc(),
         })
         .collect();
-    Ok(::entity::ListResult::new(
-        views,
-        page as i64,
-        size as i64,
-        total as i64,
-    ))
+    Ok(AdmissionPage {
+        rows: ::entity::ListResult::new(views, page as i64, size as i64, total as i64),
+        status,
+    })
 }
 
 pub async fn review(

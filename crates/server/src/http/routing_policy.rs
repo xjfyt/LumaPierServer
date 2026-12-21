@@ -123,6 +123,7 @@ pub struct AdmissionQuery {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
     pub device_id: Option<String>,
+    pub status: Option<String>,
 }
 
 pub async fn list(
@@ -130,11 +131,19 @@ pub async fn list(
     _user: AdminUser,
     Query(query): Query<AdmissionQuery>,
 ) -> Response {
+    let status = match query.status.filter(|s| !s.is_empty()) {
+        Some(raw) => match serde_json::from_value(Value::String(raw)) {
+            Ok(status) => Some(status),
+            Err(_) => return resp::fail(101, "Invalid device admission status"),
+        },
+        None => None,
+    };
     match device_admission::list(
         &state.db,
         query.page.unwrap_or(1),
         query.page_size.unwrap_or(20),
         query.device_id,
+        status,
     )
     .await
     {

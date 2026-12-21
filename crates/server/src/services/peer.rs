@@ -350,6 +350,8 @@ pub(crate) struct DirectoryFilter<'a> {
     pub row_ids: Option<Vec<i32>>,
     pub inspection: Option<Inspection>,
     pub scope: Option<DirectoryScope<'a>>,
+    // An administrative filter must not enable private alias search.
+    pub owner_id: Option<i32>,
     pub group_id: Option<i32>,
     pub online: Option<bool>,
     pub version: Option<String>,
@@ -427,6 +429,9 @@ pub(crate) async fn list_filtered_in_groups(
                     .add(peer::Column::GroupId.in_subquery(existing_groups(ids))),
                 DirectoryScope::Accessible(caller) => accessible_devices(db, caller).await?,
             });
+        }
+        if let Some(id) = filters.owner_id {
+            q = q.filter(peer::Column::UserId.eq(id));
         }
         if let Some(id) = filters.group_id {
             q = q.filter(peer::Column::GroupId.eq(id));
@@ -507,6 +512,32 @@ pub(crate) async fn list_filtered_in_groups(
         page_size: page_size as i64,
         total,
     })
+}
+
+/// Only full administrators receive account names for a page of devices.
+pub(crate) async fn owner_names(
+    db: &DatabaseConnection,
+    page: &[peer::Model],
+) -> Result<std::collections::HashMap<i32, String>, DbErr> {
+    let ids: Vec<_> = page
+        .iter()
+        .map(|p| p.user_id)
+        .filter(|id| *id > 0)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut rows = std::collections::HashMap::with_capacity(ids.len());
+    for batch in ids.chunks(500) {
+        let names = user::Entity::find()
+            .select_only()
+            .columns([user::Column::Id, user::Column::Username])
+            .filter(user::Column::Id.is_in(batch.iter().copied()))
+            .into_tuple::<(i32, String)>()
+            .all(db)
+            .await?;
+        rows.extend(names);
+    }
+    Ok(rows)
 }
 
 /// Fetch peers by row ids (used by batch-create-from-peers).

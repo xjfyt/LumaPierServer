@@ -131,7 +131,13 @@
 | `PATCH /api/admin/rustdesk/relayServers` | 完整管理员可随 value 提交 `report_sync=true`，返回 `sync_status` 为 sent、failed 或 skipped，并可查看 sync_error。已保存但下发失败时以相同值和 `retry_saved=true` 重试，值已变化会拒绝。未选择分项结果的旧请求保留原错误语义。下发成功仍须核对运行配置 |
 | `GET /api/admin/console-audit/preview` 与 `POST /api/admin/console-audit/cleanup` | 完整管理员预览、确认执行后分别查看 `receipts`。回执沿用所属日志保留设置，详见[清理说明](../04-modules/01-console.md)。旧记录缺少该计数时不猜测历史清理量 |
 
-### 8、运行总览与设备巡检
+### 8、管理工作台与设备巡检
+
+工作台的 `totals` 增加未分配设备数 `unassigned_devices`、待审批设备数 `pending_admissions` 和审计时区今日告警数 `today_alerts`。完整管理员可在设备清单传入 `owner_id`，0 表示未分配，正数表示指定账号，响应回显 `data.owner_id`。设备行增加 `owner_id` 和 `owner_name`，个人及受限视图不提供这两个管理字段。
+
+`GET /api/admin/device-admission/list` 可按 `status=pending|approved|revoked` 和 `device_id` 组合查询，服务端在分页前应用筛选并回显 `data.status`。不传状态返回原有范围。
+
+登录设备单独使用[桌面会话接口](../03-config/03-sign-in.md)，与归属、准入和设备授权相互独立。
 
 总览 `totals.devices` 等于 `online_devices`、`offline_devices` 和 `no_heartbeat_devices` 之和。在线指最后心跳在查询时点前 90 秒内，含边界。各设备组的 `presence` 使用同样四项，另含 `stale_devices` 和 `disabled_devices`，空组各项为 0。各次请求独立取时，点击数量打开清单时可能已有新心跳。
 

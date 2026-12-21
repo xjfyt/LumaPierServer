@@ -718,7 +718,8 @@ pub async fn peer_list(
                     peer.alias = alias.clone();
                 }
             }
-            resp::no_store(super::admin::peer_list_response(&state.db, r, Some(&preferences)).await)
+            let metadata = super::admin::PeerListMetadata::Personal(&preferences);
+            resp::no_store(super::admin::peer_list_response(&state.db, r, metadata).await)
         }
         Err(e) => resp::fail(101, e.to_string()),
     }

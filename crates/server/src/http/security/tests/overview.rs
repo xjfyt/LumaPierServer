@@ -4,12 +4,16 @@ use crate::http::response::{CODE_NEED_LOGIN, CODE_NO_ACCESS};
 async fn overview_fixture() -> AppState {
     let state = fixture().await;
     let schema = Schema::new(DbBackend::Sqlite);
-    let table = schema.create_table_from_entity(entity::audit_file::Entity);
-    state
-        .db
-        .execute(DbBackend::Sqlite.build(&table))
-        .await
-        .unwrap();
+    for table in [
+        schema.create_table_from_entity(entity::audit_file::Entity),
+        schema.create_table_from_entity(entity::audit_alarm::Entity),
+    ] {
+        state
+            .db
+            .execute(DbBackend::Sqlite.build(&table))
+            .await
+            .unwrap();
+    }
     state
 }
 
@@ -53,6 +57,9 @@ async fn overview_requires_admin_and_limits_requested_calendar_days() {
             "offline_devices",
             "stale_devices",
             "disabled_devices",
+            "unassigned_devices",
+            "pending_admissions",
+            "today_alerts",
         ] {
             assert_eq!(totals[name], 0, "{name}");
         }
@@ -67,6 +74,125 @@ async fn overview_requires_admin_and_limits_requested_calendar_days() {
         )
         .await;
         assert_eq!(body["code"], 101, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn management_totals_and_owner_filters_exclude_private_data() {
+    let state = overview_fixture().await;
+    state
+        .db
+        .execute_unprepared(
+            "UPDATE peers SET username='local-login', group_id=6 WHERE user_id=1;
+         INSERT INTO peers (id, user_id, group_id) VALUES
+           ('device-2',1,0), ('free',0,6), ('missing-owner',100,0);
+         INSERT INTO address_books (id, user_id, alias, tags)
+           VALUES ('device-1',1,'personal-only','[]');
+         INSERT INTO device_admissions (device_id, uuid, public_key, status, updated_at) VALUES
+           ('p','x','x',1,CURRENT_TIMESTAMP),
+           ('a','x','x',2,CURRENT_TIMESTAMP),
+           ('r','x','x',3,CURRENT_TIMESTAMP);",
+        )
+        .await
+        .unwrap();
+    let get = |path, token| json_request(&state, "GET", path, json!(null), Some(token));
+    let (_, overview) = get("/api/admin/overview", "token-3").await;
+    let totals = &overview["data"]["totals"];
+    assert_eq!(totals["users"], 3);
+    assert_eq!(totals["admins"], 1);
+    assert_eq!(totals["devices"], 4);
+    assert_eq!(totals["ungrouped_devices"], 2);
+    assert_eq!(totals["unassigned_devices"], 1);
+    assert_eq!(totals["pending_admissions"], 1);
+
+    let (_, page) = get(
+        "/api/admin/peer/list?owner_id=1&page=1&page_size=1",
+        "token-3",
+    )
+    .await;
+    let data = &page["data"];
+    assert_eq!(data["total"], 2);
+    assert_eq!(data["owner_id"], 1);
+    let row = &data["list"][0];
+    assert_eq!(row["owner_id"], 1);
+    assert_eq!(row["owner_name"], "user-1");
+    assert_eq!(row["username"], "local-login");
+    assert!(row.get("preference").is_none());
+    let (_, page) = get("/api/admin/peer/list?owner_id=0&group_id=6", "token-3").await;
+    assert_eq!(page["data"]["total"], 1);
+    assert_eq!(page["data"]["owner_id"], 0);
+    assert_eq!(page["data"]["list"][0]["id"], "free");
+    assert_eq!(page["data"]["list"][0]["owner_name"], "");
+    let (_, page) = get("/api/admin/peer/list?owner_id=100", "token-3").await;
+    assert_eq!(page["data"]["list"][0]["owner_name"], "");
+    assert_eq!(page["data"]["list"][0]["owner_id"], 100);
+    let (_, page) = get(
+        "/api/admin/peer/list?owner_id=1&alias=personal-only",
+        "token-3",
+    )
+    .await;
+    assert_eq!(page["data"]["total"], 0);
+    assert_eq!(page["data"]["owner_id"], 1);
+    let (_, page) = get("/api/admin/my/peer/list", "token-1").await;
+    assert_eq!(page["data"]["total"], 2);
+    assert!(page["data"]["list"][0].get("owner_name").is_none());
+    assert!(page["data"]["list"][0].get("owner_id").is_none());
+    for (path, token) in [
+        ("/api/admin/my/peer/list?owner_id=0", "token-1"),
+        ("/api/admin/my/peer/accessible/list?owner_id=1", "token-1"),
+        ("/api/admin/peer/list?owner_id=-1", "token-3"),
+    ] {
+        let (_, page) = get(path, token).await;
+        assert_eq!(page["code"], 101, "{page}");
+    }
+}
+
+#[tokio::test]
+async fn device_admission_filters_status_before_count_and_pagination() {
+    let state = fixture().await;
+    state
+        .db
+        .execute_unprepared(
+            "INSERT INTO device_admissions (device_id, uuid, public_key, status, updated_at) VALUES
+           ('a','x','x',2,CURRENT_TIMESTAMP), ('b','x','x',3,CURRENT_TIMESTAMP),
+           ('p-2','x','x',1,CURRENT_TIMESTAMP), ('p-1','x','x',1,CURRENT_TIMESTAMP);",
+        )
+        .await
+        .unwrap();
+    for (query, total, first, status) in [
+        ("", 4, "a", None),
+        ("status=", 4, "a", None),
+        (
+            "status=pending&page_size=1&page=2",
+            2,
+            "p-2",
+            Some("pending"),
+        ),
+        ("status=pending&device_id=p-1", 1, "p-1", Some("pending")),
+        ("status=approved", 1, "a", Some("approved")),
+        ("status=revoked", 1, "b", Some("revoked")),
+    ] {
+        let path = format!("/api/admin/device-admission/list?{query}");
+        let (_, body) = json_request(&state, "GET", &path, json!(null), Some("token-3")).await;
+        let page = &body["data"];
+        assert_eq!(page["total"], total, "{body}");
+        assert_eq!(page["list"][0]["device_id"], first);
+        assert_eq!(
+            page.get("status").and_then(serde_json::Value::as_str),
+            status
+        );
+        if let Some(status) = status {
+            assert_eq!(page["list"][0]["status"], status);
+            assert_eq!(page["list"].as_array().unwrap().len(), 1);
+        }
+    }
+    for (token, status, code) in [
+        ("token-3", "invalid", 101),
+        ("token-1", "pending", CODE_NO_ACCESS),
+    ] {
+        let path = format!("/api/admin/device-admission/list?status={status}");
+        let (_, body) = json_request(&state, "GET", &path, json!(null), Some(token)).await;
+        assert_eq!(body["code"], code, "{body}");
     }
 }
 

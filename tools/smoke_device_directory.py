@@ -41,6 +41,57 @@ def directory(qa, token, scope="owned", **filters):
     return result
 
 
+def verify_desktop_sessions(qa, owner, member):
+    path = "/api/login-devices"
+
+    def desktop(account, name):
+        data = qa.request("/api/login", dict(
+            account, type="account", id="lumapier-desktop:" + name, uuid=str(uuid.uuid4()),
+            deviceInfo={"type": "client", "name": name, "os": "Windows"},
+        ))
+        check(data.get("access_token"), "Native desktop login failed")
+        return data["access_token"]
+
+    current = desktop(owner, "本机")
+    second = desktop(owner, "工作站")
+    outsider = desktop(member, "工作站")
+    page = request(qa, path, current)
+    rows = page["data"]
+    check(not page["truncated"] and len(rows) == 2 and rows[0]["current"] and not rows[1]["current"]
+          and [row["name"] for row in rows] == ["本机", "工作站"]
+          and all(set(row) == {"session_id", "name", "platform", "current", "created_at", "expires_at"}
+                  and row["platform"] == "Windows" and row["expires_at"] > row["created_at"] for row in rows),
+          "Unexpected sign-in metadata or scope")
+    check(not directory(qa, current)["total"], "Login unexpectedly enrolled a remote device")
+    request(qa, f"{path}/{rows[0]['session_id']}/revoke", current, {}, status=409)
+    action = f"{path}/{rows[1]['session_id']}/revoke"
+    request(qa, action, outsider, {}, status=404)
+    check(request(qa, path, second)["data"][0]["session_id"] == rows[1]["session_id"],
+          "Wrong current sign-in on second desktop")
+    check(request(qa, action, current, {}) == {"revoked": True}, "Revoke did not succeed")
+    request(qa, path, second, status=401)
+    check(request(qa, path, current)["data"] == [rows[0]], "Unexpected remaining desktop sessions")
+    print("PASS  native desktop sign-in, account isolation and targeted logout", flush=True)
+    return current, outsider
+
+
+def verify_fleet(qa, owner, uid, device_id):
+    totals = qa.admin("overview")["totals"]
+    assigned = qa.admin(f"peer/list?owner_id={uid}")
+    unassigned = qa.admin("peer/list?owner_id=0")
+    check(totals["devices"] == assigned["total"] == len(assigned["list"]) == 2
+          and assigned["owner_id"] == uid and all(
+              row["owner_id"] == uid and row["owner_name"] == owner["username"] for row in assigned["list"]),
+          "Administrative device owners disagree with the directory")
+    check(totals["unassigned_devices"] == unassigned["total"] == unassigned["owner_id"] == 0
+          and totals["pending_admissions"] == totals["today_alerts"] == 0,
+          "Unexpected overview counters for two assigned devices")
+    pending = qa.admin("device-admission/list?" + urlencode({"status": "pending", "device_id": device_id}))
+    check(pending.get("status") == "pending" and pending["total"] == 0 and pending["list"] == [],
+          "Pending admission filter was not echoed or included an enrolled device")
+    print("PASS  fleet owner filters, unassigned devices, pending admissions and alerts", flush=True)
+
+
 def report(qa, uid, group, hostname):
     device = {"id": str(100000000 + secrets.randbelow(800000000)), "uuid": str(uuid.uuid4())}
     # A heartbeat or sysinfo report alone does not give a device a stable GUID for import.
@@ -141,7 +192,7 @@ def verify(qa, client):
     member, _ = qa.account("viewer-" + stamp, group)
     qa.admin("device_group/create", {"name": name})
     lab = qa.find("device_group", "name", name)["id"]
-    native, other = qa.signin(owner), qa.signin(member)
+    native, other = verify_desktop_sessions(qa, owner, member)
     auth = client.admin("login", owner)
     client.token = auth["token"]
     current = qa.request("/api/currentUser", {}, bearer=native)
@@ -152,6 +203,7 @@ def verify(qa, client):
     hostname = "primary-" + stamp
     primary, row = report(qa, uid, lab, hostname)
     second, row2 = report(qa, uid, lab, "workstation-" + stamp)
+    verify_fleet(qa, owner, uid, primary["id"])
     owned = directory(qa, native)
     check(owned["total"] == 2 and [d["row_id"] for d in owned["data"]] == [row, row2]
           and all(d["owned"] and d["owner_guid"] == str(uid) for d in owned["data"]), "Wrong owner or row ID")
