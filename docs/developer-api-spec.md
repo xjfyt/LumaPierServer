@@ -31,8 +31,9 @@ Success: single `{data:T}`, list `{data:T[],total:number,page:number,page_size:n
 | Method/path | Scope | Visibility/body |
 | --- | --- | --- |
 | GET `/me` | `profile:read` | Current account User |
-| GET `/devices` | `devices:read` | Admin all, ordinary user own; optional `id` filter |
+| GET `/devices` | `devices:read` | Admin all, ordinary user own. Optional exact case-sensitive `id` and `name` (alias or hostname) filters combine with AND. Ascending row ID |
 | GET `/devices/{id}` | `devices:read` | Same visibility |
+| GET `/devices/{id}/preflight` | `devices:read` | Same visibility. Read-only presence and relationship snapshot, never an authorization grant |
 | PATCH `/devices/{id}` | `devices:write` (admin only) | `{alias?,user_id?,group_id?}` |
 | DELETE `/devices/{id}` | `devices:write` (admin only) | Existing cleanup semantics |
 | GET `/users` | `users:read` (admin only) | User page |
@@ -50,16 +51,17 @@ Success: single `{data:T}`, list `{data:T[],total:number,page:number,page_size:n
 Stable response fields:
 
 - User: `{id:number,username:string,email:string,nickname:string,is_admin:boolean,status:number}` (no password/TOTP).
-- Device: `{row_id:number,id:string,alias:string,hostname:string,username:string,os:string,user_id:number,group_id:number,status:number,last_online_time:number}` (no peer pk/uuid).
+- Device: `{row_id:number,id:string,alias:string,hostname:string,username:string,os:string,user_id:number,group_id:number,status:number,last_online_time:number,online:boolean}` (no peer pk/uuid).
+- DevicePreflight: `{row_id:number,id:string,online:boolean,relationship:"owner"|"managed"|"unassigned",capabilities:{inventory:true,remote_control:false,screen_view:false},reason:string}`. See the OpenAPI enum for denial reasons. No credentials or active host requests.
 - DeviceGroup: `{id:number,name:string,note:string}`.
 - Strategy: `{id:number,name:string}` (initial discovery only, no write claim).
-- AddressBook: `{row_id:number,id:string,alias:string,hostname:string,platform:string,note:string}` (no password/hash).
+- AddressBook (deprecated, requires explicit scopes): `{row_id:number,id:string,alias:string,hostname:string,platform:string,note:string}` (no password/hash).
 
 ## OpenAPI and SDKs
 
 - Public unauthenticated `GET /api/v1/openapi.json`: OpenAPI3.0.3, all management operations, request/response schemas, scopes/admin-only/owner restrictions, error statuses and bearer security scheme. No internal hostname or key examples. No global server URL hardcoded to official RustDesk.
 - UI includes downloadable spec, endpoint/scopes reference, repository links and runnable Node/TypeScript, Rust, Go examples using environment variables `RUSTDESK_CONSOLE_URL` and `RUSTDESK_CONSOLE_API_KEY`.
-- All three SDKs expose typed models and named methods for every management operation above, pagination, configurable base URL/timeout, structured errors. No auto retry of mutations. Disable redirects or reject cross-origin redirects to prevent forwarding keys. No API-key Debug/Display/log exposure. SDKs never bypass TLS certificate verification.
+- Check the installed SDK against OpenAPI before using name filtering, presence or preflight. Older releases may lack these additions. SDKs should provide typed models, named methods, pagination, configurable base URL/timeout and structured errors. No auto retry of mutations. Disable redirects or reject cross-origin redirects to prevent forwarding keys. No API-key Debug/Display/log exposure. SDKs never bypass TLS certificate verification.
 - Rust: async reqwest, public crate docs, example, unit tests with a real local mock HTTP server, release/package verification and crates.io publication.
 - Go: standard net/http with caller context, module `github.com/lib-x/rustdesk-console-sdk-go`, tests with httptest, example, tagged release.
 - TypeScript: Node18+ fetch, AbortSignal/timeout, dependency-minimal typed package, tests using local server/fetch mock, example, tagged release and install-from-GitHub/build instructions.

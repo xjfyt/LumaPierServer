@@ -23,8 +23,8 @@ device-list examples. Set `RUSTDESK_CONSOLE_URL` to the external Console base UR
 - Go: `go get github.com/lib-x/rustdesk-console-sdk-go@v0.1.0`
 - Node.js: `npm install github:lib-x/rustdesk-console-sdk-ts#v0.1.0`
 
-Each repository contains typed methods for all 16 operations, complete examples,
-English/Chinese documentation and tests. SDKs keep certificate verification enabled,
+Check each SDK against the server's OpenAPI document before using new endpoints.
+SDKs keep certificate verification enabled,
 reject redirects and do not automatically retry mutations. TypeScript is initially
 distributed from GitHub, not the npm registry.
 
@@ -41,10 +41,28 @@ Single resources return `{ "data": ... }`. Lists additionally include `total`,
 return a non-2xx HTTP status and `{ "error": { "code": "...", "message": "..." } }`.
 Numeric path IDs refer to Console database rows, **not RustDesk connection IDs**.
 
-Ordinary accounts can access their own devices and personal address book only.
+Ordinary accounts can read their own devices. The deprecated personal address-book
+endpoints require explicit scopes, which new keys omit by default.
 User management, device changes, device groups and strategies require current
 administrator privileges and their matching scopes. Permissions and account
 status are checked again for every request: revocation, expiry, disabling an
 account, mandatory password change and administrator demotion deny subsequent
 requests immediately. The API never returns password hashes, TOTP secrets or
 client signing keys. Existing RustDesk client APIs remain unchanged.
+
+## Read-only device preflight
+
+Use a key with only `devices:read`. Device queries support exact case-sensitive
+`name` (alias or hostname, 1–255 UTF-8 bytes containing non-whitespace) and
+`id` (connection ID) filters together. Results are ordered by ascending
+`row_id`. Check the returned names and total count, and ask the operator to
+distinguish duplicates. Old servers may ignore `name`. A row ID is stable
+within one site for the lifetime of the row. Select the device again after
+re-enrollment or a site change.
+
+`GET /api/v1/devices/{id}/preflight` takes the numeric row ID and returns the
+current account relationship, heartbeat status, tool capabilities and a reason.
+Missing and out-of-scope rows both return 404. Recent heartbeats indicate
+presence independently of whether a device is enabled. Even for administrators,
+this API does not authorize screen viewing, issue connection credentials or
+initiate remote control.

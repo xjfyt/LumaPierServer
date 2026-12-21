@@ -20,7 +20,34 @@ fn integer() -> Value {
 pub fn document() -> Value {
     let mut schemas = Map::new();
     schemas.insert("User".into(), object(json!({"id":integer(),"username":string(),"email":string(),"nickname":string(),"is_admin":{"type":"boolean"},"status":{"type":"integer","enum":[1,2]}}), &["id","username","email","nickname","is_admin","status"]));
-    schemas.insert("Device".into(), object(json!({"row_id":integer(),"id":string(),"alias":string(),"hostname":string(),"username":string(),"os":string(),"user_id":integer(),"group_id":integer(),"status":integer(),"last_online_time":integer()}), &["row_id","id","alias","hostname","username","os","user_id","group_id","status","last_online_time"]));
+    let online = json!({"type":"boolean","description":"Recent heartbeat according to the Console presence window. Independent of enabled status and remote-control permission."});
+    schemas.insert("Device".into(), object(json!({"row_id":integer(),"id":string(),"alias":string(),"hostname":string(),"username":string(),"os":string(),"user_id":integer(),"group_id":integer(),"status":integer(),"last_online_time":integer(),"online":online}), &["row_id","id","alias","hostname","username","os","user_id","group_id","status","last_online_time","online"]));
+    schemas.insert(
+        "DevicePreflight".into(),
+        object(
+            json!({
+                "row_id":integer(), "id":string(), "online":online,
+                "relationship":{"type":"string","enum":["owner","managed","unassigned"]},
+                "capabilities":object(json!({
+                    "inventory":{"type":"boolean","enum":[true]},
+                    "remote_control":{"type":"boolean","enum":[false]},
+                    "screen_view":{"type":"boolean","enum":[false]}
+                }), &["inventory","remote_control","screen_view"]),
+                "reason":{"type":"string","enum":[
+                    "device_disabled","device_unreported","device_offline",
+                    "not_owner","interactive_authorization_required"
+                ]}
+            }),
+            &[
+                "row_id",
+                "id",
+                "online",
+                "relationship",
+                "capabilities",
+                "reason",
+            ],
+        ),
+    );
     schemas.insert(
         "DeviceGroup".into(),
         object(
@@ -63,8 +90,9 @@ pub fn document() -> Value {
     let mut paths = Map::<String, Value>::new();
     for (path, method, operation, scope, model, list, input, admin, description) in [
         ("/me", "get", "getMe", "profile:read", "User", false, "", false, "Read the API key owner's account."),
-        ("/devices", "get", "listDevices", "devices:read", "Device", true, "", false, "Administrators see all devices. Other accounts see only devices assigned to their own account. Optional id is the RustDesk connection ID."),
+        ("/devices", "get", "listDevices", "devices:read", "Device", true, "", false, "Administrators see all devices. Other accounts see only their own devices. Filters combine with AND. Results are ordered by ascending row_id within this site. Recheck the selected row before use."),
         ("/devices/{id}", "get", "getDevice", "devices:read", "Device", false, "", false, "Read a Console device row ID. Non-administrators cannot read another account's device."),
+        ("/devices/{id}/preflight", "get", "preflightDevice", "devices:read", "DevicePreflight", false, "", false, "Read a visible device's presence, relationship to the key owner and read-only tool capabilities. HTTP 200 means the inventory check succeeded. This does not probe the host, start a session or issue credentials. Use an interactive client for remote access."),
         ("/devices/{id}", "patch", "updateDevice", "devices:write", "Device", false, "DeviceUpdate", true, "Update alias or assign an existing user/device group. Zero unassigns user or group."),
         ("/devices/{id}", "delete", "deleteDevice", "devices:write", "", false, "", true, "Delete a device using existing Console token-cleanup behavior."),
         ("/users", "get", "listUsers", "users:read", "User", true, "", true, "List users without passwords, TOTP secrets or login tokens."),
@@ -89,9 +117,15 @@ pub fn document() -> Value {
         if list {
             parameters.push(json!({"name":"page","in":"query","schema":{"type":"integer","minimum":1,"default":1}}));
             parameters.push(json!({"name":"page_size","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":30}}));
-            if path == "/devices" { parameters.push(json!({"name":"id","in":"query","description":"Exact RustDesk connection ID","schema":{"type":"string"}})); }
+            if path == "/devices" {
+                parameters.push(json!({"name":"id","in":"query","description":"Exact case-sensitive RustDesk connection ID","schema":{"type":"string"}}));
+                parameters.push(json!({"name":"name","in":"query","description":"Exact case-sensitive alias or hostname. Must contain non-whitespace text, up to 255 UTF-8 bytes. Duplicate names can match multiple rows.","schema":{"type":"string","minLength":1,"maxLength":255}}));
+            }
         }
         let mut entry = json!({"operationId":operation,"summary":operation,"description":description,"security":[{"ApiKey":[]}],"x-required-scope":scope,"x-admin-only":admin,"parameters":parameters,"responses":responses});
+        if path.starts_with("/address-books") {
+            entry["deprecated"] = json!(true);
+        }
         if !input.is_empty() { entry["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":reference(input)}}}); }
         paths.entry(path.to_string()).or_insert_with(|| json!({}))[method] = entry;
     }
@@ -113,8 +147,17 @@ mod tests {
                 .values()
                 .map(|path| path.as_object().unwrap().len())
                 .sum::<usize>(),
-            16
+            17
         );
+        let preflight = &doc["paths"]["/devices/{id}/preflight"]["get"];
+        assert_eq!(preflight["x-required-scope"], "devices:read");
+        assert_eq!(preflight["parameters"][0]["in"], "path");
+        assert_eq!(
+            doc["components"]["schemas"]["DevicePreflight"]["properties"]["capabilities"]
+                ["properties"]["remote_control"]["enum"],
+            json!([false])
+        );
+        assert_eq!(doc["paths"]["/address-books"]["get"]["deprecated"], true);
         fn check(value: &Value, schemas: &Value) {
             match value {
                 Value::Object(fields) => {

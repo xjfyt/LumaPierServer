@@ -8,8 +8,8 @@ use axum::{
 };
 use entity::{address_book, device_group, peer, strategy, user};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -36,6 +36,7 @@ fn management_routes() -> Router<AppState> {
         .route("/openapi.json", get(openapi))
         .route("/me", get(me))
         .route("/devices", get(devices))
+        .route("/devices/:id/preflight", get(device_preflight))
         .route(
             "/devices/:id",
             get(device).patch(update_device).delete(delete_device),
@@ -207,11 +208,13 @@ struct PageInput {
     page: Option<u64>,
     page_size: Option<u64>,
     id: Option<String>,
+    name: Option<String>,
 }
 pub struct Page {
     page: u64,
     size: u64,
     id: Option<String>,
+    name: Option<String>,
 }
 
 #[async_trait]
@@ -233,6 +236,7 @@ impl FromRequestParts<AppState> for Page {
             page,
             size,
             id: query.id,
+            name: query.name,
         })
     }
 }
@@ -246,8 +250,13 @@ fn page_data(value: Vec<Value>, total: u64, page: Page) -> Response {
 fn user_json(row: &user::Model) -> Value {
     json!({"id":row.id,"username":row.username,"email":row.email,"nickname":row.nickname,"is_admin":row.is_admin(),"status":row.status})
 }
-fn device_json(row: &peer::Model) -> Value {
-    json!({"row_id":row.row_id,"id":row.id,"alias":row.alias,"hostname":row.hostname,"username":row.username,"os":row.os,"user_id":row.user_id,"group_id":row.group_id,"status":row.status,"last_online_time":row.last_online_time})
+fn device_json(row: &peer::Model, as_of: i64) -> Value {
+    json!({
+        "row_id":row.row_id, "id":row.id, "alias":row.alias, "hostname":row.hostname,
+        "username":row.username, "os":row.os, "user_id":row.user_id, "group_id":row.group_id,
+        "status":row.status, "last_online_time":row.last_online_time,
+        "online":services::peer::is_online(row, as_of)
+    })
 }
 fn address_json(row: &address_book::Model) -> Value {
     json!({"row_id":row.row_id,"id":row.id,"alias":row.alias,"hostname":row.hostname,"platform":row.platform,"note":row.note})
@@ -321,8 +330,27 @@ async fn devices(
     if !auth.0.owner.is_admin() {
         query = query.filter(peer::Column::UserId.eq(auth.owner_id()));
     }
+    let backend = state.db.get_database_backend();
     if let Some(id) = &page.id {
-        query = query.filter(peer::Column::Id.eq(id));
+        query = query.filter(services::exact_device_id_eq(backend, peer::Column::Id, id));
+    }
+    if let Some(name) = &page.name {
+        if name.trim().is_empty() || name.len() > 255 {
+            return Err(ApiError::bad("Device name must contain 1 to 255 bytes"));
+        }
+        query = query.filter(
+            Condition::any()
+                .add(services::exact_device_id_eq(
+                    backend,
+                    peer::Column::Alias,
+                    name,
+                ))
+                .add(services::exact_device_id_eq(
+                    backend,
+                    peer::Column::Hostname,
+                    name,
+                )),
+        );
     }
     let total = query.clone().count(&state.db).await?;
     let rows = query
@@ -331,8 +359,9 @@ async fn devices(
         .limit(page.size)
         .all(&state.db)
         .await?;
+    let as_of = chrono::Utc::now().timestamp();
     Ok(page_data(
-        rows.iter().map(device_json).collect(),
+        rows.iter().map(|row| device_json(row, as_of)).collect(),
         total,
         page,
     ))
@@ -354,7 +383,53 @@ async fn device(
     RowId(id): RowId,
 ) -> Result<Response, ApiError> {
     auth.require("devices:read")?;
-    Ok(data(device_json(&visible_device(&state, &auth, id).await?)))
+    Ok(data(device_json(
+        &visible_device(&state, &auth, id).await?,
+        chrono::Utc::now().timestamp(),
+    )))
+}
+
+// This is an inventory snapshot for a developer key. Never infer permission to
+// view or control a desktop from ownership, administrator status or presence.
+async fn device_preflight(
+    State(state): State<AppState>,
+    auth: ApiAuth,
+    RowId(id): RowId,
+) -> Result<Response, ApiError> {
+    auth.require("devices:read")?;
+    let row = visible_device(&state, &auth, id).await?;
+    let online = services::peer::is_online(&row, chrono::Utc::now().timestamp());
+    let relationship = if row.user_id == auth.owner_id() {
+        "owner"
+    } else if row.user_id == 0 {
+        "unassigned"
+    } else {
+        "managed"
+    };
+    let reason = if row.status != user::STATUS_ENABLE {
+        "device_disabled"
+    } else if row.last_online_time <= 0 {
+        "device_unreported"
+    } else if !online {
+        "device_offline"
+    } else if row.user_id != auth.owner_id() {
+        "not_owner"
+    } else {
+        "interactive_authorization_required"
+    };
+    let mut response = data(json!({
+        "row_id":row.row_id,
+        "id":row.id,
+        "online":online,
+        "relationship":relationship,
+        "capabilities":{"inventory":true, "remote_control":false, "screen_view":false},
+        "reason":reason
+    }));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -395,7 +470,10 @@ async fn update_device(
             DbErr::RecordNotFound(name) if name == "Device group" => ApiError::bad("Unknown device group ID"),
             _ => ApiError::internal(),
         })?;
-    Ok(data(device_json(&visible_device(&state, &auth, id).await?)))
+    Ok(data(device_json(
+        &visible_device(&state, &auth, id).await?,
+        chrono::Utc::now().timestamp(),
+    )))
 }
 async fn delete_device(
     State(state): State<AppState>,
@@ -851,6 +929,176 @@ mod tests {
         let status = result.status();
         let bytes = to_bytes(result.into_body(), 1024 * 1024).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn device_search_filters_before_count_and_pagination_without_claiming_names() {
+        let (app, db, _, key) = setup().await;
+        let now = chrono::Utc::now().timestamp();
+        for (row_id, alias, hostname, user_id) in [
+            (3, "Lab", "", 2),
+            (4, "Other", "Lab", 1),
+            (5, "Other", "Lab", 2),
+            (6, "lab", "", 2),
+        ] {
+            peer::ActiveModel {
+                row_id: Set(row_id),
+                id: Set(format!("device-{row_id}")),
+                user_id: Set(user_id),
+                alias: Set(alias.into()),
+                hostname: Set(hostname.into()),
+                last_online_time: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        for (page, expected) in [(1, 3), (2, 5)] {
+            let path = format!("/api/v1/devices?name=Lab&page_size=1&page={page}");
+            let (status, list) = request(&app, "GET", &path, &key, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(list["total"], 2);
+            assert_eq!(list["data"][0]["row_id"], expected);
+            assert_eq!(list["data"][0]["online"], true);
+        }
+        for (filter, total) in [
+            ("name=Lab&id=device-5", 1),
+            ("name=Lab&id=device-6", 0),
+            ("name=Lab&id=Device-5", 0),
+            ("name=Lab%25", 0),
+        ] {
+            let path = format!("/api/v1/devices?{filter}");
+            let (status, list) = request(&app, "GET", &path, &key, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(list["total"], total);
+        }
+        for name in ["", "%20", &"x".repeat(256)] {
+            let path = format!("/api/v1/devices?name={name}");
+            assert_eq!(
+                request(&app, "GET", &path, &key, Value::Null).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_rechecks_assignment_and_never_grants_an_interactive_session() {
+        let (app, db, admin, member) = setup().await;
+        let path = "/api/v1/devices/2/preflight";
+        let now = chrono::Utc::now().timestamp();
+        let stale = now - services::overview::ONLINE_WINDOW_SECONDS - 1;
+        for (owner, status, seen, key, relationship, online, reason) in [
+            (2, 1, 0, &member, "owner", false, "device_unreported"),
+            (2, 1, stale, &member, "owner", false, "device_offline"),
+            (2, 2, now, &member, "owner", true, "device_disabled"),
+            (
+                2,
+                1,
+                now,
+                &member,
+                "owner",
+                true,
+                "interactive_authorization_required",
+            ),
+            (2, 1, now, &admin, "managed", true, "not_owner"),
+            (
+                1,
+                1,
+                now,
+                &admin,
+                "owner",
+                true,
+                "interactive_authorization_required",
+            ),
+            (0, 1, now, &admin, "unassigned", true, "not_owner"),
+        ] {
+            peer::ActiveModel {
+                row_id: Set(2),
+                user_id: Set(owner),
+                status: Set(status),
+                last_online_time: Set(seen),
+                ..Default::default()
+            }
+            .update(&db)
+            .await
+            .unwrap();
+            let (code, response) = request(&app, "GET", path, key, Value::Null).await;
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(
+                response,
+                json!({"data":{
+                    "row_id":2,"id":"device-2","online":online,"relationship":relationship,
+                    "capabilities":{"inventory":true,"remote_control":false,"screen_view":false},
+                    "reason":reason
+                }})
+            );
+            let (_, detail) = request(&app, "GET", "/api/v1/devices/2", key, Value::Null).await;
+            assert_eq!(detail["data"]["online"], online);
+        }
+        let invisible = request(&app, "GET", path, &member, Value::Null).await;
+        assert_eq!(invisible.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            invisible,
+            request(
+                &app,
+                "GET",
+                "/api/v1/devices/99/preflight",
+                &member,
+                Value::Null
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_requires_device_read_and_defaults_exclude_legacy_books() {
+        let (app, db, _, _) = setup().await;
+        let owner = user::Entity::find_by_id(2).one(&db).await.unwrap().unwrap();
+        let path = "/api/v1/devices/2/preflight";
+        for (scopes, expected) in [
+            (None, StatusCode::OK),
+            (Some(vec!["profile:read".into()]), StatusCode::FORBIDDEN),
+        ] {
+            let issued = developer::create_key(
+                &db,
+                &owner,
+                developer::CreateKey {
+                    name: "test".into(),
+                    scopes,
+                    expires_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!issued
+                .metadata
+                .scopes
+                .iter()
+                .any(|scope| scope.starts_with("address-books:")));
+            let result = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(header::AUTHORIZATION, format!("Bearer {}", issued.key))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.status(), expected);
+            if expected == StatusCode::OK {
+                assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+            }
+            developer::revoke_key(&db, owner.id, issued.metadata.id)
+                .await
+                .unwrap();
+            assert_eq!(
+                request(&app, "GET", path, &issued.key, Value::Null).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
     }
 
     #[tokio::test]

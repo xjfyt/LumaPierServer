@@ -134,7 +134,12 @@ pub async fn create_key(
     let mut scopes = input.scopes.unwrap_or_else(|| {
         SCOPES
             .iter()
-            .filter(|scope| scope.id.ends_with(":read") && (!scope.admin_only || owner.is_admin()))
+            // Legacy address-book access stays explicit for compatibility only.
+            .filter(|scope| {
+                scope.id.ends_with(":read")
+                    && scope.id != "address-books:read"
+                    && (!scope.admin_only || owner.is_admin())
+            })
             .map(|scope| scope.id.to_string())
             .collect()
     });
