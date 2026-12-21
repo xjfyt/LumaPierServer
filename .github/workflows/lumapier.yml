@@ -140,6 +140,7 @@ jobs:
           umask 077
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install --disable-pip-version-check requests==2.34.2
+          "$RUNNER_TEMP/qa/bin/python" -B -m unittest discover -s tools/device-agent
           # The generated settings and SQL are the same ones used by Compose.
           # shellcheck disable=SC1091
           source "$RUNNER_TEMP/deploy/.env"
@@ -174,13 +175,27 @@ jobs:
           export RUSTDESK_API_POSTGRESQL_PORT="${mapping##*:}"
           export RUSTDESK_API_POSTGRESQL_PASSWORD="$LP_PG_PASSWORD"
           export RUSTDESK_API_JWT_KEY="$LP_JWT_KEY"
-          export RUSTDESK_API_GIN_API_ADDR="127.0.0.1:$QA_PORT"
-          ./target/debug/rustdesk-console -c conf/config.yaml config validate
-          ./target/debug/rustdesk-console -c conf/config.yaml >"$RUNNER_TEMP/api.log" 2>&1 &
-          api_pid=$!
-          curl --noproxy 127.0.0.1 --fail --silent --show-error --retry 30 --retry-delay 1 --retry-connrefused \
-            --max-time 3 --output /dev/null "http://127.0.0.1:$QA_PORT/health"
-          # Refuse to count an accidental SQLite fallback as a PostgreSQL test.
-          docker exec "$db" psql -U "$RUSTDESK_API_POSTGRESQL_USER" -d "$RUSTDESK_API_POSTGRESQL_DBNAME" \
-            -Atc "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')" | grep -qx t
+          start_qa_console() {
+            export RUSTDESK_API_GIN_API_ADDR="127.0.0.1:$QA_PORT"
+            ./target/debug/rustdesk-console -c conf/config.yaml config validate
+            ./target/debug/rustdesk-console -c conf/config.yaml >"$RUNNER_TEMP/api-$QA_PORT.log" 2>&1 &
+            api_pid=$!
+            curl --noproxy 127.0.0.1 --fail --silent --show-error --retry 30 --retry-delay 1 --retry-connrefused \
+              --max-time 3 --output /dev/null "http://127.0.0.1:$QA_PORT/health"
+            kill -0 "$api_pid"
+            # Refuse to count an accidental SQLite fallback as a PostgreSQL test.
+            docker exec "$db" psql -U "$RUSTDESK_API_POSTGRESQL_USER" -d "$RUSTDESK_API_POSTGRESQL_DBNAME" \
+              -Atc "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')" | grep -qx t
+          }
+          start_qa_console
           "$RUNNER_TEMP/qa/bin/python" -B tools/smoke_console.py --empty-qa-port "$QA_PORT"
+          kill "$api_pid"
+          wait "$api_pid" || true
+          api_pid=
+
+          # Each smoke test must initialize its own empty console.
+          export RUSTDESK_API_POSTGRESQL_DBNAME=lumapier_directory_qa
+          docker exec "$db" createdb -U postgres -O "$RUSTDESK_API_POSTGRESQL_USER" "$RUSTDESK_API_POSTGRESQL_DBNAME"
+          QA_PORT=35114
+          start_qa_console
+          LUMAPIER_DIRECTORY_QA=isolated-postgresql "$RUNNER_TEMP/qa/bin/python" -B tools/smoke_device_directory.py --empty-qa-port "$QA_PORT"
