@@ -39,7 +39,7 @@ use crate::support::webclient_config::WebClientConfigStore;
 use crate::support::{external_webclient::ExternalWebClient, password};
 
 /// The schema version the binary expects (mirrors Go `DatabaseVersion`).
-pub const DATABASE_VERSION: i32 = 296;
+pub const DATABASE_VERSION: i32 = 297;
 
 type MigrationFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 // SeaORM entity methods require a sized connection type, so instantiate the
@@ -58,7 +58,7 @@ impl<C> fmt::Display for SchemaMigration<C> {
     }
 }
 
-fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 26] {
+fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 27] {
     [
         SchemaMigration {
             version: 271,
@@ -189,6 +189,11 @@ fn schema_migrations<C: ConnectionTrait>() -> [SchemaMigration<C>; 26] {
             version: 296,
             name: "connection instances and session maintenance indexes",
             apply: migration_296,
+        },
+        SchemaMigration {
+            version: 297,
+            name: "per-account device preferences",
+            apply: migration_297,
         },
     ]
 }
@@ -750,6 +755,24 @@ fn migration_294<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> Migra
                     .await?;
             }
         }
+        Ok(())
+    })
+}
+
+// Create storage only. The owner can preview and explicitly import legacy
+// metadata later. Startup never scans books or changes existing permissions.
+fn migration_297<'a>(db: &'a impl ConnectionTrait, _config: &'a Config) -> MigrationFuture<'a> {
+    Box::pin(async move {
+        let backend = db.get_database_backend();
+        let schema = Schema::new(backend);
+        for mut statement in [
+            schema.create_table_from_entity(entity::device_preference::Entity),
+            schema.create_table_from_entity(entity::device_preference_import::Entity),
+        ] {
+            statement.if_not_exists();
+            db.execute(backend.build(&statement)).await?;
+        }
+        create_index(db, "device_preferences", "idx_device_preferences_peer", &["peer_row_id"]).await?;
         Ok(())
     })
 }
@@ -2210,6 +2233,30 @@ mod tests {
             latest_schema_version(&db).await.unwrap(),
             Some(DATABASE_VERSION)
         );
+    }
+
+    #[tokio::test]
+    async fn schema_296_adds_device_preferences_without_automatic_import() {
+        let db = memory_db().await;
+        let config = test_config("");
+        create_tables(&db).await.unwrap();
+        record_schema_version(&db, 296).await.unwrap();
+        db.execute_unprepared("INSERT INTO address_books (id,alias,tags) VALUES ('legacy','A','[]')")
+            .await.unwrap();
+        let result = apply_schema(&db, &config).await.unwrap();
+        assert_eq!(result.from_schema, Some(296));
+        assert_eq!(result.installed_schema, DATABASE_VERSION);
+        migration_297(&db, &config).await.unwrap();
+        assert_eq!(address_book::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(entity::device_preference::Entity::find().count(&db).await.unwrap(), 0);
+        assert_eq!(entity::device_preference_import::Entity::find().count(&db).await.unwrap(), 0);
+        for backend in [DbBackend::MySql, DbBackend::Postgres, DbBackend::Sqlite] {
+            let ddl = Schema::new(backend)
+                .create_table_from_entity(entity::device_preference::Entity);
+            let sql = backend.build(&ddl).to_string().to_lowercase();
+            assert!(sql.contains("primary key"));
+            assert_eq!(sql.matches("on delete cascade").count(), 2);
+        }
     }
 
     #[tokio::test]

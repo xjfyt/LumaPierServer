@@ -25,6 +25,8 @@ pub mod deployment_token;
 pub mod control_role;
 pub mod device_admission;
 pub mod device_group;
+pub mod device_preference;
+pub mod device_preference_import;
 pub mod routing_settings;
 pub mod device_presence_event;
 pub mod device_presence_state;
