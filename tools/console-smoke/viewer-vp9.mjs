@@ -42,7 +42,7 @@ const code = bundle.output.find(file => file.type === "chunk").code;
 
 function setup(mode) {
   sessionStorage.setItem("rustdesk-console.guest", JSON.stringify({ peer_id: "sample" }));
-  sessionStorage.setItem("lumapier.connect", JSON.stringify({ id: "sample", owner: "sample" }));
+  sessionStorage.setItem("lumapier.connect", JSON.stringify({ id: "sample", owner: "sample", issuedAt: Date.now() }));
   localStorage.setItem("lumapier.web.session", JSON.stringify({ owner: "sample", token: "sample" }));
   if (mode === "wasm") window.VideoDecoder = undefined;
   if (mode === "wasm" || mode === "native") return;

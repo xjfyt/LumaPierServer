@@ -6,10 +6,11 @@ import {
   ShieldCheck, SignOut, SquaresFour, Sun, UserCircle, X,
 } from "@phosphor-icons/react";
 import {
-  classic, clearRecent, ClientError, clientSession, currentAccount, directory, formatId, normalizeId,
+  classic, clearRecent, ClientError, clientSession, currentAccount, directory, formatId, matchesOwnedDevice, normalizeId,
   pageSize, preference, prepareConnection, recentDevices, recentKey, requestedId, savePreference,
   signIn, signOut, StorageError, type Account, type Challenge, type Device,
 } from "./client";
+import { isFresh, takeConsoleLaunch, type ConsoleLaunch } from "./handoff";
 import { language, messages, type Language, type Messages } from "./messages";
 import "./style.css";
 
@@ -61,7 +62,7 @@ function Dialog({ text, onLogin, close }: {
   </dialog>;
 }
 
-function App() {
+function App({ launch }: { launch?: ConsoleLaunch }) {
   const [lang, setLang] = useState<Language>(language);
   const text = messages[lang];
   const [dark, setDark] = useState(() => (preference("appearance") ||
@@ -69,11 +70,11 @@ function App() {
   const [dialog, setDialog] = useState<"login" | "connect" | "help">();
   const [account, setAccount] = useState<Account | null>(null);
   const [checking, setChecking] = useState(true);
-  const [id, setId] = useState(() => requestedId(location.hash));
+  const [id, setId] = useState(() => launch ? "" : requestedId(location.hash));
   const [invalid, setInvalid] = useState(false);
   const [review, setReview] = useState(false);
-  const [error, setError] = useState<"failed" | "expired" | "storage">();
-  const [recent, setRecent] = useState(true);
+  const [error, setError] = useState<"failed" | "expired" | "storage" | "differentAccount">();
+  const [recent, setRecent] = useState(false);
   const [list, setList] = useState(false);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -85,12 +86,45 @@ function App() {
   const connectButton = useRef<HTMLButtonElement>(null);
   const directoryTab = useRef<HTMLButtonElement>(null);
   const afterLogin = useRef<HTMLButtonElement | null>(null);
+  const awaitingLogin = useRef<ConsoleLaunch | undefined>(undefined);
+  const cancelled = useRef(false);
 
-  async function checkSession() {
+  function reviewLaunch(intent: ConsoleLaunch, user: Account) {
+    if (user.guid !== intent.owner) {
+      setId("");
+      setError("differentAccount");
+      return;
+    }
+    setId(intent.id);
+    setReview(true);
+  }
+
+  async function checkSession(intent?: ConsoleLaunch) {
     setChecking(true);
     setError(undefined);
-    try { setAccount(await currentAccount()); }
-    catch (reason) {
+    try {
+      const user = await currentAccount();
+      if (cancelled.current) return;
+      if (intent && user && user.guid === intent.owner && isFresh(intent) &&
+          await matchesOwnedDevice(intent) && isFresh(intent) && !cancelled.current) {
+        prepareConnection(intent.id, user.guid, lang, intent.issuedAt);
+        location.replace("/webclient/viewer.html");
+        return;
+      }
+      if (cancelled.current) return;
+      setAccount(user);
+      if (intent && user) reviewLaunch(intent, user);
+      else if (intent) {
+        awaitingLogin.current = intent;
+        setDialog("connect");
+      }
+    } catch (reason) {
+      if (cancelled.current) return;
+      setAccount(null);
+      if (intent && reason instanceof ClientError && reason.status === 401) {
+        awaitingLogin.current = intent;
+        setDialog("connect");
+      }
       setError(reason instanceof StorageError ? "storage" :
         reason instanceof ClientError && reason.status === 401 ? "expired" : "failed");
     } finally { setChecking(false); }
@@ -103,19 +137,22 @@ function App() {
   }, [lang, dark, text]);
 
   useEffect(() => {
-    const reload = () => location.reload();
+    const reload = () => { cancelled.current = true; location.reload(); };
+    const leaving = () => { cancelled.current = true; };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) reload(); };
     const changed = (event: StorageEvent) => { if (!event.key || event.key === clientSession) reload(); };
     addEventListener("storage", changed);
     addEventListener("pageshow", restore);
+    addEventListener("pagehide", leaving);
     addEventListener("hashchange", reload);
-    void checkSession();
+    void checkSession(launch);
     return () => {
       removeEventListener("storage", changed);
       removeEventListener("pageshow", restore);
+      removeEventListener("pagehide", leaving);
       removeEventListener("hashchange", reload);
     };
-  }, []);
+  }, [launch]);
 
   useEffect(() => {
     // The browser keeps the page inert until the modal leaves the DOM.
@@ -156,6 +193,7 @@ function App() {
 
   function editId(value: string) {
     setId(value);
+    if (error === "differentAccount") setError(undefined);
     setInvalid(false);
     setReview(false);
   }
@@ -170,7 +208,12 @@ function App() {
     try {
       prepareConnection(target, account.guid, lang);
       location.assign("/webclient/viewer.html");
-    } catch (reason) { setError(reason instanceof StorageError ? "storage" : "failed"); }
+    } catch (reason) {
+      if (reason instanceof ClientError && reason.status === 401) {
+        setAccount(null);
+        setError("expired");
+      } else setError(reason instanceof StorageError ? "storage" : "failed");
+    }
   }
 
   async function logout() {
@@ -224,7 +267,7 @@ function App() {
         <form className="connect" onSubmit={(event) => { event.preventDefault(); connect(id); }}>
           <div className="id-input">
             <Desktop weight="duotone"/>
-            <input ref={input} aria-label={text.id} autoComplete="off" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" spellCheck={false}
+            <input ref={input} readOnly={checking && !!launch} aria-label={text.id} autoComplete="off" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" spellCheck={false}
               placeholder={text.placeholder} aria-invalid={invalid} aria-describedby={invalid ? "invalid-id" : undefined}
               onChange={(event) => editId(event.target.value)} value={id} />
             {id && <button className="icon" type="button" aria-label={text.clear} onClick={() => {
@@ -262,7 +305,7 @@ function App() {
             {recent ? <MonitorArrowUp weight="duotone"/> : <Devices weight="duotone"/>}
             <strong>{busy ? text.wait : libraryError ? text[libraryError] : !account ? text.loggedOut : recent ? text.noRecent : text.noDevices}</strong>
             {!busy && (libraryError ?
-              <button className="text" onClick={checkError ? checkSession : refresh}><ArrowClockwise/>{text.retry}</button> :
+              <button className="text" onClick={checkError ? () => checkSession() : refresh}><ArrowClockwise/>{text.retry}</button> :
               <><p>{!account ? text.loggedOutHint : recent ? text.noRecentHint : text.noDevicesHint}</p>
               {!account && <button className="text" onClick={() => setDialog("login")}>{text.account}<ArrowRight/></button>}</>)}
           </div> :
@@ -286,16 +329,21 @@ function App() {
       <a href={classic}>{text.classic}<ArrowSquareOut/></a>
       <a href="/_admin/" target="_blank" rel="noopener noreferrer">{text.console}<ArrowSquareOut/></a>
     </footer>
-    {dialog && <Dialog text={text} close={() => setDialog(undefined)} onLogin={dialog !== "help" ? (user) => {
+    {dialog && <Dialog text={text} close={() => { awaitingLogin.current = undefined; setDialog(undefined); }} onLogin={dialog !== "help" ? (user) => {
       afterLogin.current = dialog === "connect" ? connectButton.current : directoryTab.current;
       setAccount(user); setDialog(undefined); setError(undefined); setPage(1); setRecent(false);
-      setReview(dialog === "connect");
+      const pending = awaitingLogin.current;
+      awaitingLogin.current = undefined;
+      if (pending) reviewLaunch(pending, user);
+      else setReview(dialog === "connect");
     } : undefined} />}
   </>;
 }
 
+const launch = takeConsoleLaunch(location.hash);
 if (location.hash.startsWith("#/?") && new URLSearchParams(location.hash.slice(3)).has("share_token")) {
   location.replace(classic + location.hash);
 } else {
-  createRoot(document.getElementById("connect-root")!).render(<App/>);
+  if (launch) history.replaceState(null, "", location.pathname);
+  createRoot(document.getElementById("connect-root")!).render(<App launch={launch}/>);
 }

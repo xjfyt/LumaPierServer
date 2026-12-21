@@ -73,6 +73,8 @@ export async function verifyWebClient(admin, { origin, member, devices, go, butt
   assert.equal(await button(page, "列表视图").getAttribute("aria-pressed"), "true");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
   await page.reload();
+  await tile.waitFor();
+  await button(page, "最近连接").click();
   await page.getByText("暂无连接记录", { exact: true }).waitFor();
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
   await button(page, "设备列表").click();

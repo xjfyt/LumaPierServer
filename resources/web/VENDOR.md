@@ -20,11 +20,11 @@
 | `assets/fonts/NotoSansSC-Regular.otf` | `a2b93e6c2db05d6bbbf6f27d413ec73269735b7b679019c8a5aa9670ff0ffbf2` |
 | `assets/fonts/NotoSansSC-LICENSE.txt` | `6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2` |
 
-本仓库构建的会话脚本按 Git 的 LF 文件内容校验。缓存标识为 `lumapier-0.1.0-7`，独立于发行标签。
+本仓库构建的会话脚本按 Git 的 LF 文件内容校验。缓存标识为 `lumapier-0.1.0-8`，独立于发行标签。
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `js/dist/index.js` | `bd745035aeddf1474cae337c00272653c2e74bb3d37dc62f0f0047b4f9221aa3` |
+| `js/dist/index.js` | `d3f8060a6c8f60316fd767dfa2048c0f728402612b78cfccf3cda5f7f9f840d2` |
 | `js/dist/vendor.js` | `bf769604079186d86e2f8f854da1642ae53fc7cdc7c9af91fdafab52ec8f42e5` |
 
 ## 三、更新与验证
@@ -36,6 +36,10 @@
 5. 保留上一版经典入口的 Service Worker 和旧脚本缓存，再加载新版普通会话与访客入口。两者都应请求带新版本号的 `js/dist/index.js`。访问 `/webclient/index.html` 后检查新 Service Worker 已激活，旧脚本不再命中。
 
 ## 四、网页会话与本机复验
+
+控制台单击设备后，网页远控 v1 只接收目标 ID、设备记录号、账号编号和点击时间。提示保存在目标标签页，读取即清除，30 秒后失效。网页客户端用自己的登录会话向本站核对账号和设备归属，仅当同一账号名下的在线设备和记录号都匹配时自动打开查看器。控制台会话不用于网页客户端登录，设备端的密码或确认要求继续生效。
+
+复验时分别用已登录的同一账号、另一账号和未登录的网页客户端打开目标。第一种情况进入查看器，第二种情况提示切换账号并清空目标，第三种情况要求登录并手动确认。普通链接只预填 ID。刷新查看器不会自动重连，访客链接仍使用单独的授权流程。
 
 普通会话 `/webclient/viewer.html` 和访客会话 `/webguest/` 优先用 WebCodecs 解码 VP9，直接绘制并释放输出帧。浏览器缺少该能力、原生解码出错或一批数据 2 秒内没有输出时，会按需从本站加载 OGV、YUV Canvas 和 VP9 WASM。经典版继续使用 OGV。切屏或断开时关闭旧解码器，迟到的输出不会覆盖新画面。
 

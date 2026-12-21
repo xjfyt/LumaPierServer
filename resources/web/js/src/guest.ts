@@ -22,10 +22,13 @@ export const webLaunch = (() => {
     const value = sessionStorage.getItem("lumapier.connect");
     sessionStorage.removeItem("lumapier.connect");
     if (!value) return;
-    const { id, owner, lang } = JSON.parse(value);
+    const { id, owner, lang, issuedAt } = JSON.parse(value);
+    const age = Date.now() - issuedAt;
+    if (!Number.isSafeInteger(issuedAt) || age < 0 || age >= 30_000) return;
     const session = JSON.parse(localStorage.getItem("lumapier.web.session") || "null");
     if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) return;
-    if (!owner || owner !== session?.owner || !session.token) return;
+    if (typeof owner !== "string" || !owner || owner !== session?.owner ||
+        typeof session.token !== "string" || !session.token) return;
     return { id, owner, lang };
   } catch {
     return;

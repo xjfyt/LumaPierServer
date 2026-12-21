@@ -1,6 +1,13 @@
+import type { ConsoleLaunch } from "./handoff";
+
 export type Account = { guid: string; name: string; display_name?: string };
 export type Device = { id: string; name: string; platform: string; time?: number };
-type Peer = { id: string; note?: string; info?: { device_name?: string; os?: string } };
+type Peer = {
+  id: string;
+  note?: string;
+  info?: { device_name?: string; os?: string };
+  preference?: { alias?: string };
+};
 export type Challenge = { secret: string; tfa_type: "tfa_check" | "email_check" };
 
 export const classic = "/webclient/index.html";
@@ -27,8 +34,9 @@ export function savePreference(name: "language" | "appearance", value: string) {
   catch { /* Keep the preference in this tab when persistence is disabled. */ }
 }
 
-export function prepareConnection(id: string, owner: string, lang: string) {
-  requireStorage(() => sessionStorage.setItem("lumapier.connect", JSON.stringify({ id, owner, lang })));
+export function prepareConnection(id: string, owner: string, lang: string, issuedAt = Date.now()) {
+  if (!id || normalizeId(id) !== id || !owner || readSession()?.owner !== owner) throw new ClientError(401);
+  requireStorage(() => sessionStorage.setItem("lumapier.connect", JSON.stringify({ id, owner, lang, issuedAt })));
 }
 
 export function normalizeId(input: string) {
@@ -80,15 +88,22 @@ function savedSession() {
   return requireStorage(() => localStorage.getItem(clientSession));
 }
 
+function readSession() {
+  const raw = savedSession();
+  if (!raw) return null;
+  try {
+    const { owner, token } = JSON.parse(raw);
+    if (typeof owner === "string" && owner && typeof token === "string" && token) return { owner, token };
+  } catch { /* Sign in again when the saved session is malformed. */ }
+  throw new ClientError(401);
+}
+
 async function request(path: string, body?: object, authenticated = true, signal?: AbortSignal) {
   const headers = new Headers({ "Content-Type": "application/json" });
+  const session = authenticated ? readSession() : null;
   if (authenticated) {
-    const session = savedSession();
-    let token: unknown;
-    try { token = JSON.parse(session || "null")?.token; }
-    catch { throw new ClientError(401); }
-    if (typeof token !== "string" || !token) throw new ClientError(401);
-    headers.set("Authorization", "Bearer " + token);
+    if (!session) throw new ClientError(401);
+    headers.set("Authorization", "Bearer " + session.token);
   }
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -103,7 +118,12 @@ async function request(path: string, body?: object, authenticated = true, signal
       body: body && JSON.stringify(body),
     });
     if (!response.ok) throw new ClientError(response.status);
-    return await response.json();
+    const data = await response.json();
+    if (session) {
+      const current = readSession();
+      if (current?.owner !== session.owner || current.token !== session.token) throw new ClientError(401);
+    }
+    return data;
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener("abort", abort);
@@ -111,10 +131,24 @@ async function request(path: string, body?: object, authenticated = true, signal
 }
 
 export async function currentAccount(): Promise<Account | null> {
-  if (!savedSession()) return null;
+  const session = readSession();
+  if (!session) return null;
   const account = await request("currentUser", {});
-  if (!account?.guid || !account.name) throw new ClientError(401);
+  if (account?.guid !== session.owner || !account.name) throw new ClientError(401);
   return account;
+}
+
+// Only a single, online device explicitly owned by this signed-in user is
+// eligible. Group access, old servers and ambiguous results need manual review.
+export async function matchesOwnedDevice(intent: ConsoleLaunch) {
+  if (readSession()?.owner !== intent.owner) throw new ClientError(401);
+  const path = "peers?scope=owned&status=1&current=1&pageSize=2&exact_id=" + encodeURIComponent(intent.id);
+  const result = await request(path);
+  if (result?.scope !== "owned" || result.total !== 1 ||
+      !Array.isArray(result.data) || result.data.length !== 1) return false;
+  const row = result.data[0];
+  return row?.id === intent.id && row.owned === true && row.owner_guid === intent.owner &&
+    row.status === 1 && row.online === true && row.row_id === intent.rowId;
 }
 
 export async function signIn(form: FormData, challenge?: Challenge): Promise<Account | Challenge> {
@@ -146,11 +180,11 @@ export async function signOut() {
 }
 
 export async function directory(page: number, signal?: AbortSignal): Promise<{ devices: Device[]; total: number }> {
-  const path = "peers?accessible=&status=1&current=" + page + "&pageSize=" + pageSize;
+  const path = "peers?scope=accessible&accessible=&status=1&current=" + page + "&pageSize=" + pageSize;
   const result = await request(path, undefined, true, signal);
   if (!Array.isArray(result.data) || !Number.isSafeInteger(result.total)) throw new ClientError(500);
   const devices = result.data.map((row: Peer) => ({
-    id: row.id, name: row.note || row.info?.device_name || "", platform: row.info?.os || "",
+    id: row.id, name: row.preference?.alias || row.note || row.info?.device_name || "", platform: row.info?.os || "",
   }));
   return { devices, total: result.total };
 }

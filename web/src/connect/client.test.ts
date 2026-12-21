@@ -56,7 +56,7 @@ describe("web connection entry", () => {
     expect(sessionStorage.getItem("lumapier.connect")).toBeNull();
     prepareConnection("Desk_A", account.guid, "ru");
     expect(JSON.parse(sessionStorage.getItem("lumapier.connect")!)).toEqual({
-      id: "Desk_A", owner: account.guid, lang: "ru",
+      id: "Desk_A", owner: account.guid, lang: "ru", issuedAt: expect.any(Number),
     });
     expect(localStorage.getItem("lumapier.connect")).toBeNull();
   });
@@ -100,7 +100,7 @@ describe("web connection entry", () => {
     await expect(directory(2)).resolves.toEqual({
       total: 10, devices: [{ id: "Desk_A", name: "Laptop", platform: "Linux" }],
     });
-    expect(vi.mocked(fetch).mock.calls[1][0]).toBe("/api/peers?accessible=&status=1&current=2&pageSize=" + pageSize);
+    expect(vi.mocked(fetch).mock.calls[1][0]).toBe("/api/peers?scope=accessible&accessible=&status=1&current=2&pageSize=" + pageSize);
   });
 
   it("keeps the timeout active while the response body is pending", async () => {

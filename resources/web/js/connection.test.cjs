@@ -23,6 +23,30 @@ async function loadClient(entry = "connection", globals = { isDesktop: () => tru
   return context;
 }
 
+test("Viewer consumes a fresh handoff once for the same account, separate from guest links", async () => {
+  const now = Date.now();
+  const launches = new Map();
+  const env = {
+    location: new URL("http://localhost/webclient/viewer.html"),
+    sessionStorage: { getItem: key => launches.get(key), removeItem: key => launches.delete(key) },
+    localStorage: { getItem: key => key === "lumapier.web.session" ?
+      JSON.stringify({ owner: "a", token: "fixture" }) : null },
+  };
+  for (const overrides of [{ issuedAt: undefined }, { issuedAt: now - 30000 },
+    { issuedAt: now + 60000 }, { owner: "b" }, { id: "/path" }]) {
+    launches.set("lumapier.connect", JSON.stringify({ id: "desk", owner: "a", issuedAt: now, ...overrides }));
+    assert.equal((await loadClient("guest", {}, env)).Client.webLaunch, undefined);
+    assert.equal(launches.size, 0);
+  }
+  launches.set("lumapier.connect", JSON.stringify({ id: "desk", owner: "a", issuedAt: now }));
+  launches.set("rustdesk-console.guest", JSON.stringify({ peer_id: "guest" }));
+  const guest = (await loadClient("guest", {}, { ...env, location: new URL("http://localhost/webguest/") })).Client;
+  assert.equal(guest.webLaunch, undefined);
+  assert.equal(guest.guestLaunch.peer_id, "guest");
+  assert.equal((await loadClient("guest", {}, env)).Client.webLaunch.id, "desk");
+  assert.equal((await loadClient("guest", {}, env)).Client.webLaunch, undefined);
+});
+
 test("Legacy desktop input sends shifted letters as text and preserves shortcuts", async () => {
   const context = await loadClient();
   const connection = new context.Client();
@@ -356,7 +380,7 @@ test("Web and guest viewers enable input only after drawing the selected display
       Connection, window, location: new URL("http://localhost" + path),
       document: { documentElement: { style: {} }, getElementById: node, addEventListener() {} },
       navigator: { language: "zh" }, Option: class {}, matchMedia: () => ({}),
-      sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
+      sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
       localStorage: { getItem: key => key === "lumapier.web.session"
         ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
       performance: { now: () => clock },
@@ -432,7 +456,7 @@ async function inputViewer(path, touch = true) {
   await loadClient("guest-viewer", {}, {
     Connection, window, document, location: new URL("http://localhost" + path),
     navigator: { language: "en" }, Option: class {}, matchMedia: () => ({ matches: touch }),
-    sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test" }) },
+    sessionStorage: { removeItem() {}, getItem: () => JSON.stringify({ owner: "test", id: "test", peer_id: "test", issuedAt: Date.now() }) },
     localStorage: { getItem: key => key === "lumapier.web.session"
       ? JSON.stringify({ owner: "test", token: "test" }) : null, setItem() {} },
     performance: { now: () => clock.now },
