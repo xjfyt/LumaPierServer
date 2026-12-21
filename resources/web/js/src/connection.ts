@@ -23,7 +23,7 @@ const WS_HOST_PATHS = {
 
 type MsgboxCallback = (type: string, title: string, text: string) => void;
 type DrawFrame = Uint8Array | { nativeFrame: CanvasImageSource & { displayWidth: number; displayHeight: number } };
-type DrawCallback = (data: DrawFrame, receivedAt: number) => void;
+type DrawCallback = (data: DrawFrame, receivedAt: number, display?: number) => void;
 type DecodeBatch = (frames: message.VP9[], done: (frame?: DrawFrame) => void) => void;
 //const cursorCanvas = document.createElement("canvas");
 
@@ -37,13 +37,14 @@ export default class Connection {
   _peerInfo: message.PeerInfo | undefined;
   private closed = false;
   private video?: AbortController;
-  private videoQueue: { frames: message.VP9[]; receivedAt: number }[] = [];
+  private videoQueue: { frames: message.VP9[]; receivedAt: number; display: number }[] = [];
   private decodeBatch?: DecodeBatch;
   private videoTimeout?: ReturnType<typeof setTimeout>;
   private useWasm = !guestMode && !webViewer;
   private needsKeyframe = false;
   private refreshAfter = 0;
   private firstDraw = true;
+  videoBytes = 0;
   _password: Uint8Array | undefined;
   _guestServerKey: string | undefined;
   _options: any;
@@ -320,6 +321,8 @@ export default class Connection {
         } else if (r.peer_info) {
           this.handlePeerInfo(r.peer_info);
         }
+      } else if (msg?.peer_info) {
+        this.syncDisplays(msg.peer_info);
       } else if (msg?.video_frame) {
         this.handleVideoFrame(msg?.video_frame!);
       } else if (msg?.clipboard) {
@@ -381,8 +384,8 @@ export default class Connection {
     this._msgbox?.(type_, title, text);
   }
 
-  draw(frame: any, receivedAt = performance.now()) {
-    this._draw?.(frame, receivedAt);
+  draw(frame: any, receivedAt = performance.now(), display?: number) {
+    this._draw?.(frame, receivedAt, display);
   }
 
   close() {
@@ -488,6 +491,7 @@ export default class Connection {
   handleVideoFrame(vf: message.VideoFrame, receivedAt = performance.now()) {
     const frames = vf.vp9s?.frames;
     if (!this.video || !frames) return;
+    for (const packet of frames) this.videoBytes += packet.data.byteLength;
     // A sender normally waits for video_received. Bound bursts without ever
     // presenting deltas across a gap in the reference chain.
     if (!frames.length || frames.length > MAX_PACKETS_PER_BATCH ||
@@ -500,7 +504,7 @@ export default class Connection {
     }
     this.needsKeyframe = false;
     this.refreshAfter = 0;
-    this.videoQueue.push({ frames, receivedAt });
+    this.videoQueue.push({ frames, receivedAt, display: vf.display });
     if (this.videoQueue.length === 1) this.decodeNext();
   }
 
@@ -530,7 +534,7 @@ export default class Connection {
         this.videoTimeout = undefined;
         if (frame) {
           try {
-            this.draw(frame, batch.receivedAt);
+            this.draw(frame, batch.receivedAt, batch.display);
           } catch {
             fail();
             return;
@@ -570,6 +574,14 @@ export default class Connection {
     this.videoQueue = queue;
     this.needsKeyframe = needsKeyframe;
     if (queue.length || lostReferences) this.skipToKeyframe();
+  }
+
+  syncDisplays(pi: message.PeerInfo) {
+    // Field 25 is a topology update. current_display is always zero here,
+    // even while streaming a secondary display. Never replay login actions.
+    if (!this._peerInfo || this.closed || (!guestMode && !webViewer)) return;
+    this._peerInfo.displays = pi.displays;
+    globals.pushEvent("display_update", { displays: pi.displays });
   }
 
   handlePeerInfo(pi: message.PeerInfo) {
@@ -844,10 +856,16 @@ export default class Connection {
     }
   }
 
+  setFrameRate(custom_fps: number) {
+    if (![10, 15, 30, 60].includes(custom_fps)) return;
+    const misc = message.Misc.fromPartial({ option: { custom_fps } });
+    this._ws?.sendMessage({ misc });
+  }
+
   setImageQuality(value: string) {
-    this.setOption("image-quality", value);
     const image_quality = this.getImageQualityEnum(value, false);
     if (image_quality == undefined) return;
+    this.setOption("image-quality", value);
     const option = message.OptionMessage.fromPartial({ image_quality });
     const misc = message.Misc.fromPartial({ option });
     this._ws?.sendMessage({ misc });

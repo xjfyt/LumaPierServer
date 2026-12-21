@@ -29,6 +29,7 @@ body {
 #guest-viewer {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   min-block-size: 100vh;
   block-size: 100dvh;
   min-block-size: 100dvh;
@@ -110,7 +111,7 @@ body {
 .guest-status:is([data-tone="error"], [data-tone="danger"]) { color: var(--danger); }
 .guest-status[data-tone="warning"] { color: var(--warning); }
 
-#guest-timing {
+#guest-video small {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -158,6 +159,8 @@ button { cursor: pointer; font-weight: 550; }
   min-block-size: 0;
   overflow: hidden;
   background: var(--stage);
+  container-type: size;
+  overscroll-behavior: contain;
 }
 
 #guest-canvas {
@@ -170,6 +173,21 @@ button { cursor: pointer; font-weight: 550; }
   max-block-size: 100%;
 }
 
+@supports (width: 1cqw) {
+  .guest-stage:not([data-zoom="original"]) #guest-canvas {
+    inline-size: min(100cqw, calc(100cqh * var(--guest-aspect)));
+  }
+}
+.guest-stage[data-zoom="original"] {
+  overflow: auto;
+  place-items: safe center;
+}
+.guest-stage[data-zoom="original"] #guest-canvas {
+  max-inline-size: none;
+  max-block-size: none;
+}
+.guest-stage[data-pan="true"] #guest-canvas { touch-action: pan-x pan-y; cursor: grab; }
+.guest-stage[data-pan="true"] #guest-canvas:active { cursor: grabbing; }
 #guest-canvas:focus-visible {
   outline-color: #93b8f6;
   outline-offset: -2px;
@@ -249,7 +267,7 @@ button { cursor: pointer; font-weight: 550; }
 }
 .guest-text-bar textarea { resize: none; font-size: 1rem; }
 .guest-text-bar:focus-within label { color: var(--accent); }
-#guest-ime[aria-pressed="true"] {
+:is(#guest-ime, #guest-pan)[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent-text);
   background: var(--accent);
@@ -267,4 +285,65 @@ button { cursor: pointer; font-weight: 550; }
   .guest-session h1 [data-guest-label], .guest-display span { display: none; }
   .guest-display { margin-inline-end: auto; min-width: 0; max-width: 11rem; }
   .guest-session, .guest-controls { gap: .35rem; }
+}
+
+#guest-display { max-inline-size: min(13rem, 44vw); text-overflow: ellipsis; }
+#guest-video {
+  max-block-size: calc(100dvh - 1rem);
+  inline-size: min(24rem, calc(100% - 1rem));
+  max-inline-size: none;
+  margin: max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-right)) auto auto;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 .8rem 3rem #06152744;
+  color: var(--text);
+  background: var(--panel);
+}
+#guest-video::backdrop { background: #06152744; }
+#guest-video form { display: grid; gap: .75rem; font-size: .875rem; }
+.guest-video-title, #guest-video label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+#guest-video h2 { margin: 0; font-size: 1.1rem; }
+.guest-video-title button { border-color: transparent; color: var(--accent); }
+#guest-video select { flex: 0 0 57%; }
+#guest-video small { font-size: .8125rem; }
+#guest-video dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0;
+  padding: .85rem;
+  gap: .55rem;
+  background: var(--surface);
+  border-radius: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+#guest-video dt { color: var(--muted); }
+#guest-video dd { margin: 0; text-align: right; font-weight: 600; }
+#guest-change {
+  position: absolute;
+  z-index: 2;
+  inset: auto 50% 5rem auto;
+  transform: translateX(50%);
+  inline-size: max-content;
+  max-inline-size: calc(100% - 2rem);
+  padding: .55rem 1rem;
+  border-radius: 1rem;
+  font-size: .875rem;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 .5rem 1.5rem #06152755;
+  pointer-events: none;
+}
+@media (max-width: 36rem), (max-height: 30rem) {
+  .guest-toolbar { padding-inline: max(.5rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-right)); }
+  .guest-controls :is(button, select) { padding-inline: .45rem; font-size: .8125rem; }
+  .guest-session h1 [data-guest-label], .guest-display span { display: none; }
+  #guest-display { max-inline-size: 24vw; }
+  .guest-text-bar { grid-template-columns: minmax(0, 1fr) 60%; }
+  .guest-text-bar label { overflow-wrap: anywhere; }
 }

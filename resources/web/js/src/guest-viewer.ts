@@ -4,6 +4,25 @@ import type { DisplayInfo } from "./message";
 import { createPointerMoves } from "./pointer-moves";
 
 const en = {
+  video: "Video",
+  done: "Done",
+  scale: "Scale",
+  fit: "Fit to window",
+  original: "Original size (1∶1)",
+  pan: "Pan locally",
+  quality: "Quality",
+  low: "Low bandwidth",
+  balanced: "Balanced",
+  best: "Best quality",
+  cap: "Requested FPS limit",
+  adaptive: "The device adjusts video to network conditions. Static scenes may send no frames.",
+  resolution: "Resolution",
+  rendered: "Rendered",
+  traffic: "VP9 video",
+  refresh: "Refresh image",
+  changed: "Display list updated",
+  reconfiguring: "Display changed. Waiting for video…",
+  noDisplay: "No display detected. Waiting for a display…",
   title: "Guest remote desktop",
   remote: "Remote desktop",
   back: "Return to Web client",
@@ -36,6 +55,25 @@ const en = {
   unavailable: "The guest session is unavailable. Reopen the link or ask for a new one.",
 };
 const zh = {
+  video: "画面",
+  done: "完成",
+  scale: "显示比例",
+  fit: "适应窗口",
+  original: "原始大小 (1∶1)",
+  pan: "本地平移",
+  quality: "画质",
+  low: "流畅",
+  balanced: "均衡",
+  best: "高清",
+  cap: "帧率上限",
+  adaptive: "设备会按网络状况调整画面。画面静止时，实时帧率可能降至零。",
+  resolution: "画面分辨率",
+  rendered: "实时绘制",
+  traffic: "视频接收速率",
+  refresh: "刷新画面",
+  changed: "显示器列表已更新",
+  reconfiguring: "显示器已变更，正在等待新画面…",
+  noDisplay: "未检测到显示器，正在等待设备恢复显示…",
   title: "访客远程桌面",
   remote: "远程桌面",
   back: "返回网页远控",
@@ -68,6 +106,25 @@ const zh = {
   unavailable: "访客会话不可用。请重新打开访客链接，或联系管理员获取新链接。",
 };
 const ru = {
+  video: "Видео",
+  done: "Готово",
+  scale: "Масштаб",
+  fit: "Вписать в окно",
+  original: "Исходный (1∶1)",
+  pan: "Сдвиг экрана",
+  quality: "Качество",
+  low: "Экономия трафика",
+  balanced: "Баланс",
+  best: "Высокое",
+  cap: "Лимит кадров/с",
+  adaptive: "Поток зависит от сети. Для неподвижного изображения частота может упасть до нуля.",
+  resolution: "Разрешение",
+  rendered: "Отрисовка",
+  traffic: "Поток VP9",
+  refresh: "Обновить кадр",
+  changed: "Список экранов обновлён",
+  reconfiguring: "Экран изменился. Ожидание видео…",
+  noDisplay: "Нет доступных экранов. Ожидание подключения…",
   title: "Гостевой удалённый рабочий стол",
   remote: "Удалённый рабочий стол",
   back: "Вернуться в веб-клиент",
@@ -101,6 +158,13 @@ const ru = {
 };
 
 type CopyKey = keyof typeof en;
+// The bundled TypeScript 4.4 DOM declarations predate dialog methods.
+type VideoDialog = HTMLDialogElement & {
+  readonly open: boolean;
+  showModal(): void;
+  close(): void;
+};
+
 type GuestWindow = Window & {
   onGlobalEvent?: (event: string) => void;
   init?: () => Promise<void>;
@@ -156,6 +220,15 @@ function startViewer(root: HTMLElement) {
   const timing = root.querySelector<HTMLElement>("#guest-timing");
   const disconnect = root.querySelector<HTMLButtonElement>("#guest-disconnect")!;
   const fullscreen = root.querySelector<HTMLButtonElement>("#guest-fullscreen")!;
+  const options = root.querySelector<HTMLButtonElement>("#guest-options")!;
+  const panel = root.querySelector<VideoDialog>("#guest-video")!;
+  const stage = root.querySelector<HTMLElement>(".guest-stage")!;
+  const zoom = root.querySelector<HTMLSelectElement>("#guest-zoom")!;
+  const pan = root.querySelector<HTMLButtonElement>("#guest-pan")!;
+  const change = root.querySelector<HTMLElement>("#guest-change")!;
+  const resolution = root.querySelector<HTMLElement>("#guest-resolution")!;
+  const rendered = root.querySelector<HTMLElement>("#guest-rendered")!;
+  const traffic = root.querySelector<HTMLElement>("#guest-traffic")!;
   const display = root.querySelector<HTMLSelectElement>("#guest-display")!;
   const displayField = root.querySelector<HTMLElement>("#guest-display-field")!;
   const passwordForm = root.querySelector<HTMLFormElement>("#guest-password-form")!;
@@ -216,6 +289,15 @@ function startViewer(root: HTMLElement) {
   let slowTimer: number | undefined;
   let recorded = false;
   let active = false;
+  let localPan = false;
+  let drag: { id: number; x: number; y: number } | undefined;
+  let changeTimer: number | undefined;
+  let sampleTimer: number | undefined;
+  let painted = 0;
+  let previousBytes = 0;
+  let previousTime = 0;
+  let frameWidth = 0;
+  let frameHeight = 0;
   let ended = false;
   let keyboard = !viewOnly;
   let clipboard = !viewOnly;
@@ -242,8 +324,12 @@ function startViewer(root: HTMLElement) {
     if (textInput) textInput.value = "";
   }
 
+  function canControl() {
+    return active && keyboard && !localPan && !panel.open;
+  }
+
   function textReady() {
-    return active && keyboard && textInput && !textInput.hidden && document.activeElement === textInput;
+    return canControl() && textInput && !textInput.hidden && document.activeElement === textInput;
   }
 
   function flushComposition() {
@@ -260,6 +346,8 @@ function startViewer(root: HTMLElement) {
 
   function resetInput(release: boolean) {
     moves.cancel();
+    if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
+    drag = undefined;
     window.clearTimeout(commitTimer);
     commitTimer = undefined;
     pendingComposition = "";
@@ -273,11 +361,36 @@ function startViewer(root: HTMLElement) {
     pressed.clear();
   }
 
+  function stopTools() {
+    if (sampleTimer !== undefined) window.clearInterval(sampleTimer);
+    sampleTimer = undefined;
+    window.clearTimeout(changeTimer);
+    options.hidden = pan.hidden = change.hidden = true;
+    if (panel.open) panel.close();
+  }
+
+  function startStats() {
+    previousTime = waitingSince ?? performance.now();
+    rendered.textContent = traffic.textContent = "—";
+    sampleTimer = window.setInterval(() => {
+      const now = performance.now();
+      const seconds = (now - previousTime) / 1000;
+      if (seconds <= 0) return;
+      const rate = (connection.videoBytes - previousBytes) * 8 / seconds;
+      rendered.textContent = (painted / seconds).toFixed(1) + " FPS";
+      traffic.textContent = rate >= 1e6 ? (rate / 1e6).toFixed(2) + " Mb/s" : (rate / 1e3).toFixed(1) + " kb/s";
+      previousBytes = connection.videoBytes;
+      previousTime = now;
+      painted = 0;
+    }, 1000);
+  }
+
   function end(key: CopyKey, release = false) {
     if (ended) return;
     resetInput(release);
     ended = true;
     active = false;
+    stopTools();
     window.clearTimeout(slowTimer);
     if (timing) timing.hidden = true;
     connection.close();
@@ -295,18 +408,24 @@ function startViewer(root: HTMLElement) {
   function updateInput() {
     if (!keyboard) resetInput(false);
     if (!active) return;
+    const original = zoom.value === "original";
+    if (!original || !keyboard) localPan = false;
+    options.hidden = false;
+    pan.hidden = !original || !keyboard;
+    pan.ariaPressed = String(localPan);
+    stage.dataset.pan = String(original && (!keyboard || localPan));
     const touch = matchMedia("(pointer: coarse)").matches;
     if (ime) {
-      ime.hidden = !keyboard || !textInput || touch;
+      ime.hidden = !keyboard || localPan || !textInput || touch;
       ime.ariaPressed = String(localIme);
       ime.title = text.imeHint;
     }
     if (textInput) {
-      textInput.hidden = !keyboard || (!touch && !localIme);
+      textInput.hidden = !keyboard || localPan || (!touch && !localIme);
       textInput.placeholder = localIme ? text.imeHint : "";
     }
     canvas.tabIndex = localIme && keyboard ? -1 : 0;
-    show(keyboard ? "active" : "viewOnly", keyboard ? "success" : "warning");
+    show(localPan ? "pan" : keyboard ? "active" : "viewOnly", keyboard && !localPan ? "success" : "warning");
   }
 
   function focusInput() {
@@ -322,23 +441,74 @@ function startViewer(root: HTMLElement) {
     focusInput();
   });
 
-  function waitForFrame() {
+  options.addEventListener("click", () => {
+    if (!active) return;
+    resetInput(true);
+    panel.showModal();
+  });
+  panel.addEventListener("close", () => {
+    if (active) focusInput();
+  });
+  panel.addEventListener("click", event => {
+    if (event.target !== panel) return;
+    const box = panel.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX >= box.right ||
+        event.clientY < box.top || event.clientY >= box.bottom) panel.close();
+  });
+  zoom.addEventListener("change", () => {
+    if (!active) return;
+    resetInput(true);
+    stage.dataset.zoom = zoom.value;
+    stage.scrollTo(0, 0);
+    updateInput();
+  });
+  pan.addEventListener("click", () => {
+    if (!active || !keyboard || pan.hidden) return;
+    resetInput(true);
+    localPan = !localPan;
+    updateInput();
+    focusInput();
+  });
+  const quality = root.querySelector<HTMLSelectElement>("#guest-quality")!;
+  const rate = root.querySelector<HTMLSelectElement>("#guest-rate")!;
+  quality.addEventListener("change", () => {
+    if (active) connection.setImageQuality(quality.value);
+  });
+  rate.addEventListener("change", () => {
+    if (active) connection.setFrameRate(Number(rate.value));
+  });
+  root.querySelector("#guest-refresh")!.addEventListener("click", () => {
+    if (active) connection.refresh();
+  });
+
+  function waitForFrame(reason: CopyKey = "waiting") {
     resetInput(true);
     active = false;
+    stopTools();
+    painted = 0;
+    previousBytes = connection.videoBytes;
     canvas.hidden = true;
     if (ime) ime.hidden = true;
     if (textInput) textInput.hidden = true;
     if (timing) timing.hidden = true;
     waitingSince = performance.now();
-    show("waiting");
+    show(reason);
     note.hidden = false;
-    note.querySelector("strong")!.textContent = text.waiting;
+    note.querySelector("strong")!.textContent = text[reason];
     window.clearTimeout(slowTimer);
+    if (!displays.length) return;
     slowTimer = window.setTimeout(() => {
       if (ended || active) return;
       if (requestedScreen !== undefined) {
         // A missing or already-selected display can be ignored without a reply.
         // Drop in-flight decodes and keep input disabled until the next draw.
+        if (!displays[screen]) {
+          // Without a confirmed index, a refresh alone cannot establish input coordinates.
+          note.querySelector("strong")!.textContent = text.reconfiguring;
+          connection.switchDisplay(requestedScreen);
+          connection.refresh();
+          return;
+        }
         requestedScreen = undefined;
         display.value = String(screen);
         note.querySelector("strong")!.textContent = text.switchTimeout;
@@ -353,14 +523,41 @@ function startViewer(root: HTMLElement) {
   browser.onGlobalEvent = (raw) => {
     if (ended) return;
     const event = JSON.parse(raw) as Record<string, string>;
-    if (event.name === "peer_info") {
+    if (event.name === "peer_info" || event.name === "display_update") {
+      const sync = event.name === "display_update";
+      const previous = displays[screen];
       moves.cancel();
       displays = JSON.parse(event.displays || "[]") as DisplayInfo[];
-      screen = Number(event.current_display) || 0;
+      if (!sync) screen = Number(event.current_display) || 0;
       display.replaceChildren(...displays.map((item, index) =>
         new Option(item.name ? `${index + 1} · ${item.name}` : String(index + 1), String(index))));
-      display.value = String(screen);
+      display.value = String(requestedScreen ?? screen);
       displayField.hidden = displays.length < 2;
+      if (sync) {
+        const current = displays[screen];
+        // Preserve a confirmed display and its decoder if only another head changed.
+        if (previous && current && (requestedScreen === undefined || displays[requestedScreen]) &&
+            previous.name === current.name && previous.x === current.x && previous.y === current.y &&
+            previous.width === current.width && previous.height === current.height) {
+          change.textContent = text.changed;
+          change.hidden = false;
+          window.clearTimeout(changeTimer);
+          changeTimer = window.setTimeout(() => { change.hidden = true; }, 3000);
+          return;
+        }
+        if (requestedScreen !== undefined && !displays[requestedScreen]) requestedScreen = undefined;
+        waitForFrame(displays.length ? "reconfiguring" : "noDisplay");
+        void connection.loadVideoDecoder();
+        if (!displays.length) return;
+        if (!current && requestedScreen === undefined) {
+          requestedScreen = 0;
+          connection.switchDisplay(0);
+        } else if (requestedScreen === undefined) {
+          connection.refresh();
+        }
+        display.value = String(requestedScreen ?? screen);
+        return;
+      }
       passwordForm.hidden = true;
       password.value = "";
       if (!active && waitingSince === undefined) waitForFrame();
@@ -402,8 +599,16 @@ function startViewer(root: HTMLElement) {
       show("connecting");
     }
   });
-  connection.setDraw((frame, receivedAt) => {
-    if (ended || requestedScreen !== undefined || (!active && waitingSince === undefined)) return;
+  connection.setDraw((frame, receivedAt, source) => {
+    if (ended || (!active && waitingSince === undefined)) return;
+    // After hot unplug the host may have switched on its own and ignore a
+    // request for that same index. A freshly decoded frame identifies it.
+    if (!displays[screen] && requestedScreen !== undefined && source === requestedScreen && displays[source]) {
+      screen = source;
+      requestedScreen = undefined;
+      display.value = String(screen);
+    }
+    if (requestedScreen !== undefined || !displays[screen]) return;
     // Acquire a context only after decoding. The same canvas must retain
     // pointer capture and focus if a later native frame requires WASM.
     if (typeof frame === "object" && "nativeFrame" in frame) {
@@ -417,7 +622,15 @@ function startViewer(root: HTMLElement) {
       video ??= browser.YUVCanvas.attach(canvas, context ? { webGL: false } : undefined);
       video.drawFrame(frame);
     }
+    painted++;
+    if (canvas.width !== frameWidth || canvas.height !== frameHeight) {
+      frameWidth = canvas.width;
+      frameHeight = canvas.height;
+      resolution.textContent = String(canvas.width) + " × " + canvas.height;
+      canvas.style.setProperty("--guest-aspect", String(canvas.width / canvas.height));
+    }
     if (active || waitingSince === undefined) return;
+    startStats();
     window.clearTimeout(slowTimer);
     if (timing) {
       const wait = Math.max(0, Math.round(receivedAt - waitingSince));
@@ -464,7 +677,7 @@ function startViewer(root: HTMLElement) {
   });
 
   function pointer(event: PointerEvent, type: 0 | 1 | 2) {
-    if (!active || !keyboard) return;
+    if (!canControl()) return;
     const held = pointers.get(event.pointerId);
     if (type === 2 && !held) return;
     if (type) moves.flush();
@@ -488,14 +701,24 @@ function startViewer(root: HTMLElement) {
   }
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("pointermove", (event) => {
-    if (!active || !keyboard) return;
+    if (drag && event.pointerId === drag.id) {
+      stage.scrollTo(drag.x - event.clientX, drag.y - event.clientY);
+      return;
+    }
+    if (!canControl()) return;
     // A drag that started outside this display or before revocation has no
     // matching button-down in this input session.
     if (event.buttons && !pointers.has(event.pointerId)) return;
     moves.move(event);
   });
   canvas.addEventListener("pointerdown", (event) => {
-    if (!active || !keyboard) return;
+    if (stage.dataset.pan === "true" && active && event.pointerType === "mouse" && event.button === 0) {
+      event.preventDefault();
+      drag = { id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (!canControl()) return;
     event.preventDefault();
     flushComposition();
     focusInput();
@@ -504,10 +727,13 @@ function startViewer(root: HTMLElement) {
   });
   canvas.addEventListener("pointerup", (event) => pointer(event, 2));
   for (const type of ["pointercancel", "lostpointercapture"] as const) {
-    canvas.addEventListener(type, (event) => releasePointer(event.pointerId, true));
+    canvas.addEventListener(type, (event) => {
+      if (drag?.id === event.pointerId) drag = undefined;
+      releasePointer(event.pointerId, true);
+    });
   }
   canvas.addEventListener("wheel", (event) => {
-    if (!active || !keyboard) return;
+    if (!canControl()) return;
     event.preventDefault();
     moves.flush();
     const step = (value: number) => value ? (value > 0 ? -1 : 1) : 0;
@@ -516,7 +742,7 @@ function startViewer(root: HTMLElement) {
 
   for (const type of ["keydown", "keyup"] as const) {
     canvas.addEventListener(type, (event) => {
-      if (!active || !keyboard || localIme) return;
+      if (!canControl() || localIme) return;
       const down = type === "keydown";
       // event.key changes when Shift is released before its letter. Keep
       // the original name for this physical key until its matching release.
@@ -537,7 +763,7 @@ function startViewer(root: HTMLElement) {
   }
   canvas.addEventListener("blur", () => resetInput(true));
   canvas.addEventListener("paste", (event) => {
-    if (!active || !keyboard || !clipboard) return;
+    if (!canControl() || !clipboard) return;
     event.preventDefault();
     moves.flush();
     const value = event.clipboardData?.getData("text");

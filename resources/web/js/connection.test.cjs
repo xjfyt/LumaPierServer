@@ -355,7 +355,7 @@ test("Web and guest viewers enable input only after drawing the selected display
     const nodes = new Map(), draws = [], keys = [];
     const node = id => {
       if (!nodes.has(id)) nodes.set(id, {
-        dataset: {}, focus() {}, querySelector: node, querySelectorAll: () => [],
+        dataset: {}, style: { setProperty() {} }, focus() {}, querySelector: node, querySelectorAll: () => [],
         addEventListener(name, handler) { this[name] = handler; },
         replaceChildren() {},
       });
@@ -373,6 +373,7 @@ test("Web and guest viewers enable input only after drawing the selected display
       close() {}
     }
     const window = {
+      setInterval() {}, clearInterval() {},
       YUVCanvas: { attach: () => ({ drawFrame: frame => draws.push(frame) }) },
       addEventListener() {}, clearTimeout() { timeout = undefined; }, setTimeout(fn) { timeout = fn; },
     };
@@ -428,7 +429,7 @@ async function inputViewer(path, touch = true) {
   let draw, id = 0;
   const node = key => {
     if (!nodes.has(key)) nodes.set(key, {
-      dataset: {}, focus() { document.activeElement = this; }, replaceChildren() {},
+      dataset: {}, style: { setProperty() {} }, focus() { document.activeElement = this; }, replaceChildren() {},
       setPointerCapture(id) { captures.add(id); },
       hasPointerCapture(id) { return captures.has(id); },
       releasePointerCapture(id) { captures.delete(id); },
@@ -438,6 +439,7 @@ async function inputViewer(path, touch = true) {
     return nodes.get(key);
   };
   const window = Object.assign(node("window"), {
+    setInterval() {}, clearInterval() {},
     YUVCanvas: { attach: () => ({ drawFrame() {} }) },
     setTimeout(fn, ms) { timers.set(++id, { fn, at: clock.now + ms }); return id; },
     clearTimeout(key) { timers.delete(key); },
@@ -805,4 +807,44 @@ test("Soft keyboard discards interrupted composition and sends Backspace on an e
     assert.equal(field.value, "");
     assert.deepEqual(sent, []);
   }
+});
+
+test("Video controls emit only supported quality and FPS fields, including when watching", async () => {
+  const { Client } = await loadClient("connection", {}, watchEnv());
+  const { Message } = (await loadClient("message")).Client;
+  const client = new Client();
+  const sent = [];
+  client._options = {};
+  client._ws = { sendMessage: payload => sent.push([...Message.encode(payload).finish()]) };
+  for (const value of ["low", "balanced", "best", "other"]) client.setImageQuality(value);
+  for (const value of [10, 15, 30, 60, -1, 0, NaN, 999]) client.setFrameRate(value);
+  // Message.misc (19), Misc.option (7), OptionMessage.image_quality (1) / custom_fps (11).
+  assert.deepEqual(sent, [[8, 2], [8, 3], [8, 4], [88, 10], [88, 15], [88, 30], [88, 60]]
+    .map(field => [154, 1, 4, 58, 2, ...field]));
+  assert.equal(client.getImageQuality(), "best");
+});
+
+test("Display updates never authorize a session or replace identity and selection", async () => {
+  const events = [];
+  const { Client } = await loadClient("connection", { pushEvent: (...values) => events.push(values), msgbox() {} }, watchEnv());
+  const { Message, VideoFrame } = (await loadClient("message")).Client;
+  const wire = Message.encode(Message.fromPartial({
+    peer_info: { hostname: "changed", current_display: 0, displays: [{ x: -1440 }, { x: 0 }] },
+  })).finish();
+  assert.deepEqual([...wire.slice(0, 2)], [202, 1]);
+  assert.equal(VideoFrame.decode(new Uint8Array([112, 3])).display, 3);
+  const update = Message.decode(wire);
+  const client = new Client();
+  client.syncDisplays(update.peer_info);
+  assert.equal(events.length, 0);
+  client._peerInfo = { hostname: "original", current_display: 1, displays: [] };
+  const replies = [update, { misc: { close_reason: "done" } }];
+  client._ws = { next: () => replies.shift(), close() {} };
+  await client.msgLoop();
+  client.syncDisplays(update.peer_info);
+  assert.equal(events.length, 1);
+  assert.equal(events[0][0], "display_update");
+  assert.equal(events[0][1].displays[0].x, -1440);
+  assert.equal(client._peerInfo.hostname, "original");
+  assert.equal(client._peerInfo.current_display, 1);
 });

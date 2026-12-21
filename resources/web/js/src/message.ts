@@ -617,6 +617,7 @@ export interface VideoFrame {
   rgb?: RGB | undefined;
   yuv?: YUV | undefined;
   timestamp: number;
+  display: number;
 }
 
 export interface IdPk {
@@ -965,6 +966,7 @@ export interface OptionMessage {
   disable_audio: OptionMessage_BoolOption;
   disable_clipboard: OptionMessage_BoolOption;
   enable_file_transfer: OptionMessage_BoolOption;
+  custom_fps: number;
 }
 
 export enum OptionMessage_BoolOption {
@@ -1226,6 +1228,7 @@ export interface Message {
   file_response?: FileResponse | undefined;
   misc?: Misc | undefined;
   cliprdr?: Cliprdr | undefined;
+  peer_info?: PeerInfo | undefined;
 }
 
 function createBaseVP9(): VP9 {
@@ -1469,7 +1472,7 @@ export const YUV = {
 };
 
 function createBaseVideoFrame(): VideoFrame {
-  return { vp9s: undefined, rgb: undefined, yuv: undefined, timestamp: 0 };
+  return { vp9s: undefined, rgb: undefined, yuv: undefined, timestamp: 0, display: 0 };
 }
 
 export const VideoFrame = {
@@ -1485,6 +1488,9 @@ export const VideoFrame = {
     }
     if (message.timestamp !== 0) {
       writer.uint32(72).int64(message.timestamp);
+    }
+    if (message.display !== 0) {
+      writer.uint32(112).int32(message.display);
     }
     return writer;
   },
@@ -1508,6 +1514,9 @@ export const VideoFrame = {
         case 9:
           message.timestamp = longToNumber(reader.int64() as Long);
           break;
+        case 14:
+          message.display = reader.int32();
+          break;
         default:
           reader.skipType(tag & 7);
           break;
@@ -1521,6 +1530,7 @@ export const VideoFrame = {
       vp9s: isSet(object.vp9s) ? VP9s.fromJSON(object.vp9s) : undefined,
       rgb: isSet(object.rgb) ? RGB.fromJSON(object.rgb) : undefined,
       yuv: isSet(object.yuv) ? YUV.fromJSON(object.yuv) : undefined,
+      display: isSet(object.display) ? Number(object.display) : 0,
       timestamp: isSet(object.timestamp) ? Number(object.timestamp) : 0,
     };
   },
@@ -1531,6 +1541,7 @@ export const VideoFrame = {
     message.rgb !== undefined && (obj.rgb = message.rgb ? RGB.toJSON(message.rgb) : undefined);
     message.yuv !== undefined && (obj.yuv = message.yuv ? YUV.toJSON(message.yuv) : undefined);
     message.timestamp !== undefined && (obj.timestamp = Math.round(message.timestamp));
+    message.display !== undefined && (obj.display = Math.round(message.display));
     return obj;
   },
 
@@ -1544,6 +1555,7 @@ export const VideoFrame = {
     message.rgb = (object.rgb !== undefined && object.rgb !== null) ? RGB.fromPartial(object.rgb) : undefined;
     message.yuv = (object.yuv !== undefined && object.yuv !== null) ? YUV.fromPartial(object.yuv) : undefined;
     message.timestamp = object.timestamp ?? 0;
+    message.display = object.display ?? 0;
     return message;
   },
 };
@@ -5076,6 +5088,7 @@ function createBaseOptionMessage(): OptionMessage {
     disable_audio: 0,
     disable_clipboard: 0,
     enable_file_transfer: 0,
+    custom_fps: 0,
   };
 }
 
@@ -5107,6 +5120,9 @@ export const OptionMessage = {
     }
     if (message.enable_file_transfer !== 0) {
       writer.uint32(72).int32(message.enable_file_transfer);
+    }
+    if (message.custom_fps !== 0) {
+      writer.uint32(88).int32(message.custom_fps);
     }
     return writer;
   },
@@ -5145,6 +5161,9 @@ export const OptionMessage = {
         case 9:
           message.enable_file_transfer = reader.int32() as any;
           break;
+        case 11:
+          message.custom_fps = reader.int32();
+          break;
         default:
           reader.skipType(tag & 7);
           break;
@@ -5165,6 +5184,7 @@ export const OptionMessage = {
       privacy_mode: isSet(object.privacy_mode) ? optionMessage_BoolOptionFromJSON(object.privacy_mode) : 0,
       block_input: isSet(object.block_input) ? optionMessage_BoolOptionFromJSON(object.block_input) : 0,
       custom_image_quality: isSet(object.custom_image_quality) ? Number(object.custom_image_quality) : 0,
+      custom_fps: isSet(object.custom_fps) ? Number(object.custom_fps) : 0,
       disable_audio: isSet(object.disable_audio) ? optionMessage_BoolOptionFromJSON(object.disable_audio) : 0,
       disable_clipboard: isSet(object.disable_clipboard)
         ? optionMessage_BoolOptionFromJSON(object.disable_clipboard)
@@ -5185,6 +5205,7 @@ export const OptionMessage = {
     message.privacy_mode !== undefined && (obj.privacy_mode = optionMessage_BoolOptionToJSON(message.privacy_mode));
     message.block_input !== undefined && (obj.block_input = optionMessage_BoolOptionToJSON(message.block_input));
     message.custom_image_quality !== undefined && (obj.custom_image_quality = Math.round(message.custom_image_quality));
+    message.custom_fps !== undefined && (obj.custom_fps = Math.round(message.custom_fps));
     message.disable_audio !== undefined && (obj.disable_audio = optionMessage_BoolOptionToJSON(message.disable_audio));
     message.disable_clipboard !== undefined &&
       (obj.disable_clipboard = optionMessage_BoolOptionToJSON(message.disable_clipboard));
@@ -5205,6 +5226,7 @@ export const OptionMessage = {
     message.privacy_mode = object.privacy_mode ?? 0;
     message.block_input = object.block_input ?? 0;
     message.custom_image_quality = object.custom_image_quality ?? 0;
+    message.custom_fps = object.custom_fps ?? 0;
     message.disable_audio = object.disable_audio ?? 0;
     message.disable_clipboard = object.disable_clipboard ?? 0;
     message.enable_file_transfer = object.enable_file_transfer ?? 0;
@@ -5763,6 +5785,7 @@ function createBaseMessage(): Message {
     file_response: undefined,
     misc: undefined,
     cliprdr: undefined,
+    peer_info: undefined,
   };
 }
 
@@ -5821,6 +5844,9 @@ export const Message = {
     }
     if (message.cliprdr !== undefined) {
       Cliprdr.encode(message.cliprdr, writer.uint32(162).fork()).ldelim();
+    }
+    if (message.peer_info !== undefined) {
+      PeerInfo.encode(message.peer_info, writer.uint32(202).fork()).ldelim();
     }
     return writer;
   },
@@ -5886,6 +5912,9 @@ export const Message = {
         case 20:
           message.cliprdr = Cliprdr.decode(reader, reader.uint32());
           break;
+        case 25:
+          message.peer_info = PeerInfo.decode(reader, reader.uint32());
+          break;
         default:
           reader.skipType(tag & 7);
           break;
@@ -5914,6 +5943,7 @@ export const Message = {
       file_response: isSet(object.file_response) ? FileResponse.fromJSON(object.file_response) : undefined,
       misc: isSet(object.misc) ? Misc.fromJSON(object.misc) : undefined,
       cliprdr: isSet(object.cliprdr) ? Cliprdr.fromJSON(object.cliprdr) : undefined,
+      peer_info: isSet(object.peer_info) ? PeerInfo.fromJSON(object.peer_info) : undefined,
     };
   },
 
@@ -5951,6 +5981,7 @@ export const Message = {
       (obj.file_response = message.file_response ? FileResponse.toJSON(message.file_response) : undefined);
     message.misc !== undefined && (obj.misc = message.misc ? Misc.toJSON(message.misc) : undefined);
     message.cliprdr !== undefined && (obj.cliprdr = message.cliprdr ? Cliprdr.toJSON(message.cliprdr) : undefined);
+    message.peer_info !== undefined && (obj.peer_info = message.peer_info ? PeerInfo.toJSON(message.peer_info) : undefined);
     return obj;
   },
 
@@ -6007,6 +6038,9 @@ export const Message = {
     message.misc = (object.misc !== undefined && object.misc !== null) ? Misc.fromPartial(object.misc) : undefined;
     message.cliprdr = (object.cliprdr !== undefined && object.cliprdr !== null)
       ? Cliprdr.fromPartial(object.cliprdr)
+      : undefined;
+    message.peer_info = (object.peer_info !== undefined && object.peer_info !== null)
+      ? PeerInfo.fromPartial(object.peer_info)
       : undefined;
     return message;
   },

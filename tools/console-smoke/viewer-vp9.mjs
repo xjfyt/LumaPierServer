@@ -22,16 +22,26 @@ const [bundle] = await build({
         Connection.prototype.start = async function () {
           window.viewer = this;
           window.sent = [];
+          window.videoOptions = [];
+          window.buttons = [];
+          this._options = {};
           this._ws = { close() {}, sendMessage(payload) {
             const wire = message.Message.encode(message.Message.fromPartial(payload)).finish();
-            const { key_event: k, mouse_event: m } = message.Message.decode(wire);
+            const { key_event: k, mouse_event: m, misc } = message.Message.decode(wire);
+            if (misc?.option) window.videoOptions.push([misc.option.image_quality, misc.option.custom_fps]);
+            if (misc?.refresh_video) window.videoOptions.push("refresh");
+            if (m && m.mask) window.buttons.push([m.mask, m.x, m.y]);
             if (m && (m.mask || location.hash === "#watch")) window.sent.push(m.mask);
             if (k) window.sent.push(k.seq || [k.down, k.chr || k.unicode || message.ControlKey[k.control_key]]);
           } };
           this.loadVideoDecoder();
-          const screen = { x: 0, y: 0, width: 1280, height: 720 };
-          window.onGlobalEvent(JSON.stringify({ name: "peer_info", current_display: "0",
-            displays: JSON.stringify([screen, { ...screen, x: -1280 }]) }));
+          const screen = { name: "", x: 0, y: 0, width: 1280, height: 720 };
+          this._peerInfo = { displays: [screen, { ...screen, x: -1280 }], current_display: 0 };
+          globals.pushEvent("peer_info", this._peerInfo);
+          window.sync = displays => {
+            const wire = message.Message.encode(message.Message.fromPartial({ peer_info: { displays } })).finish();
+            this.syncDisplays(message.Message.decode(wire).peer_info);
+          };
         };
       `;
     },
@@ -215,6 +225,107 @@ async function checkWatch(page, mobile) {
   assert.deepEqual(await page.evaluate(() => window.sent), []);
 }
 
+async function checkVideoTools(page, mobile, watch) {
+  const canvas = page.locator("#guest-canvas");
+  const stage = page.locator(".guest-stage");
+  const options = page.locator("#guest-options");
+  const pan = page.locator("#guest-pan");
+  const dialog = page.locator("#guest-video");
+  const done = dialog.locator(".guest-video-title button");
+  const assertLayout = async () => {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const rect = await canvas.boundingBox();
+    assert(Math.abs(rect.width / rect.height - 16 / 9) < .01);
+    return rect;
+  };
+  await page.setViewportSize(mobile ? { width: 360, height: 740 } : { width: 960, height: 600 });
+  if (!mobile) {
+    await page.locator("#guest-fullscreen").click();
+    await page.waitForFunction(() => !!document.fullscreenElement);
+  }
+  const fit = await assertLayout();
+  assert(fit.width <= (mobile ? 360 : 960));
+  await options.click();
+  assert(await dialog.isVisible());
+  assert.equal(await page.locator("#guest-resolution").textContent(), "1280 × 720");
+  await page.locator("#guest-quality").selectOption("low");
+  await page.locator("#guest-rate").selectOption("15");
+  await page.locator("#guest-quality").selectOption("best");
+  await page.locator("#guest-rate").selectOption("60");
+  await page.locator("#guest-zoom").selectOption("original");
+  await page.locator("#guest-refresh").click();
+  assert.deepEqual(await page.evaluate(() => window.videoOptions.splice(0)), [[2, 0], [0, 15], [4, 0], [0, 60], "refresh"]);
+  assert.equal((await assertLayout()).width, 1280);
+  assert.equal(await pan.isHidden(), watch);
+  if (!watch) await pan.click();
+  await page.evaluate(() => { window.sent.length = window.buttons.length = 0; });
+  const box = await stage.boundingBox();
+  const x = Math.round(box.x + box.width * .65), y = Math.round(box.y + box.height * .6);
+  if (mobile) {
+    const session = await page.context().newCDPSession(page);
+    for (const [type, touchPoints] of [
+      ["touchStart", [{ x, y }]], ["touchMove", [{ x: x - 50, y }]],
+      ["touchMove", [{ x: x - 120, y }]], ["touchEnd", []],
+    ]) await session.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await session.detach();
+  } else {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 120, y, { steps: 5 });
+    await page.mouse.up();
+  }
+  await page.waitForFunction(() => document.querySelector(".guest-stage").scrollLeft > 0, null, { timeout: 3000 });
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+  if (!watch) {
+    await pan.click();
+    await stage.evaluate(el => el.scrollTo(180, 100));
+    const rect = await canvas.boundingBox();
+    const stageRect = await stage.boundingBox();
+    const px = Math.round(stageRect.x + 50), py = Math.round(stageRect.y + 60);
+    if (mobile) await page.touchscreen.tap(px, py);
+    else await page.mouse.click(px, py);
+    const buttons = await page.evaluate(() => window.buttons.splice(0));
+    assert.deepEqual(buttons.map(b => b[0]), [9, 10]);
+    assert(Math.abs(buttons[0][1] - (px - rect.x - 1280)) <= 1);
+    assert(Math.abs(buttons[0][2] - (py - rect.y)) <= 1);
+  }
+  if (mobile) await page.setViewportSize({ width: 740, height: 360 });
+  await options.click();
+  await page.locator("#guest-zoom").selectOption("fit");
+  await done.click();
+  await assertLayout();
+  assert(await pan.isHidden());
+  if (!mobile) {
+    await page.locator("#guest-fullscreen").click();
+    await page.waitForFunction(() => !document.fullscreenElement);
+  }
+  await page.evaluate(() => {
+    const displays = window.viewer._peerInfo.displays;
+    window.sync([...displays, { ...displays[0], x: 1280 }]);
+  });
+  assert.equal(await page.locator("#guest-display").inputValue(), "1");
+  assert.equal(await page.locator("#guest-display option").count(), 3);
+  assert(await canvas.isVisible());
+  await page.evaluate(() => window.sync([]));
+  assert(await canvas.isHidden());
+  assert(await options.isHidden());
+  await page.evaluate(mobile => {
+    const display = { x: 0, y: 0, width: 1280, height: 720 };
+    window.sync([display]);
+    // The host may already have fallen back to the only remaining screen.
+    if (!mobile) window.viewer.handleMisc({ switch_display: { ...display, display: 0 } });
+    window.viewer.handleVideoFrame({ display: 0, vp9s: { frames: [window.packets[0]] } });
+  }, mobile);
+  await canvas.waitFor();
+  assert(await page.locator("#guest-display").isHidden());
+  if (watch) assert.deepEqual(await page.evaluate(() => window.sent), []);
+  await options.click();
+  await page.waitForFunction(() => document.querySelector("#guest-rendered").textContent.includes("FPS"), null, { timeout: 3000 });
+  assert(parseFloat(await page.locator("#guest-traffic").textContent()) > 0);
+  assert(parseFloat(await page.locator("#guest-rendered").textContent()) > 0);
+  await done.click();
+}
+
 async function run(browser, path, mode, mobile, watch = false) {
   const guest = path === "/webguest/";
   const base = guest ? path : "/webclient/";
@@ -255,6 +366,7 @@ async function run(browser, path, mode, mobile, watch = false) {
   assert.equal(assets.length > 0, mode !== "native");
   if (watch) await checkWatch(page, mobile);
   else if (count === 61) await checkInput(page, mobile);
+  if (count === 61) await checkVideoTools(page, mobile, watch);
   await page.locator("#guest-disconnect").click();
   assert(await page.locator("#guest-canvas").isHidden());
   assert.deepEqual(errors, []);

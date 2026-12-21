@@ -7,7 +7,7 @@
   <base href="/webguest/">
   <title>LumaPier</title>
   <link rel="icon" href="favicon.svg">
-  <link rel="stylesheet" href="guest.css?v=lumapier-0.1.0-9">
+  <link rel="stylesheet" href="guest.css?v=lumapier-0.1.0-10">
 </head>
 <body>
   <main id="guest-viewer">
@@ -16,18 +16,60 @@
         <h1><img src="favicon.svg" alt="" width="30" height="30"> <span class="guest-brand">LumaPier</span> <span data-guest-label="title"></span></h1>
         <span id="guest-peer" class="guest-peer"></span>
         <span id="guest-status" class="guest-status" role="status" data-tone="pending">Connecting…</span>
-        <small id="guest-timing" hidden></small>
       </div>
       <div class="guest-controls">
         <label id="guest-display-field" class="guest-display" hidden>
           <span data-guest-label="display">Display</span>
           <select id="guest-display"></select>
         </label>
+        <button id="guest-options" type="button" aria-haspopup="dialog" aria-controls="guest-video" data-guest-label="video" hidden>Video</button>
+        <button id="guest-pan" type="button" aria-pressed="false" data-guest-label="pan" hidden>Pan</button>
         <button id="guest-ime" type="button" aria-controls="guest-text-input" aria-pressed="false" data-guest-label="localIme" hidden>Local IME</button>
         <button id="guest-fullscreen" type="button" data-guest-label="fullscreen">Fullscreen</button>
         <button id="guest-disconnect" class="guest-disconnect" type="button" data-guest-label="disconnect">Disconnect</button>
       </div>
     </header>
+    <dialog id="guest-video" aria-labelledby="guest-video-title">
+      <form method="dialog">
+        <div class="guest-video-title">
+          <h2 id="guest-video-title" data-guest-label="video">Video</h2>
+          <button type="submit" data-guest-label="done">Done</button>
+        </div>
+        <label>
+          <span data-guest-label="scale">Scale</span>
+          <select id="guest-zoom">
+            <option value="fit" data-guest-label="fit">Fit to window</option>
+            <option value="original" data-guest-label="original">Original size</option>
+          </select>
+        </label>
+        <label>
+          <span data-guest-label="quality">Quality</span>
+          <select id="guest-quality">
+            <option value="low" data-guest-label="low">Low bandwidth</option>
+            <option value="balanced" selected data-guest-label="balanced">Balanced</option>
+            <option value="best" data-guest-label="best">Best quality</option>
+          </select>
+        </label>
+        <label>
+          <span data-guest-label="cap">Requested FPS limit</span>
+          <select id="guest-rate">
+            <option>10</option>
+            <option>15</option>
+            <option selected>30</option>
+            <option>60</option>
+          </select>
+        </label>
+        <small data-guest-label="adaptive"></small>
+        <dl>
+          <dt data-guest-label="resolution">Resolution</dt><dd id="guest-resolution">—</dd>
+          <dt data-guest-label="rendered">Rendered</dt><dd id="guest-rendered">—</dd>
+          <dt data-guest-label="traffic">VP9 video</dt><dd id="guest-traffic">—</dd>
+        </dl>
+        <small id="guest-timing" hidden></small>
+        <button id="guest-refresh" type="submit" data-guest-label="refresh">Refresh image</button>
+      </form>
+    </dialog>
+    <div id="guest-change" role="status" hidden></div>
     <div class="guest-stage">
       <section id="guest-note" class="guest-note" hidden>
         <span aria-hidden="true"></span>
@@ -47,6 +89,6 @@
       <textarea id="guest-text-input" rows="1" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" hidden></textarea>
     </div>
   </main>
-  <script type="module" src="js/dist/index.js?v=lumapier-0.1.0-9"></script>
+  <script type="module" src="js/dist/index.js?v=lumapier-0.1.0-10"></script>
 </body>
 </html>
