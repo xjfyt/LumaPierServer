@@ -15,7 +15,7 @@
 | 01 概览 | [架构、组件和版本](01-overview/01-architecture.md) |
 | 02 快速开始 | [安装、建号和首次连接](02-getting-started/01-deploy.md) · [双架构离线部署和校验](02-getting-started/02-offline.md) |
 | 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) · [同机 Nginx 接入 HTTPS 和 WSS](03-config/02-proxy.md) · [客户端网页授权与企业单点登录](03-config/03-sign-in.md) |
-| 04 功能模块 | [用户、权限、地址簿、策略、审计和设备墙](04-modules/01-console.md) |
+| 04 功能模块 | [用户、权限、设备、策略和审计](04-modules/01-console.md) · [个人设备偏好与旧数据迁移](04-modules/02-device-preferences.md) |
 | 05 维护 | [日常巡检与容量管理](05-maintenance/02-operations.md) · [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
 | 06 构建 | [从源码构建和配置 Windows 预置包](06-build/01-build.md) |
 | 07 借鉴 | [项目来源与选型记录](07-inspired/00-overview.md) |

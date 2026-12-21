@@ -11,6 +11,7 @@ mod storage_profiles;
 mod delegated_admin;
 pub mod developer;
 mod developer_openapi;
+mod device_preferences;
 mod enrollment;
 pub mod file;
 mod ldap_settings;

@@ -96,6 +96,18 @@ pub fn build(state: AppState) -> Router {
         .route("/api/users/:guid/enable", post(pro_api::user_enable))
         .route("/api/users/:guid", delete(pro_api::user_delete))
         .route("/api/peers", get(api::group_peers))
+        .route(
+            "/api/device-preferences",
+            get(super::device_preferences::get)
+                .post(super::device_preferences::save)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/device-preferences/import",
+            get(super::device_preferences::preview_import)
+                .post(super::device_preferences::import)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/devices", get(pro_api::devices))
         .route("/api/devices/:guid/disable", post(pro_api::device_disable))
         .route("/api/devices/:guid/enable", post(pro_api::device_enable))
