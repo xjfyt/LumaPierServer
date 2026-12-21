@@ -47,9 +47,13 @@ export function toggleRecentDevices(filters: Record<string, string>) {
 // Only store explicit peer search inputs. Never serialize the list request,
 // selected IDs, returned rows or any future filters without reviewing them.
 const supported = new Set([
-  "id", "hostname", "alias", "online", "inspection", "group_id",
+  "id", "hostname", "alias", "online", "inspection", "group_id", "owner_id",
   "username", "ip", "os", "version", "order_by", "order",
 ]);
+
+export function validOwnerId(value: string) {
+  return /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= 2147483647;
+}
 
 export function validFleetFilters(value: unknown, fields: FilterDef[]): value is FleetView["filters"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -58,6 +62,7 @@ export function validFleetFilters(value: unknown, fields: FilterDef[]): value is
     if (!supported.has(key) || typeof text !== "string" || !text.trim() || text.length > 128) return false;
     const field = fields.find((item) => item.name === key);
     if (!field) return false;
+    if (key === "owner_id" && !validOwnerId(text)) return false;
     if (key === "group_id" && (!/^\d{1,10}$/.test(text) || Number(text) > 2147483647)) return false;
     if (field.type === "select") return field.options?.some((item) => String(item.value) === text) ?? false;
     return !field.type || field.type === "text" || field.type === "device_group";

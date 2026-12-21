@@ -30,6 +30,17 @@ it("offers named buttons for both clients and keeps sysinfo on the details scree
   expect(details).toContain("refreshDeviceInfo");
 });
 
+it("retains accessible names and ownership guards in compact admin rows", () => {
+  const html = renderToStaticMarkup(<PeerQuickActions scope="admin" row={row} compact />);
+  expect(html).toContain('aria-label="remoteWeb · Build · Dev-1"');
+  expect(html).toContain('aria-label="remoteNative · Build · Dev-1"');
+  const offline = renderToStaticMarkup(<PeerQuickActions scope="admin" row={{ ...row, user_id: 23, last_online_time: 1 }} compact />);
+  expect(offline).toContain('title="remoteOffline"');
+  expect(offline).toContain("aria-describedby=");
+  expect(offline).not.toContain("remoteNative");
+  expect(offline).toContain(" disabled=");
+});
+
 it("never exposes sysinfo refresh on grants, even if a row ID is present", () => {
   const html = renderToStaticMarkup(<PeerQuickActions scope="accessible" row={{ ...row, status: undefined }} details />);
   expect(html).toContain("remoteWeb");

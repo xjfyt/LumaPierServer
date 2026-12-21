@@ -116,8 +116,8 @@ export function webClientPeerUrl(
   return `${origin}${webClientBasePath(version)}${hash}`;
 }
 
-// Matches flutter/lib/common/lumapier_handoff.dart. A legacy direct-connect
-// URI could reuse a saved password without confirming the account or site.
+// Route to the independent desktop handler. A legacy installation may still
+// own the old scheme, which must not receive new desktop requests.
 export function lumaPierNativeUri(row: Record<string, unknown>, account?: CurrentAccount) {
   if (!mayLaunch(account) || typeof account.guid !== "string"
     || !/^[1-9]\d{0,9}$/.test(account.guid) || Number(account.guid) > 0x7fffffff
@@ -127,5 +127,5 @@ export function lumaPierNativeUri(row: Record<string, unknown>, account?: Curren
   const site = window.location.origin;
   if (!site.startsWith("https://")) return null;
   const query = new URLSearchParams({ site, account: account.guid, row: String(row.row_id) });
-  return `lumapier://handoff-v1/desktop/${row.id}?${query}`;
+  return `lumapier-desktop://handoff-v1/desktop/${row.id}?${query}`;
 }

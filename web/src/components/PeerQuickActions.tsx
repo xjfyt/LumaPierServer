@@ -22,10 +22,11 @@ function unavailable(row: Record<string, unknown>, scope: PeerActionScope) {
   if (presence === "noHeartbeat") return "remoteUnknownState";
 }
 
-export function PeerQuickActions({ row, scope, details = false }: {
+export function PeerQuickActions({ row, scope, details = false, compact = false }: {
   row: Record<string, unknown>;
   scope: PeerActionScope;
   details?: boolean;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const hint = useId();
@@ -88,21 +89,24 @@ export function PeerQuickActions({ row, scope, details = false }: {
   }
 
   const info = reason ? t(reason) : message;
+  const buttonClass = compact ? "min-h-8 min-w-8 max-sm:min-h-11 max-sm:min-w-11"
+    : "min-h-9 min-w-fit flex-1 justify-center max-sm:min-h-11";
   return (
     <div role="group" aria-label={t("quickActions") + " · " + device}
+      title={compact && reason ? info : undefined}
       className="peer-quick-actions flex flex-wrap content-start items-center gap-1.5">
-      <Button type="button" size="sm" variant="primary" className="min-h-9 min-w-fit flex-1 justify-center max-sm:min-h-11"
+      <Button type="button" size="sm" variant={compact ? "secondary" : "primary"} className={buttonClass}
         disabled={!!reason || opening} aria-busy={opening}
         aria-label={t("remoteWeb") + " · " + device} aria-describedby={info ? hint : undefined}
         onClick={() => void launchWeb()}>
         <Browser size={16} aria-hidden />{t("remoteWeb")}
       </Button>
       {native && (
-        <Button type="button" size="sm" variant="secondary" className="min-h-9 min-w-fit flex-1 justify-center max-sm:min-h-11"
+        <Button type="button" size="sm" variant="secondary" className={buttonClass}
           disabled={!!reason || opening} title={reason || opening ? undefined : t("remoteNativeHint")}
           aria-label={t("remoteNative") + " · " + device} aria-describedby={info ? hint : undefined}
           onClick={launchNative}>
-          <Desktop size={16} aria-hidden />{t("remoteNative")}
+          <Desktop size={16} aria-hidden />{!compact && t("remoteNative")}
         </Button>
       )}
       {!details && scope === "my" && rowId && row.status === 1 && (
@@ -115,7 +119,8 @@ export function PeerQuickActions({ row, scope, details = false }: {
         </Button>
       )}
       {info && <span id={hint} role="status"
-        className="w-full min-w-full whitespace-normal text-xs leading-5 text-kumo-subtle">{info}</span>}
+        className={compact && reason && reason !== "remoteInvalidId" ? "sr-only"
+          : "w-full min-w-full whitespace-normal text-xs leading-5 text-kumo-subtle"}>{info}</span>}
     </div>
   );
 }

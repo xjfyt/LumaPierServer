@@ -11,6 +11,7 @@ import { apiGet, http } from "../lib/api";
 import { auditPageIds, isSelectedCsv } from "./auditExport";
 import { auditRange } from "./auditRange";
 import type { FilterDef } from "./types";
+import { fleetLabels } from "./fleetLabels";
 
 export function AuditExport({
   api,
@@ -118,7 +119,7 @@ export function ResourceFilters({
   setAuditRange: (range: { from: string; to: string }) => void;
   showDeviceGroups: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
   const fleet = definitions.some((field) => field.name === "inspection");
   const filterId = useId();
@@ -177,9 +178,11 @@ export function ResourceFilters({
                 </Select>
               ) : (
                 <Input
-                  label={t(filter.name === "id" && filters.exact_id ? "fleetExactId" : filter.label)}
+                  label={filter.name === "owner_id" ? fleetLabels(i18n.language).ownerId
+                    : fleet && filter.name === "username" ? fleetLabels(i18n.language).localUser
+                    : t(filter.name === "id" && filters.exact_id ? "fleetExactId" : filter.label)}
                   type={filter.type === "date" ? "date" : filter.type === "device_group" ? "number" : "text"}
-                  inputMode={filter.name === "token_id" ? "numeric" : undefined}
+                  inputMode={filter.name === "token_id" || filter.name === "owner_id" ? "numeric" : undefined}
                   min={filter.type === "device_group" ? 0 : undefined}
                   className="min-h-11 min-w-0 w-full sm:min-h-0"
                   placeholder={filter.name === "q" ? t("auditKeywordPlaceholder") : undefined}

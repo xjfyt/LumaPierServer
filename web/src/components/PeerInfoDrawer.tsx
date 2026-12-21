@@ -18,6 +18,7 @@ import { TableState } from "./TableState";
 import { DeviceWakeAction } from "./DeviceWakeControl";
 import { PeerQuickActions } from "./PeerQuickActions";
 import { ConnectionPreview } from "../features/roles/ConnectionPreview";
+import { fleetLabels } from "../resource/fleetLabels";
 
 const ACTIVE_CONNECTION_PAGE_SIZE = 50;
 
@@ -110,11 +111,13 @@ function StatusPill({ presence }: { presence: DevicePresence }) {
 export function PeerInfoDrawer({
   row,
   scope,
+  compact = false,
 }: {
   row: Record<string, unknown>;
   scope?: PeerInfoScope;
+  compact?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [wakeOpen, setWakeOpen] = useState(false);
   const isAdmin = useOutletContext<boolean>() === true;
@@ -198,7 +201,9 @@ export function PeerInfoDrawer({
             type="button"
             size="sm"
             variant="ghost"
-            className="-ml-2 min-h-11 justify-start whitespace-nowrap px-2 text-kumo-link sm:min-h-9"
+            className={compact
+              ? "-ml-2 h-auto min-h-7 max-w-full justify-start whitespace-normal px-2 text-kumo-link max-sm:min-h-11"
+              : "-ml-2 min-h-11 justify-start whitespace-nowrap px-2 text-kumo-link sm:min-h-9"}
             aria-label={t("devicePresenceDetails", { id: peerId, status: t(presence) })}
             aria-haspopup="dialog"
             onClick={() => setOpen(true)}
@@ -206,7 +211,9 @@ export function PeerInfoDrawer({
         }
       >
         <PresenceDot online={presence === "online"} />
-        <span className="font-mono tabular-nums">{peerId || "—"}</span>
+        <span className={compact ? "min-w-0 whitespace-normal break-all text-left font-mono tabular-nums" : "font-mono tabular-nums"}>
+          {peerId || "—"}
+        </span>
       </Tooltip>
 
       {open && (
@@ -324,7 +331,11 @@ export function PeerInfoDrawer({
                   <DetailItem label={t("uuid")} value={uuid} mono />
                   <DetailItem label={t("hostname")} value={row.hostname} />
                   <DetailItem label={t("alias")} value={row.alias} />
-                  <DetailItem label={t("username")} value={row.username} />
+                  <DetailItem label={isAdmin && scope === "admin" ? fleetLabels(i18n.language).localUser : t("username")} value={row.username} />
+                  {isAdmin && scope === "admin" && typeof row.owner_name === "string" && (
+                    <DetailItem label={fleetLabels(i18n.language).owner}
+                      value={row.owner_id === 0 ? fleetLabels(i18n.language).unassigned : row.owner_name || "#" + row.owner_id} />
+                  )}
                   <DetailItem label={t("ip")} value={row.last_online_ip} mono />
                 </dl>
               </section>

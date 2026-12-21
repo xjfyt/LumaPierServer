@@ -418,6 +418,12 @@ export const ADMIN_RESOURCES: ResourceConfig[] = [
         <GroupConnectionRules kind={2} id={Number(row.id)} name={String(row.username)} />
         {!row.is_admin && <ConsoleRoleAction id={Number(row.id)} username={String(row.username)} />}
         <UserControlRoleAction userId={Number(row.id)} username={String(row.username ?? "")} />
+        {typeof row.id === "number" && Number.isSafeInteger(row.id) && row.id > 0 && (
+          <RouterLink className="px-1.5 text-sm text-kumo-link hover:underline"
+            aria-label={t("devices") + " · " + String(row.username)} to={`/peers?owner_id=${row.id}`}>
+            {t("devices")}
+          </RouterLink>
+        )}
         <RouterLink className="text-sm text-kumo-brand hover:underline"
           to={`/strategy_assignments?target_type=user&target_id=${encodeURIComponent(String(row.id))}`}>
           {t("strategies")}

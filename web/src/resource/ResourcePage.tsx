@@ -18,7 +18,7 @@ import { PreferenceImportButton } from "../components/DevicePreferences";
 import { useDeviceWatch } from "../components/DeviceWatch";
 import { FleetViews } from "../components/FleetViews";
 import { deviceWatchParams } from "../lib/deviceWatch";
-import { fleetStorageKey, initialDeviceMode, recentDevicesFirst, toggleRecentDevices, type FleetMode } from "../lib/fleetViews";
+import { fleetStorageKey, initialDeviceMode, recentDevicesFirst, toggleRecentDevices, validOwnerId, type FleetMode } from "../lib/fleetViews";
 import { InviteUser } from "../components/InviteUser";
 import { InlineMessage } from "../components/InlineMessage";
 import { OAUTH_PROVIDER_OPTIONS } from "../components/OAuthProviderBadge";
@@ -42,16 +42,19 @@ import {
 import { StrategyOptionsInput } from "./strategyOptions";
 import { parseStrategyOptionsValue, strategyChanges } from "./strategyForm";
 import type { FieldDef, ResourceConfig } from "./types";
-import { ArrowClockwise, CaretLeft, CaretRight, Plus, Rows, SquaresFour, Star } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowDown, ArrowUp, ArrowsDownUp, CaretLeft, CaretRight, Plus, Rows, SquaresFour, Star } from "@phosphor-icons/react";
 import { AuditExport, ResourceFilters } from "./AuditControls";
 import { useGroupMove } from "./GroupMoveControls";
 import { invalidAuditRange } from "./auditRange";
 import { editFilter, linkedFilters, validDeploymentTokenId } from "./linkedFilters";
+import { FleetManagement, inventoryColumns, inventoryFilters, matchesOwner, sortInventory } from "./FleetManagement";
+import { fleetLabels } from "./fleetLabels";
 
 interface ListResult {
   list: Record<string, unknown>[];
   as_of?: number;
   inspection?: string;
+  owner_id?: number;
   total: number;
   page: number;
   page_size: number;
@@ -111,7 +114,7 @@ export function ResourcePage({
   accessScope: string;
   watchAccount?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toasts = useKumoToastManager();
   const qc = useQueryClient();
   const idField = cfg.idField ?? "id";
@@ -121,13 +124,17 @@ export function ResourcePage({
   const displayTimeZone = auditTimeZone ?? (adminConfig.data?.timezone?.trim() || undefined);
 
   const [searchParams] = useSearchParams();
+  const managed = cfg.name === "peers" && accessScope === "admin";
+  const definitions = managed ? inventoryFilters(cfg.filters ?? []) : cfg.filters ?? [];
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE);
-  const [filters, setFilters] = useState(() => linkedFilters(cfg.name, searchParams));
+  const [pageSize, setPageSize] = useState(managed ? 25 : PAGE_SIZE);
+  const [filters, setFilters] = useState(() => linkedFilters(cfg.name, searchParams, managed));
   const exactDeviceId = filters.exact_id === "true";
   const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
   const [draft, setDraft] = useState(filters);
   const invalidDates = Boolean(auditTimeZone) && invalidAuditRange(draft);
+  const invalidOwner = [draft.owner_id, filters.owner_id].some((id) => id && (!managed || !validOwnerId(id)));
+  const changingOwner = draft.owner_id !== filters.owner_id;
   const invalidTokenId = deploymentEvents && [draft.token_id, filters.token_id]
     .some((value) => value && !validDeploymentTokenId(value));
   // Keep typing local while text settles. Discrete choices and clearing apply immediately.
@@ -142,7 +149,7 @@ export function ResourcePage({
   const setFilter = (name: string, value: string) => {
     const next = editFilter(draft, name, value);
     setDraft(next);
-    const type = cfg.filters?.find((field) => field.name === name)?.type;
+    const type = definitions.find((field) => field.name === name)?.type;
     if (!value || type === "select" || type === "date" || type === "device_group" || type === "user_group") {
       setFilters(next);
       setPage(1);
@@ -175,8 +182,8 @@ export function ResourcePage({
   const { data, error, isLoading, isFetching, refetch, dataUpdatedAt } = useQuery({
     // The empty watch needs a different cache key from the unfiltered table.
     queryKey: [cfg.name, page, filters, exactDeviceId, sessionId, accessScope, pageSize, watching ? watch?.ids : null],
-    enabled: !invalidDates && !invalidTokenId && !emptyWatch,
-    gcTime: watching || filters.inspection ? 0 : undefined,
+    enabled: !invalidDates && !invalidTokenId && !invalidOwner && !emptyWatch,
+    gcTime: watching || filters.inspection || filters.owner_id ? 0 : undefined,
     refetchInterval: tracksPresence || groupPresence ? 30_000 : cfg.name === "active_connection" ? 15_000 : undefined,
     refetchOnWindowFocus: tracksPresence || groupPresence,
     // Unchanged heartbeats still need to age out on each successful poll.
@@ -200,6 +207,9 @@ export function ResourcePage({
       // Avoid presenting an unfiltered list for a batch action on an older server.
       if (filters.inspection && result.inspection !== filters.inspection) {
         throw new Error(t("fleetInspectionUnsupported"));
+      }
+      if (filters.owner_id && !matchesOwner(filters.owner_id, result)) {
+        throw new Error(fleetLabels(i18n.language).unsupported);
       }
       return result;
     },
@@ -264,21 +274,34 @@ export function ResourcePage({
       setOpen(false);
       if (!token) toasts.add({ title: t("operationSuccess"), variant: "success" });
       void qc.invalidateQueries({ queryKey: [cfg.name] });
+      if (managed) void qc.invalidateQueries({ queryKey: ["overview"] });
     },
   });
 
   const remove = useMutation({
     mutationFn: (id: unknown) =>
       apiPost(`${cfg.api}/delete`, { [idField]: id }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: [cfg.name] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: [cfg.name] });
+      if (managed) void qc.invalidateQueries({ queryKey: ["overview"] });
+    },
   });
 
-  const list = (tracksPresence || filters.inspection) && error ? [] : data?.list ?? [];
+  const list = invalidOwner || changingOwner || ((tracksPresence || filters.inspection) && error) ? [] : data?.list ?? [];
   const rows = tracksPresence && data?.as_of
     ? list.map((row): Record<string, unknown> => ({ ...row, as_of: data.as_of }))
     : list;
   const move = useGroupMove(accessScope === "admin" && !showWall ? cfg.name : "", rows,
-    draft !== filters || isLoading || Boolean(error));
+    draft !== filters || isLoading || invalidOwner || Boolean(error));
+  const applyInventory = (next: Record<string, string>, resetPanel = true) => {
+    setDraft(next);
+    setFilters(next);
+    setPage(1);
+    if (resetPanel) setAppliedView((version) => version + 1);
+  };
+  const columns = managed ? inventoryColumns(i18n.language, t, displayTimeZone,
+    (name, value) => applyInventory(editFilter(draft, name, value)))
+    : cfg.columns.map((column) => ({ ...column, label: t(column.label) }));
   const switchView = (mode: FleetMode) => {
     if (mode !== deviceView) move?.clearSelection();
     setDeviceView(mode);
@@ -290,7 +313,7 @@ export function ResourcePage({
   }, [data, page, totalPages, watching]);
   const showActions =
     cfg.rowActions || cfg.canEdit !== false || cfg.canDelete !== false;
-  const compactRows = deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
+  const compactRows = managed || deploymentEvents || ["users", "groups", "device_groups"].includes(cfg.name);
   const stackedOnMobile = compactRows || tracksPresence;
   const actionColumnPin = compactRows ? undefined : "right";
 
@@ -348,29 +371,24 @@ export function ResourcePage({
             {cfg.filters?.some((field) => field.name === "order_by") && (
               <Button variant="secondary" type="button" aria-pressed={recentDevicesFirst(draft)}
                 className="aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand max-sm:min-h-11"
-                onClick={() => {
-                  const next = toggleRecentDevices(draft);
-                  move?.clearSelection();
-                  setDraft(next);
-                  setFilters(next);
-                  setPage(1);
-                }}>
+                onClick={() => applyInventory(toggleRecentDevices(draft), false)}>
                 {t("remoteRecentFirst")}
               </Button>
             )}
             {fleetKey && (
-              <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} filters={draft} fields={cfg.filters ?? []}
+              <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} filters={draft} fields={definitions}
                 apply={(view) => {
                   move?.clearSelection();
-                  setPage(1);
-                  setFilters(view.filters);
-                  setDraft(view.filters);
+                  applyInventory(view.filters);
                   setDeviceView(view.mode);
-                  setAppliedView((version) => version + 1);
                 }} />
             )}
             {cfg.name === "my_peer" && <PreferenceImportButton />}
-            <Button variant="secondary" disabled={isFetching || emptyWatch || draft !== filters} aria-busy={isFetching} onClick={() => void refetch()} aria-label={t("refresh")} title={t("refresh")}>
+            <Button variant="secondary" disabled={isFetching || emptyWatch || invalidOwner || draft !== filters} aria-busy={isFetching}
+              onClick={() => {
+                void refetch();
+                if (managed && !showWall) void qc.invalidateQueries({ queryKey: ["overview", sessionId, 7] });
+              }} aria-label={t("refresh")} title={t("refresh")}>
               <ArrowClockwise size={16} aria-hidden />
             </Button>
           </div>
@@ -379,10 +397,11 @@ export function ResourcePage({
 
       {groupPresence && <DeviceGroupToolbar value={draft.name ?? ""} change={(name) => setFilter("name", name)}
         pending={isFetching || draft !== filters} refresh={() => void refetch()} asOf={data?.as_of} zone={displayTimeZone} />}
-      {Boolean(cfg.filters?.length) && (
-        <ResourceFilters key={appliedView} definitions={cfg.filters ?? []} filters={draft} setFilter={setFilter}
+      {managed && !showWall && <FleetManagement filters={draft} apply={applyInventory} />}
+      {definitions.length > 0 && (
+        <ResourceFilters key={appliedView} definitions={definitions} filters={draft} setFilter={setFilter}
           clearFilters={clearFilters} timeZone={auditTimeZone} setAuditRange={setAuditRange}
-          showDeviceGroups={cfg.name === "peers" && accessScope === "admin"} />
+          showDeviceGroups={managed} />
       )}
       {cfg.csvFilename && (
         <AuditExport key={JSON.stringify([page, pageSize, filters])} api={cfg.api} filename={cfg.csvFilename}
@@ -429,11 +448,24 @@ export function ResourcePage({
             <Table.Header>
               <Table.Row>
                 {move && <Table.Head className="w-10"><span className="sr-only">{t("moveSelect")}</span></Table.Head>}
-                {cfg.columns.map((c) => (
-                  <Table.Head key={c.key} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}>
-                    {t(c.label)}
-                  </Table.Head>
-                ))}
+                {columns.map((c) => {
+                  const sortable = managed && (c.key === "id" || c.key === "last_online_time");
+                  const active = sortable && filters.order_by === c.key;
+                  const descending = filters.order === "desc";
+                  const Icon = !active ? ArrowsDownUp : descending ? ArrowDown : ArrowUp;
+                  return (
+                    <Table.Head key={c.key} className={c.hideOnMobile ? "hidden sm:table-cell" : undefined}
+                      aria-sort={active ? descending ? "descending" : "ascending" : undefined}>
+                      {sortable ? (
+                        <button type="button" className="inline-flex min-h-8 items-center gap-1 rounded text-left hover:text-kumo-link"
+                          title={t("deviceSort") + " · " + t(c.key === "id" ? "deviceId" : "lastHeartbeatAt")}
+                          onClick={() => applyInventory(sortInventory(draft, c.key), false)}>
+                          {c.label}<Icon aria-hidden size={14} className="shrink-0" />
+                        </button>
+                      ) : c.label}
+                    </Table.Head>
+                  );
+                })}
                 {showActions && (
                   <Table.Head sticky={actionColumnPin}>{t("actions")}</Table.Head>
                 )}
@@ -443,8 +475,8 @@ export function ResourcePage({
               {rows.map((row, i) => (
                 <Table.Row key={String(row[idField] ?? i)}>
                   {move && <Table.Cell data-label={stackedOnMobile ? t("moveSelect") : undefined}>{move.checkbox(i)}</Table.Cell>}
-                  {cfg.columns.map((c) => (
-                    <Table.Cell key={c.key} data-label={stackedOnMobile ? t(c.label) : undefined}
+                  {columns.map((c) => (
+                    <Table.Cell key={c.key} data-label={stackedOnMobile ? c.label : undefined}
                       className={c.hideOnMobile ? "hidden sm:table-cell" : c.key.endsWith("peer_actions") ? "peer-quick-actions" : undefined}>
                       {c.render
                         ? c.render(row, t)
@@ -492,22 +524,23 @@ export function ResourcePage({
           </Table>
         </TableScrollRegion>
         )}
-        {isLoading && <TableState tone="loading">{t("loading")}</TableState>}
+        {(isLoading || changingOwner) && !invalidOwner && <TableState tone="loading">{t("loading")}</TableState>}
         {emptyWatch && <TableState tone="empty">{t("deviceWatchEmpty")}</TableState>}
         {invalidDates && <TableState tone="error">{t("auditInvalidRange")}</TableState>}
         {invalidTokenId && <TableState tone="error">{t("deploymentInvalidId")}</TableState>}
-        {error && (
+        {invalidOwner && <TableState tone="error">{fleetLabels(i18n.language).invalid}</TableState>}
+        {error && !invalidOwner && !changingOwner && (
           <TableState tone="error">
             {(error as Error).message || t("operationFailed")}
             <Button variant="secondary" size="sm" onClick={() => void refetch()}>{t("retryLoad")}</Button>
           </TableState>
         )}
-        {data && !error && rows.length === 0 && (
+        {data && !error && !invalidOwner && !changingOwner && rows.length === 0 && (
           <TableState tone="empty">
             {watching || Object.keys(activeFilters).length ? t("noMatchingRecords") : t("noData")}
           </TableState>
         )}
-        {data && !watching && (
+        {data && !watching && !invalidOwner && !changingOwner && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-line px-4 py-2.5 text-sm tabular-nums">
             <span role="status" className="text-kumo-subtle">{t("recordTotal", { count: total })}</span>
             <select className="ml-auto min-h-8 rounded-md border border-kumo-line bg-kumo-base px-2"

@@ -1,12 +1,12 @@
 import { inspections } from "../lib/fleetViews";
 
 const links: Record<string, string[]> = {
-  peers: ["id", "online", "group_id", "inspection"],
+  peers: ["id", "online", "group_id", "inspection", "owner_id"],
   users: ["group_id"],
   active_connection: ["peer_id"],
   audit_conn: ["peer_id", "from_peer", "from", "to"],
   audit_file: ["peer_id", "from_peer"],
-  audit_alarm: ["device", "conn_id"],
+  audit_alarm: ["device", "conn_id", "from", "to"],
   login_log: ["user_id", "from", "to"],
   deployment_events: ["token_id"],
   strategy_assignments: ["target_type", "target_id"],
@@ -17,11 +17,14 @@ export function validDeploymentTokenId(value: string) {
 }
 
 // Accept exact matching only alongside a device field exposed by this resource.
-export function linkedFilters(resource: string, params: URLSearchParams) {
+export function linkedFilters(resource: string, params: URLSearchParams, allowOwner = false) {
   const filters: Record<string, string> = {};
   for (const name of links[resource] ?? []) {
     const value = params.get(name);
     if (!value) continue;
+    // Keep malformed owner IDs visible in the admin input. ResourcePage blocks
+    // requests until corrected so a bad link cannot select every account.
+    if (name === "owner_id" && !allowOwner) continue;
     if (name === "token_id" && !validDeploymentTokenId(value)) continue;
     if (["user_id", "group_id", "conn_id"].includes(name) && !/^\d+$/.test(value)) continue;
     if (name === "online" && value !== "true" && value !== "false") continue;

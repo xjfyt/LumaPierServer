@@ -14,7 +14,18 @@ it("links to the right side of each audit and ignores invalid dates", () => {
   expect(linkedFilters("audit_conn", params)).toEqual({ peer_id: "Lab+1", from_peer: "East", to: "2026-03-01" });
   expect(linkedFilters("active_connection", params)).toEqual({ peer_id: "Lab+1" });
   expect(linkedFilters("login_log", params)).toEqual({ user_id: "41", to: "2026-03-01" });
-  expect(linkedFilters("audit_alarm", params)).toEqual({});
+  expect(linkedFilters("audit_alarm", params)).toEqual({ to: "2026-03-01" });
+  expect(linkedFilters("audit_alarm", new URLSearchParams("from=2026-01-01&to=2026-01-31")))
+    .toEqual({ from: "2026-01-01", to: "2026-01-31" });
+});
+
+it("exposes owner filters only for the administrator's device list", () => {
+  for (const owner_id of ["0", "123", "-1"]) {
+    const params = new URLSearchParams({ owner_id });
+    expect(linkedFilters("peers", params, true)).toEqual({ owner_id });
+    expect(linkedFilters("peers", params)).toEqual({});
+    expect(linkedFilters("my_peer", params, true)).toEqual({});
+  }
 });
 
 it("preserves the existing device and strategy links", () => {

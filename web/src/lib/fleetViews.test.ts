@@ -57,6 +57,17 @@ it("restores exact matches and inspection intersections, never watch membership 
   expect(validFleetFilters({ exact_id: "true" }, fields)).toBe(false);
 });
 
+it("only restores owners if the scope exposes the field and the identifier is valid", () => {
+  const admin = [...fields, { name: "owner_id", label: "userId" }];
+  for (const owner_id of ["0", "123", "2147483647"]) {
+    expect(validFleetFilters({ owner_id }, admin)).toBe(true);
+    expect(validFleetFilters({ owner_id }, fields)).toBe(false);
+  }
+  for (const owner_id of ["-1", "1.5", "2e3", "00", "2147483648", "NaN"]) {
+    expect(validFleetFilters({ owner_id }, admin)).toBe(false);
+  }
+});
+
 it("ignores corrupt and duplicate entries and bounds stored names and total views", () => {
   for (const raw of ["{", "true", "null", "[null,3,{}]", null]) expect(parseFleetViews(raw, fields)).toEqual([]);
   const valid = { mode: "table", name: "one", filters: {} };

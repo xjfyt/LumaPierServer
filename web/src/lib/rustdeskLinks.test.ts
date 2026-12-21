@@ -107,7 +107,7 @@ const owned = { id: "001234567", row_id: 9, user_id: 42 };
 it("matches the installed app's HTTPS handoff and preserves case and leading zeros", () => {
   source.location.origin = "https://example.test:8443";
   expect(lumaPierNativeUri(owned, user)).toBe(
-    "lumapier://handoff-v1/desktop/001234567?site=https%3A%2F%2Fexample.test%3A8443&account=42&row=9",
+    "lumapier-desktop://handoff-v1/desktop/001234567?site=https%3A%2F%2Fexample.test%3A8443&account=42&row=9",
   );
   expect(lumaPierNativeUri({ ...owned, id: "Work-Desk" }, user)).toContain("/desktop/Work-Desk?");
 });

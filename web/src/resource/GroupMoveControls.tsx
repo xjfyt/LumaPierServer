@@ -82,6 +82,7 @@ function MoveDialog({ kind, selected, close, remove }: {
   const reload = () => {
     close(true);
     void qc.invalidateQueries({ queryKey: [kind] });
+    if (devices) void qc.invalidateQueries({ queryKey: ["overview"] });
     void qc.invalidateQueries({ queryKey: ["connection-preview"] });
   };
   const save = useMutation({
