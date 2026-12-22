@@ -124,6 +124,7 @@ class Desktop:
         self.catalog = False
         self.regions = False
         self.atlas = False
+        self.tailnet = self.feedback = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
         check(isinstance(restored.get("guid"), str) and restored["guid"] and
@@ -150,6 +151,10 @@ class Desktop:
             headers["X-LumaPier-Catalog"] = "1"
         if self.regions:
             headers["X-LumaPier-Regions"] = "1"
+        if self.tailnet:
+            headers["X-LumaPier-Tailnet"] = "1"
+        if self.feedback:
+            headers["X-LumaPier-Feedback"] = "1"
         if self.atlas:
             headers["X-LumaPier-Atlas"] = "1"
         return connect(
@@ -157,11 +162,14 @@ class Desktop:
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
-    def open(self, stack, *, modern=False, catalog=False, regions=False, atlas=False):
+    def open(self, stack, *, modern=False, catalog=False, regions=False, atlas=False,
+             tailnet=False, feedback=False):
         self.modern = modern
         self.catalog = catalog
         self.regions = regions
         self.atlas = atlas
+        self.tailnet = tailnet
+        self.feedback = feedback
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
@@ -243,6 +251,10 @@ def accept(viewer, host, sid, *, same=True):
                   "Region negotiation mismatch")
             atlas = viewer.regions and host.regions and viewer.atlas and host.atlas
             check(msg.get("atlas") is (True if atlas else None), "Atlas negotiation mismatch")
+            check(msg.get("tailnet") is (True if same and viewer.tailnet and host.tailnet else None),
+                  "Tailnet negotiation mismatch")
+            check(msg.get("feedback") is (True if viewer.feedback and host.feedback else None),
+                  "Receive feedback negotiation mismatch")
             check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
         else:
             check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
@@ -285,10 +297,24 @@ def check_stream(viewer, host, sid, *, same=True):
     host.expect("probe", sid=sid, seq=2)
     host.send("echo", sid=sid, seq=2)
     viewer.expect("echo", sid=sid, seq=2)
+    report = dict(kbps=3810, received=30, decoded=28, decode_ms=9)
+    host.send("feedback", sid=sid, **report)
+    viewer.send("feedback", sid=sid, **dict(report, received=241))
+    viewer.send("feedback", sid=sid, **report)
+    if viewer.feedback and host.feedback:
+        host.expect("feedback", sid=sid, **report)
+    viewer.barrier()
+    host.barrier()
+    mixed = dict(CANDIDATE, addrs=CANDIDATE["addrs"] + ["100.110.111.112:55000"])
     for sender, receiver in ((viewer, host), (host, viewer)):
-        sender.send("lan", sid=sid, **CANDIDATE)
+        sender.send("lan", sid=sid, **dict(CANDIDATE, addrs=["100.100.100.100:5000"]))
+        sender.send("lan", sid=sid, **mixed)
         if same:
-            receiver.expect("lan", sid=sid, **CANDIDATE)
+            if viewer.tailnet and host.tailnet:
+                receiver.expect("lan", sid=sid, **mixed)
+            else:
+                sender.send("lan", sid=sid, **CANDIDATE)
+                receiver.expect("lan", sid=sid, **CANDIDATE)
             sender.send("lan", sid=sid, **CANDIDATE)
         sender.barrier()
         receiver.barrier()
@@ -511,7 +537,8 @@ def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
             device.open(stack, modern=device is not second, catalog=device is not second,
-                        regions=device is not second, atlas=device in (first, mac))
+                        regions=device is not second, atlas=device in (first, mac),
+                        tailnet=device is not second, feedback=device is not second)
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)
@@ -535,6 +562,7 @@ def check_links(qa, first, second, mac, visitor):
         mac.barrier()
         second.call(mac, failure="busy")
         check_stream(first, mac, sid)
+        print("PASS  mixed LAN and tailnet signalling, reserved IP rejection and viewer feedback", flush=True)
         check_regions(first, mac, sid)
         tool_offer(first, mac, "file", failure="busy", **FILE_META)
         tool_offer(mac, first, "power", failure="busy", action="restart")

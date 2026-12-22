@@ -95,6 +95,13 @@ pub(super) enum Command {
         #[serde(default, skip_serializing_if = "automatic_bandwidth")]
         mbps: u16,
     },
+    Feedback {
+        sid: String,
+        kbps: u32,
+        received: u16,
+        decoded: u16,
+        decode_ms: u16,
+    },
     FrameAck {
         sid: String,
         base: std::num::NonZeroU32,
@@ -255,9 +262,25 @@ impl Video {
     }
 }
 
+// Mirror the desktop address filter. This only validates the envelope:
+// actual overlay interface and route selection belong to the endpoints.
+// https://tailscale.com/docs/reference/reserved-ip-addresses
+fn tailnet_address(ip: &std::net::Ipv4Addr) -> bool {
+    let addr = ip.octets();
+    matches!(addr, [100, 64..=127, _, _])
+        && !matches!(
+            addr,
+            [100, 64, 0, 0]
+                | [100, 127, 255, 255]
+                | [100, 100, 0 | 100, _]
+                | [100, 115, 92 | 93, _]
+                | [100, 101, 102, 103]
+        )
+}
+
 // Validate the narrow signalling envelope only. The two applications
 // authenticate each other's TLS certificates directly.
-pub(super) fn valid_candidate(cert: &str, addrs: &[String]) -> bool {
+pub(super) fn valid_candidate(cert: &str, addrs: &[String], tailnet: bool) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::net::SocketAddrV4;
 
@@ -268,7 +291,9 @@ pub(super) fn valid_candidate(cert: &str, addrs: &[String]) -> bool {
         && addrs.iter().enumerate().all(|(i, addr)| {
             !addrs[..i].contains(addr)
                 && addr.parse::<SocketAddrV4>().is_ok_and(|socket| {
-                    socket.ip().is_private() && socket.port() >= 1024 && socket.to_string() == *addr
+                    (socket.ip().is_private() || tailnet && tailnet_address(socket.ip()))
+                        && socket.port() >= 1024
+                        && socket.to_string() == *addr
                 })
         })
 }

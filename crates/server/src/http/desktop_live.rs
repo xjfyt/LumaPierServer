@@ -42,6 +42,13 @@ fn supports_extension(headers: &HeaderMap, name: &'static str) -> bool {
     supports_v2(headers) && versions.next().is_some_and(|v| v == "1") && versions.next().is_none()
 }
 
+fn transport_extensions(headers: &HeaderMap) -> hub::Extensions {
+    hub::Extensions {
+        tailnet: supports_extension(headers, "x-lumapier-tailnet"),
+        feedback: supports_extension(headers, "x-lumapier-feedback"),
+    }
+}
+
 fn video_mode(headers: &HeaderMap) -> protocol::VideoMode {
     if !supports_extension(headers, "x-lumapier-regions") {
         protocol::VideoMode::Full
@@ -124,6 +131,7 @@ async fn connect(
         supports_v2(&headers),
         supports_catalog(&headers),
         video_mode(&headers),
+        transport_extensions(&headers),
     );
     let Some((link, outbound)) = joined else {
         return if online(&id) {

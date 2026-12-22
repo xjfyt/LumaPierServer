@@ -8,6 +8,8 @@ mod catalog_tests;
 mod regions_tests;
 #[path = "task_tests.rs"]
 mod task_tests;
+#[path = "transport_tests.rs"]
+mod transport_tests;
 
 struct Desk(Link, mpsc::Receiver<Packet>);
 
@@ -31,6 +33,17 @@ impl Desk {
         catalog: bool,
         video: VideoMode,
     ) -> Self {
+        Self::extended(hub, id, owner, v2, catalog, video, Extensions::default())
+    }
+    fn extended(
+        hub: &mut Hub,
+        id: &str,
+        owner: i32,
+        v2: bool,
+        catalog: bool,
+        video: VideoMode,
+        extensions: Extensions,
+    ) -> Self {
         let (link, rx) = hub
             .join(
                 Identity {
@@ -42,6 +55,7 @@ impl Desk {
                 v2,
                 catalog,
                 video,
+                extensions,
             )
             .unwrap();
         let mut desk = Desk(link, rx);
@@ -159,7 +173,8 @@ fn replacement_invalidates_old_socket_and_ends_active_session() {
             },
             false,
             false,
-            VideoMode::Full
+            VideoMode::Full,
+            Extensions::default()
         )
         .is_none());
     assert!(h.active(sid.as_str().unwrap()).is_some());
@@ -362,6 +377,7 @@ fn stream_bounds_are_checked_and_probes_do_not_exhaust_controls() {
 
 #[test]
 fn negotiation_only_accepts_bounded_private_endpoints() {
+    let valid_candidate = |cert: &str, addrs: &[String]| super::valid_candidate(cert, addrs, false);
     for bad in [
         "localhost:5000",
         "10.1.1.1:0",

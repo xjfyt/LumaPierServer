@@ -49,7 +49,14 @@ pub(super) enum Packet {
     FileReady(String),
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Extensions {
+    pub tailnet: bool,
+    pub feedback: bool,
+}
+
 struct Peer {
+    extensions: Extensions,
     v2: bool,
     catalog: bool,
     video: VideoMode,
@@ -124,6 +131,8 @@ struct Stream {
     same: bool,
     viewer_sent: bool,
     host_sent: bool,
+    tailnet: bool,
+    feedback: Option<Rate>,
     relayed: bool,
     video: VideoMode,
     acknowledged: Option<std::num::NonZeroU32>,
@@ -160,6 +169,22 @@ impl Stream {
                 self.acknowledged = Some(*base);
                 true
             }
+            // Decode completions can straddle report intervals, so decoded
+            // and received are bounded independently, even in watch mode.
+            Command::Feedback {
+                kbps,
+                received,
+                decoded,
+                decode_ms,
+                ..
+            } => {
+                viewer
+                    && *kbps <= 1_000_000
+                    && *received <= 240
+                    && *decoded <= 240
+                    && *decode_ms <= 5000
+                    && self.feedback.as_mut().is_some_and(|r| r.allow(3))
+            }
             Command::Probe { .. } => viewer && self.probes.allow(10),
             Command::Echo { .. } => !viewer && self.echoes.allow(10),
             Command::App { app, .. }
@@ -183,7 +208,7 @@ impl Stream {
                 } else {
                     &mut self.host_sent
                 };
-                if *sent || !valid_candidate(cert, addrs) {
+                if *sent || !valid_candidate(cert, addrs, self.tailnet) {
                     return false;
                 }
                 *sent = true;
@@ -219,6 +244,7 @@ impl Hub {
         v2: bool,
         catalog: bool,
         video: VideoMode,
+        extensions: Extensions,
     ) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
             id, name, owner, ..
@@ -232,6 +258,7 @@ impl Hub {
         self.peers.insert(
             id.clone(),
             Peer {
+                extensions,
                 v2,
                 catalog: v2 && catalog,
                 video: if v2 { video } else { VideoMode::Full },
@@ -399,6 +426,7 @@ impl Hub {
         let viewer_v2 = caller.v2;
         let caller_catalog = caller.catalog;
         let caller_video = caller.video;
+        let extensions = caller.extensions;
         let name = caller.name.clone();
         let Some(host) = self
             .peers
@@ -413,6 +441,8 @@ impl Hub {
             same,
             catalog: caller_catalog && host.catalog,
             video: caller_video.min(host.video),
+            tailnet: same && extensions.tailnet && host.extensions.tailnet,
+            feedback: (extensions.feedback && host.extensions.feedback).then(Rate::default),
             ..Stream::default()
         });
         if host.sid.is_some() {
@@ -472,6 +502,12 @@ impl Hub {
                 if let Some(stream) = &pair.stream {
                     started["v"] = json!(2);
                     started["same"] = json!(stream.same);
+                    if stream.tailnet {
+                        started["tailnet"] = json!(true);
+                    }
+                    if stream.feedback.is_some() {
+                        started["feedback"] = json!(true);
+                    }
                     if stream.video >= VideoMode::Regions {
                         started["regions"] = json!(true);
                     }
@@ -513,6 +549,7 @@ impl Hub {
             | Command::App { ref sid, .. }
             | Command::AppResult { ref sid, .. }
             | Command::FrameAck { ref sid, .. }
+            | Command::Feedback { ref sid, .. }
             | Command::Probe { ref sid, .. }
             | Command::Echo { ref sid, .. }
             | Command::Lan { ref sid, .. }

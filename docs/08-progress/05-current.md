@@ -290,6 +290,10 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 
 在区域帧能力上追加多区域拼图、垂直滚动复用和手动带宽协商。双方均支持时检查分散矩形的来源和目标边界、累计面积、底图切换以及 1 至 100 Mbps 的手动配置。混用客户端时，核对无拼图消息透出且自动带宽保持原配置格式。2026-12-22 追加后复跑工作区测试，通过 513 项、忽略 3 项。在新建的独立 PostgreSQL 17.12 空库上运行 `tools/smoke_desktop.py`，拼图协商、手动带宽转发、已确认拼图接收、垂直滚动后覆盖单块新画面与过期更新丢弃均通过。该验证未连接真实设备。
 
+**桌面路径和接收反馈（本地开发）**　为同账号的两端新增可选 Tailscale 候选协商，保留局域网路径和 WSS 回退。另按双方声明的能力转发有界接收报告，供被控端了解主控接收速率和解码负载。两项[扩展协议](../10-developer-api/01-contract.md)均在接受邀请后生效，使用旧版时继续原有路径。
+
+2026-12-22 在 Windows 运行 `cargo test --workspace --locked --offline` 通过 517 项，另有 Windows 发行附件、MariaDB 和 OpenLDAP 环境依赖测试各 1 项未运行。`cargo build --offline --locked`、管理台 243 项测试和构建通过。独立 PostgreSQL 17.12 空库运行 `tools/smoke_desktop.py`，核验混合候选、保留地址拒绝、反馈方向及跨账号和旧端隔离。联调只交换合成消息，不接触真实设备。实际 Tailscale 路由、物理直连比例、视频吞吐和端到端延迟尚待跨机测量。未部署或发布。
+
 升级需先核对[管理库 298](../05-maintenance/01-recovery.md)和[代理入口](../03-config/02-proxy.md)。已在 Windows 回环环境用合成后端检查 Nginx 样例的新旧路由。另见[独立业务联调步骤](../10-developer-api/01-contract.md)。实际跨机控制、站点升级与正式发布分别验收。
 
 [返回文档中心](../README.md)
