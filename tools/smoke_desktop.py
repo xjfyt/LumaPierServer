@@ -124,7 +124,7 @@ class Desktop:
         self.catalog = False
         self.regions = False
         self.atlas = False
-        self.tailnet = self.feedback = False
+        self.avc = self.tailnet = self.feedback = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
         check(isinstance(restored.get("guid"), str) and restored["guid"] and
@@ -155,6 +155,8 @@ class Desktop:
             headers["X-LumaPier-Tailnet"] = "1"
         if self.feedback:
             headers["X-LumaPier-Feedback"] = "1"
+        if self.avc:
+            headers["X-LumaPier-AVC"] = "1"
         if self.atlas:
             headers["X-LumaPier-Atlas"] = "1"
         return connect(
@@ -163,12 +165,13 @@ class Desktop:
         )
 
     def open(self, stack, *, modern=False, catalog=False, regions=False, atlas=False,
-             tailnet=False, feedback=False):
+             tailnet=False, feedback=False, avc=False):
         self.modern = modern
         self.catalog = catalog
         self.regions = regions
         self.atlas = atlas
         self.tailnet = tailnet
+        self.avc = avc
         self.feedback = feedback
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
@@ -250,6 +253,8 @@ def accept(viewer, host, sid, *, same=True):
             check(msg.get("regions") is (True if viewer.regions and host.regions else None),
                   "Region negotiation mismatch")
             atlas = viewer.regions and host.regions and viewer.atlas and host.atlas
+            check(msg.get("avc") is (True if viewer.avc and host.avc else None),
+                  "AVC negotiation mismatch")
             check(msg.get("atlas") is (True if atlas else None), "Atlas negotiation mismatch")
             check(msg.get("tailnet") is (True if same and viewer.tailnet and host.tailnet else None),
                   "Tailnet negotiation mismatch")
@@ -271,6 +276,32 @@ def end(actor, other, sid, reason="closed"):
     actor.send("end", sid=sid)
     for device in (actor, other):
         device.expect("ended", sid=sid, reason=reason)
+
+
+def check_avc(viewer, host, sid):
+    # Exercise the envelope only. These mock access units are not decoded.
+    def packet(seq):
+        return (sid.encode("ascii") + b"LPH1"
+                + struct.pack(">IB4H", seq, int(seq == 1), 1920, 1080, 1920, 1080)
+                + b"\x00\x00\x00\x01" + (b"\x65" if seq == 1 else b"\x41"))
+
+    host.send("avc_stop", sid=sid)
+    viewer.ws.send(packet(1))
+    host.barrier()
+    viewer.barrier()
+    for seq in [1, 2, 3]:
+        host.ws.send(packet(seq))
+    for seq in [1, 2, 3]:
+        check(viewer.ws.recv(timeout=5) == packet(seq), "AVC burst arrived out of order")
+    viewer.send("avc_stop", sid=sid)
+    host.expect("avc_stop", sid=sid)
+    viewer.send("avc_stop", sid=sid)
+    viewer.barrier()
+    host.ws.send(packet(4))
+    host.barrier()
+    viewer.barrier()
+    frame(viewer, host, sid)
+    print("PASS  AVC relay order, viewer-only stop, delayed frame rejection and JPEG recovery", flush=True)
 
 
 def check_stream(viewer, host, sid, *, same=True):
@@ -538,7 +569,8 @@ def check_links(qa, first, second, mac, visitor):
         for device in (first, second, mac, visitor):
             device.open(stack, modern=device is not second, catalog=device is not second,
                         regions=device is not second, atlas=device in (first, mac),
-                        tailnet=device is not second, feedback=device is not second)
+                        tailnet=device is not second, feedback=device is not second,
+                        avc=device is not second)
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)
@@ -563,6 +595,7 @@ def check_links(qa, first, second, mac, visitor):
         second.call(mac, failure="busy")
         check_stream(first, mac, sid)
         print("PASS  mixed LAN and tailnet signalling, reserved IP rejection and viewer feedback", flush=True)
+        check_avc(first, mac, sid)
         check_regions(first, mac, sid)
         tool_offer(first, mac, "file", failure="busy", **FILE_META)
         tool_offer(mac, first, "power", failure="busy", action="restart")
@@ -594,6 +627,7 @@ def check_links(qa, first, second, mac, visitor):
         watch = visitor.call(mac, same=False, watch=True)
         accept(visitor, mac, watch, same=False)
         check_stream(visitor, mac, watch, same=False)
+        check_avc(visitor, mac, watch)
         visitor.send("input", sid=watch, event=MOVE)
         visitor.barrier()
         mac.barrier()

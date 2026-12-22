@@ -95,6 +95,9 @@ pub(super) enum Command {
         #[serde(default, skip_serializing_if = "automatic_bandwidth")]
         mbps: u16,
     },
+    AvcStop {
+        sid: String,
+    },
     Feedback {
         sid: String,
         kbps: u32,
@@ -191,6 +194,9 @@ pub(super) enum VideoMode {
 // The sender reports the base ID in JPEG APP15. The relay never decodes
 // the JPEG. Each update only references the last acknowledged full image.
 pub(super) enum Video {
+    Avc {
+        key: bool,
+    },
     Full,
     Patch {
         mode: VideoMode,
@@ -216,6 +222,26 @@ impl Video {
         let (prefix, body) = payload.split_at_checked(8)?;
         let base = std::num::NonZeroU32::new(u32::from_be_bytes(prefix[4..].try_into().ok()?))?;
         let (mode, image) = match &prefix[..4] {
+            b"LPH1" => {
+                // The nonzero sequence occupies the same four bytes as a patch's
+                // base. Bound the envelope here, decode and validate at the viewer.
+                let (header, data) = body.split_at_checked(9)?;
+                let (w, h) = (word(header, 1), word(header, 3));
+                let valid = |n| (64..=4096).contains(&n) && n % 2 == 0;
+                let annex_b = data
+                    .strip_prefix(&[0, 0, 1][..])
+                    .or_else(|| data.strip_prefix(&[0, 0, 0, 1][..]))?;
+                return (header[0] <= 1
+                    && valid(w)
+                    && valid(h)
+                    && w * h <= 3840 * 2160
+                    && word(header, 5) != 0
+                    && word(header, 7) != 0
+                    && !annex_b.is_empty())
+                .then_some(Self::Avc {
+                    key: header[0] == 1,
+                });
+            }
             b"LPR1" => {
                 let (header, image) = body.split_at_checked(8)?;
                 rect(header)?;

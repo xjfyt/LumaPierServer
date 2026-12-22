@@ -45,6 +45,7 @@ fn supports_extension(headers: &HeaderMap, name: &'static str) -> bool {
 fn transport_extensions(headers: &HeaderMap) -> hub::Extensions {
     hub::Extensions {
         tailnet: supports_extension(headers, "x-lumapier-tailnet"),
+        avc: supports_extension(headers, "x-lumapier-avc"),
         feedback: supports_extension(headers, "x-lumapier-feedback"),
     }
 }

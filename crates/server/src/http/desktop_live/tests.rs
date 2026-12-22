@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "atlas_tests.rs"]
 mod atlas_tests;
+#[path = "avc_tests.rs"]
+mod avc_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
 #[path = "regions_tests.rs"]

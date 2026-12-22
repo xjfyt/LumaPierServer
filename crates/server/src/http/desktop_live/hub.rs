@@ -51,6 +51,7 @@ pub(super) enum Packet {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Extensions {
+    pub avc: bool,
     pub tailnet: bool,
     pub feedback: bool,
 }
@@ -86,13 +87,15 @@ struct Pair {
     offered: Instant,
     accepted: bool,
     stream: Option<Stream>,
-    latest: Option<(Video, Vec<u8>)>,
+    frames: std::collections::VecDeque<(Video, Vec<u8>)>,
+    notices: usize,
 }
 
 impl Pair {
     fn accepts(&self, video: &Video) -> bool {
         match video {
             Video::Full => true,
+            Video::Avc { .. } => self.stream.as_ref().is_some_and(|s| s.avc),
             Video::Patch { mode, base } => self
                 .stream
                 .as_ref()
@@ -132,6 +135,7 @@ struct Stream {
     viewer_sent: bool,
     host_sent: bool,
     tailnet: bool,
+    avc: bool,
     feedback: Option<Rate>,
     relayed: bool,
     video: VideoMode,
@@ -161,6 +165,12 @@ impl Stream {
                     && (5..=60).contains(fps)
                     && (*mbps == 0 || (self.video == VideoMode::Atlas && *mbps <= 100))
                     && self.profiles.allow(16)
+            }
+            Command::AvcStop { .. } if viewer && self.avc => {
+                // A decoder fault disables AVC for this grant only. Dropping
+                // any in-flight packets must leave JPEG and input usable.
+                self.avc = false;
+                true
             }
             Command::FrameAck { base, .. }
                 if viewer && self.video >= VideoMode::Regions && self.frame_acks.allow(10) =>
@@ -389,7 +399,8 @@ impl Hub {
             Packet::FrameReady(sid) => {
                 self.active(&sid).filter(|p| p.viewer == link.id)?;
                 let pair = self.pairs.get_mut(&sid)?;
-                let (video, bytes) = pair.latest.take()?;
+                pair.notices = pair.notices.saturating_sub(1);
+                let (video, bytes) = pair.frames.pop_front()?;
                 // The viewer may have acknowledged another base while this
                 // packet was queued, e.g. while moving from QUIC to WSS.
                 pair.accepts(&video).then_some(Message::Binary(bytes))
@@ -442,6 +453,7 @@ impl Hub {
             catalog: caller_catalog && host.catalog,
             video: caller_video.min(host.video),
             tailnet: same && extensions.tailnet && host.extensions.tailnet,
+            avc: extensions.avc && host.extensions.avc,
             feedback: (extensions.feedback && host.extensions.feedback).then(Rate::default),
             ..Stream::default()
         });
@@ -464,7 +476,8 @@ impl Hub {
                 offered: Instant::now(),
                 accepted: false,
                 stream,
-                latest: None,
+                frames: Default::default(),
+                notices: 0,
             },
         );
         self.notify(from, json!({"type":"waiting","sid":sid}));
@@ -504,6 +517,9 @@ impl Hub {
                     started["same"] = json!(stream.same);
                     if stream.tailnet {
                         started["tailnet"] = json!(true);
+                    }
+                    if stream.avc {
+                        started["avc"] = json!(true);
                     }
                     if stream.feedback.is_some() {
                         started["feedback"] = json!(true);
@@ -549,6 +565,7 @@ impl Hub {
             | Command::App { ref sid, .. }
             | Command::AppResult { ref sid, .. }
             | Command::FrameAck { ref sid, .. }
+            | Command::AvcStop { ref sid }
             | Command::Feedback { ref sid, .. }
             | Command::Probe { ref sid, .. }
             | Command::Echo { ref sid, .. }
@@ -620,9 +637,20 @@ impl Hub {
             // Delayed regions must never displace a pending full frame.
             return true;
         }
-        // Only the latest frame needs to survive congestion. Regions are
-        // relative to an acknowledged full frame, never to another region.
-        if pair.latest.is_none() {
+        // A full JPEG, a patch against a confirmed JPEG, or an AVC IDR
+        // supersedes every pending picture. Only dependent AVC pictures
+        // need FIFO delivery. Never let a slow receiver build a long queue.
+        let append = matches!(video, Video::Avc { key: false });
+        if append
+            && (pair.frames.len() >= 4
+                || pair.frames.iter().map(|(_, b)| b.len() - 36).sum::<usize>() + bytes.len()
+                    > MAX_FRAME)
+        {
+            return true;
+        }
+        // Reuse outstanding notices when a repair replaces the entire queue.
+        let notify = pair.notices <= if append { pair.frames.len() } else { 0 };
+        if notify {
             let Some(viewer) = self.peers.get(&pair.viewer) else {
                 return true;
             };
@@ -635,7 +663,11 @@ impl Hub {
             }
         }
         if let Some(pair) = self.pairs.get_mut(sid) {
-            pair.latest = Some((video, bytes));
+            pair.notices += usize::from(notify);
+            if !append {
+                pair.frames.clear();
+            }
+            pair.frames.push_back((video, bytes));
         }
         true
     }

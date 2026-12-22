@@ -67,12 +67,14 @@ fn optional_transport_flags_use_both_clients_and_keep_candidates_same_account() 
     let both = Extensions {
         tailnet: true,
         feedback: true,
+        avc: false,
     };
     for (viewer, host, same) in [
         (both, Extensions::default(), true),
         (Extensions::default(), both, true),
         (
             Extensions {
+                avc: false,
                 feedback: true,
                 tailnet: false,
             },
@@ -82,6 +84,7 @@ fn optional_transport_flags_use_both_clients_and_keep_candidates_same_account() 
         (
             both,
             Extensions {
+                avc: false,
                 feedback: false,
                 tailnet: true,
             },

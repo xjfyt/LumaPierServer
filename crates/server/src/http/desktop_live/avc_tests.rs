@@ -1,0 +1,168 @@
+use super::*;
+
+fn avc(sid: &Value, seq: u32, key: bool) -> Vec<u8> {
+    let mut bytes = sid.as_str().unwrap().as_bytes().to_vec();
+    bytes.extend(b"LPH1");
+    bytes.extend(seq.to_be_bytes());
+    bytes.push(key.into());
+    for n in [1920u16, 1080, 1920, 1080] {
+        bytes.extend(n.to_be_bytes());
+    }
+    bytes.extend([0, 0, 0, 1, if key { 0x65 } else { 0x41 }]);
+    bytes
+}
+
+fn setup(viewer: bool, host: bool, same: bool) -> (Hub, Desk, Desk, Value) {
+    let mut h = Hub::default();
+    let mut join = |id, owner, avc| {
+        Desk::extended(
+            &mut h,
+            id,
+            owner,
+            true,
+            false,
+            VideoMode::Full,
+            Extensions {
+                avc,
+                ..Default::default()
+            },
+        )
+    };
+    let mut a = join("1000000001", 1, viewer);
+    let mut b = join("1000000002", if same { 1 } else { 2 }, host);
+    a.send(&mut h, json!({"type":"call","id":b.0.id,"watch":true}));
+    let sid = a.recv()["sid"].clone();
+    assert_eq!(b.recv()["sid"], sid);
+    a.send(&mut h, json!({"type":"avc_stop","sid":sid}));
+    assert!(h.frame(&b.0, avc(&sid, 1, true)));
+    assert!(a.1.is_empty() && b.1.is_empty());
+    b.send(&mut h, json!({"type":"accept","sid":sid}));
+    let mut started = json!({"type":"started","sid":sid,"v":2,"same":same});
+    if viewer && host {
+        started["avc"] = json!(true);
+    }
+    assert_eq!(a.recv(), started);
+    assert_eq!(b.recv(), started);
+    (h, a, b, sid)
+}
+
+fn next(h: &mut Hub, a: &mut Desk) -> Option<Message> {
+    let packet = a.1.try_recv().unwrap();
+    h.take(&a.0, packet)
+}
+
+#[test]
+fn avc_requires_exactly_one_header_and_both_peers_on_v2() {
+    use super::super::super::transport_extensions;
+    let mut headers = axum::http::HeaderMap::new();
+    let avc_header = "x-lumapier-avc";
+    headers.insert(avc_header, "1".parse().unwrap());
+    assert!(!transport_extensions(&headers).avc);
+    headers.insert("x-lumapier-desktop", "2".parse().unwrap());
+    assert!(transport_extensions(&headers).avc);
+    headers.append(avc_header, "1".parse().unwrap());
+    assert!(!transport_extensions(&headers).avc);
+    headers.insert(avc_header, "2".parse().unwrap());
+    assert!(!transport_extensions(&headers).avc);
+    for (viewer, host) in [(false, false), (true, false), (false, true)] {
+        let (mut h, a, b, sid) = setup(viewer, host, true);
+        a.send(&mut h, json!({"type":"avc_stop","sid":sid}));
+        assert!(h.frame(&b.0, avc(&sid, 1, true)));
+        assert!(a.1.is_empty() && b.1.is_empty());
+    }
+}
+
+#[test]
+fn only_viewer_can_stop_avc_and_stop_does_not_interrupt_jpeg() {
+    for same in [true, false] {
+        let (mut h, mut a, mut b, sid) = setup(true, true, same);
+        let outsider = Desk::join(&mut h, "1000000003", 1);
+        let stop = json!({"type":"avc_stop","sid":sid});
+        for x in [&b, &outsider] {
+            x.send(&mut h, stop.clone());
+        }
+        for x in [&a, &outsider] {
+            assert!(h.frame(&x.0, avc(&sid, 1, true)));
+        }
+        assert!(a.1.is_empty() && b.1.is_empty());
+        assert!(h.frame(&b.0, avc(&sid, 1, true)));
+        assert_eq!(
+            next(&mut h, &mut a),
+            Some(Message::Binary(avc(&sid, 1, true)))
+        );
+        assert!(h.frame(&b.0, avc(&sid, 2, false)));
+        a.send(&mut h, stop.clone());
+        a.send(&mut h, stop.clone());
+        assert_eq!(b.recv(), stop);
+        assert!(b.1.is_empty());
+        assert_eq!(next(&mut h, &mut a), None);
+        assert!(h.frame(&b.0, avc(&sid, 3, true)));
+        assert!(a.1.is_empty());
+        assert!(h.frame(&b.0, frame(&sid)));
+        assert_eq!(next(&mut h, &mut a), Some(Message::Binary(frame(&sid))));
+    }
+}
+
+#[test]
+fn ordered_avc_bursts_are_bounded_and_repair_replaces_backlog() {
+    let (mut h, mut a, b, sid) = setup(true, true, true);
+    for n in 1..=10 {
+        assert!(h.frame(&b.0, avc(&sid, n, n == 1)));
+    }
+    assert_eq!(a.1.len(), 4);
+    for n in 1..=4 {
+        assert_eq!(
+            next(&mut h, &mut a),
+            Some(Message::Binary(avc(&sid, n, n == 1)))
+        );
+    }
+    let mut key = avc(&sid, 11, true);
+    key.resize(MAX_FRAME, 0);
+    assert!(h.frame(&b.0, key));
+    assert!(h.frame(&b.0, avc(&sid, 12, false)));
+    assert_eq!(a.1.len(), 1);
+    for n in 13..=16 {
+        assert!(h.frame(&b.0, avc(&sid, n, n == 13)));
+    }
+    assert_eq!(a.1.len(), 4);
+    assert!(h.frame(&b.0, frame(&sid)));
+    assert_eq!(next(&mut h, &mut a), Some(Message::Binary(frame(&sid))));
+    for _ in 0..3 {
+        assert_eq!(next(&mut h, &mut a), None);
+    }
+    assert!(a.1.is_empty());
+}
+
+#[test]
+fn avc_envelope_bounds_sequence_dimensions_and_annex_b() {
+    let sid = json!("00000000-0000-0000-0000-000000000001");
+    let valid = avc(&sid, 1, true);
+    let ok = |p: &[u8]| matches!(Video::parse(&p[36..]), Some(Video::Avc { .. }));
+    for end in 36..valid.len() {
+        assert!(!ok(&valid[..end]));
+    }
+    assert!(!ok(&avc(&sid, 0, true)));
+    for (offset, n) in [
+        (45, 63u16),
+        (45, 4098),
+        (47, 1079),
+        (47, 4098),
+        (49, 0),
+        (51, 0),
+    ] {
+        let mut bad = valid.clone();
+        bad[offset..offset + 2].copy_from_slice(&n.to_be_bytes());
+        assert!(!ok(&bad));
+    }
+    let mut oversize = valid.clone();
+    oversize[45..49].copy_from_slice(&[16, 0, 16, 0]);
+    assert!(!ok(&oversize));
+    for i in [44, 53, 54, 55, 56] {
+        let mut bad = valid.clone();
+        bad[i] = 2;
+        assert!(!ok(&bad));
+    }
+    let mut short = valid;
+    short.remove(53);
+    assert!(ok(&short));
+}
