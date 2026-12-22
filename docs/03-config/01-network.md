@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
 > **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
-> **最后验证** — 2026-12-21（核对桌面连接路由，原部署验证为 2026-12-13）
+> **最后验证** — 2026-12-22（核对桌面连接路由，原部署验证为 2026-12-13）
 
 ## 一、端口
 
@@ -33,7 +33,9 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、三条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
 
-使用 LumaPier 桌面版 v0.1.1 时，电脑仅需通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
+LumaPier 桌面版 v0.1.2 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并透传 `Authorization` 和 `X-LumaPier-Desktop`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
+
+同账号、同一私有 IPv4 子网内的桌面设备可在会话授权后通过临时 UDP 端口建立加密 QUIC 直连。无需在服务器新增公网 UDP 端口或配置路由器端口映射。若设备间存在隔离或禁止 UDP，仍可使用原有 WSS 中转。跨账号协助和与 v0.1.1 混用均走中转。
 
 ## 三、部署参数
 

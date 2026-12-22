@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 试用版<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-21（核对登录、桌面目录和实时通道源码，历史验收按原日期）
+> **最后验证** — 2026-12-22（核对登录、桌面目录和实时通道源码，历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -21,7 +21,7 @@
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
 | `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
 | `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
-| `/api/desktop/` | 桌面版 v0.1.1 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话，见第六节 |
+| `/api/desktop/` | 桌面版 v0.1.2 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话，见第六节 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
@@ -206,16 +206,29 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 ### 2、实时会话
 
-在登录站点使用 [WSS 升级](../../crates/server/src/http/desktop_live.rs)请求 `GET /api/desktop/live`，沿用同一认证头。拒绝携带 `Origin` 的请求。重复连接返回 HTTP 409。收到 `ready` 后核对 `id`。桌面客户端约每 5 秒发送 `ping`，服务端回复 `pong`。超过 16 秒未收到应用心跳时设备失去在线资格。服务端约每 4 秒复查登录和安装记录，复查失败断开连接。
+在登录站点使用 [WSS 升级](../../crates/server/src/http/desktop_live.rs)请求 `GET /api/desktop/live`，沿用同一认证头。支持协议 v2 的桌面端另发一个 `X-LumaPier-Desktop: 2` 请求头。拒绝携带 `Origin` 的请求。重复连接返回 HTTP 409。收到 `ready` 后核对 `id`。桌面客户端约每 5 秒发送 `ping`，服务端回复 `pong`。超过 16 秒未收到应用心跳时设备失去在线资格。服务端约每 4 秒复查登录和安装记录，复查失败断开连接。
 
 1. 主控发送 `call`，包含目标 `id` 和布尔值 `watch`。本人不能呼叫本机，每台设备同一时间最多参与一场会话或邀请。主控收到 `waiting`，目标收到带来源名称、编号、是否同账号 `same` 和观看标记的 `offer`。服务端计算账号关系。
-2. 只有被控端能用该次 `sid` 发送 `accept`。默认逐次确认，只有被控端本次登录明确允许同账号免确认时，客户端才可自动接受同账号请求。跨账号需当次同意。未接受的邀请约 35 秒超时。
-3. 双方收到 `started` 后，被控端发送以 36 字节会话编号开头的 JPEG 二进制消息，图像最大 1 MiB。主控通过 `input` 发送鼠标、按键或释放事件，观看模式不转发输入。[控制消息](../../crates/server/src/http/desktop_live/protocol.rs)使用 JSON，`type` 标识类型，客户端文本消息上限 1 KiB。
+2. 只有被控端能用该次 `sid` 发送 `accept`。v0.1.2 被控端默认自动接受同账号请求，可在「设置 → 安全」关闭。v0.1.1 沿用该版的本次登录设置。免确认时仍需由被控端返回 `accept`。跨账号需当次同意。未接受的邀请约 35 秒超时。
+3. 双方收到 `started` 后才可传输画面。WSS 中转时，被控端发送以 36 字节会话编号开头的 JPEG 二进制消息，图像最大 1 MiB。主控通过 `input` 发送鼠标、按键或释放事件，观看模式不转发输入。[控制消息](../../crates/server/src/http/desktop_live/protocol.rs)使用 JSON，`type` 标识类型，客户端发给新版服务端的单条文本消息上限 1280 字节。
 4. 任一方可发送带 `sid` 的 `end`，包括拒绝尚未接受的邀请。检查 `ended` 中的 `reason`，区分 `unavailable`、`busy`、`declined`、`timeout` 和 `closed`。退出、撤销、网络断开和进程重启后，旧会话不能恢复，须重新邀请。
 
 [在线表和转发](../../crates/server/src/http/desktop_live/hub.rs)位于单个 API 进程，代理需同时转发 HTTPS 与同源 WSS。TLS 保护传输，服务端能读取转发内容。原生桌面授权和[旧控制台权限](../04-modules/01-console.md)分开。
 
-### 3、独立空库联调
+### 3、桌面协议 v2
+
+仅当两端升级请求各带一个值为 `2` 的版本头，且被控端已接受邀请时，服务端才在 `started` 中附加 `v=2` 和布尔值 `same`。客户端应依据该响应启用扩展。旧服务端、混用 v0.1.1 或代理未转发版本头时，继续使用仅含 `type` 与 `sid` 的原有响应和 WSS 中转，不发扩展消息。服务端根据登录账号判定 `same`，不采信客户端声明。
+
+| 消息 | 方向和约束 |
+| --- | --- |
+| `profile` | 主控发给被控端。`height` 可取 540、720、900、1080、1440、2160，`quality` 为 30 至 95，`fps` 为 5 至 60，`auto` 为是否自适应的布尔值。限制传输画面，不修改系统显示设置。观看模式也可调节 |
+| `probe`、`echo` | 主控发送带 `seq` 的探测，被控端回送同一个无符号 32 位序号，供主控计算往返延迟 |
+| `lan` | 仅同账号，每端各发一次。`cert` 为 Base64 编码的会话公钥证书，编码后最多 900 字节。`addrs` 含 1 至 4 个不重复的私有 IPv4 地址和端口组合，端口至少为 1024。仅发送公有信息，禁止传送私钥 |
+| `relay` | 同账号任一端通知对方回退到 WSS 中转。服务器仅转发首次通知，此会话不再交换直连候选 |
+
+以上消息均带当前 `sid`。两端仅尝试对方公布且与本机处在同一私有 IPv4 子网的地址，依据交换的临时证书相互认证，通过 QUIC 加密直连。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
+
+### 4、独立空库联调
 
 另外准备一个**未初始化、可丢弃**的 PostgreSQL 部署，将 API 仅映射到回环高端口。确认测试网络与外部邮件、回调及真实设备隔离。以下命令在独立的 Python 环境中执行，不能复用第三或第四节已初始化的库。
 
@@ -224,6 +237,6 @@ python3 -m pip install requests==2.34.2 tzdata 'websockets>=15'
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
 ```
 
-[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。画面和输入使用合成数据。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
+[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号候选转发和回退通知。画面、输入和直连候选使用合成数据，不能据此判定两台电脑已建立 QUIC 连接。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
 
 [返回文档中心](../README.md)

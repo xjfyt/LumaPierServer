@@ -29,7 +29,13 @@ use tokio::time::{interval, timeout, MissedTickBehavior};
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 const RECHECK: Duration = Duration::from_secs(4);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_COMMAND: usize = 1024;
+// A v2 LAN candidate carries a public certificate and up to four endpoints.
+const MAX_COMMAND: usize = 1280;
+
+fn supports_v2(headers: &HeaderMap) -> bool {
+    let mut versions = headers.get_all("x-lumapier-desktop").iter();
+    versions.next().is_some_and(|v| v == "2") && versions.next().is_none()
+}
 
 fn hub() -> MutexGuard<'static, Hub> {
     HUB.lock().unwrap_or_else(|error| {
@@ -93,7 +99,7 @@ async fn connect(
     // Reserve atomically before upgrading. A competing process cannot replace
     // a live desktop. Dropping a failed upgrade also drops the reservation.
     let (owner, session, id) = (identity.owner, identity.session, identity.id.clone());
-    let joined = hub().join(identity);
+    let joined = hub().join(identity, supports_v2(&headers));
     let Some((link, outbound)) = joined else {
         return if online(&id) {
             StatusCode::CONFLICT.into_response()
@@ -147,10 +153,10 @@ async fn serve(
             }
             next = outbound.recv() => {
                 let Some(packet) = next else { break };
-                if !hub().deliverable(link, &packet) {
+                let Some(message) = hub().take(link, packet) else {
                     continue;
-                }
-                if !matches!(timeout(IO_TIMEOUT, socket.send(packet.message)).await, Ok(Ok(()))) {
+                };
+                if !matches!(timeout(IO_TIMEOUT, socket.send(message)).await, Ok(Ok(()))) {
                     break;
                 }
             }

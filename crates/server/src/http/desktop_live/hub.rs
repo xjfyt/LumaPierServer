@@ -1,6 +1,6 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
-use super::protocol::Command;
+use super::protocol::{valid_candidate, Command};
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -35,13 +35,16 @@ pub(super) struct Link {
     generation: Uuid,
 }
 
-pub(super) struct Packet {
-    pub message: Message,
-    // Drop stale frames, input and started notifications at dequeue as well.
-    active: Option<String>,
+pub(super) enum Packet {
+    Control {
+        text: String,
+        active: Option<String>,
+    },
+    FrameReady(String),
 }
 
 struct Peer {
+    v2: bool,
     generation: Uuid,
     owner: i32,
     name: String,
@@ -66,6 +69,84 @@ struct Pair {
     watch: bool,
     offered: Instant,
     accepted: bool,
+    stream: Option<Stream>,
+    latest: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Rate {
+    start: Option<Instant>,
+    count: u8,
+}
+
+impl Rate {
+    fn allow(&mut self, limit: u8) -> bool {
+        if self
+            .start
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.start = Some(Instant::now());
+            self.count = 0;
+        }
+        if self.count >= limit {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+// Negotiated once per invitation, never reused on another socket. No LAN
+// addresses, certificates, frame data or input are retained in this state.
+#[derive(Default)]
+struct Stream {
+    same: bool,
+    viewer_sent: bool,
+    host_sent: bool,
+    relayed: bool,
+    profiles: Rate,
+    probes: Rate,
+    echoes: Rate,
+}
+
+impl Stream {
+    fn allow(&mut self, viewer: bool, cmd: &Command) -> bool {
+        match cmd {
+            Command::Profile {
+                height,
+                quality,
+                fps,
+                ..
+            } => {
+                viewer
+                    && matches!(height, 540 | 720 | 900 | 1080 | 1440 | 2160)
+                    && (30..=95).contains(quality)
+                    && (5..=60).contains(fps)
+                    && self.profiles.allow(16)
+            }
+            Command::Probe { .. } => viewer && self.probes.allow(10),
+            Command::Echo { .. } => !viewer && self.echoes.allow(10),
+            Command::Lan { cert, addrs, .. } if self.same && !self.relayed => {
+                let sent = if viewer {
+                    &mut self.viewer_sent
+                } else {
+                    &mut self.host_sent
+                };
+                if *sent || !valid_candidate(cert, addrs) {
+                    return false;
+                }
+                *sent = true;
+                true
+            }
+            // A single notification suffices. Both ends already fall back
+            // locally if they report failure at the same time.
+            Command::Relay { .. } if self.same && !self.relayed => {
+                self.relayed = true;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -79,7 +160,7 @@ impl Hub {
         self.peers.get(id).is_some_and(Peer::available)
     }
 
-    pub fn join(&mut self, identity: Identity) -> Option<(Link, mpsc::Receiver<Packet>)> {
+    pub fn join(&mut self, identity: Identity, v2: bool) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
             id, name, owner, ..
         } = identity;
@@ -92,6 +173,7 @@ impl Hub {
         self.peers.insert(
             id.clone(),
             Peer {
+                v2,
                 generation,
                 owner,
                 name,
@@ -131,19 +213,19 @@ impl Hub {
     }
 
     fn notify(&mut self, id: &str, value: Value) {
-        self.send(id, Message::Text(value.to_string()), None);
+        self.send(id, value.to_string(), None);
     }
 
-    fn send(&mut self, id: &str, message: Message, active: Option<String>) {
+    fn send(&mut self, id: &str, text: String, active: Option<String>) {
         let Some(peer) = self.peers.get(id) else {
             return;
         };
-        // At most two frames in the outbound queue. Drop video under pressure,
-        // but never silently lose a key-up or a consent control message.
-        if matches!(message, Message::Binary(_)) && peer.sender.capacity() <= QUEUE - 2 {
-            return;
-        }
-        if peer.sender.try_send(Packet { message, active }).is_err() {
+        // Never silently lose a key-up or a consent control message.
+        if peer
+            .sender
+            .try_send(Packet::Control { text, active })
+            .is_err()
+        {
             self.remove(id);
         }
     }
@@ -179,13 +261,23 @@ impl Hub {
         true
     }
 
-    pub fn deliverable(&self, link: &Link, packet: &Packet) -> bool {
-        self.matches(link)
-            && self.online(&link.id)
-            && packet
-                .active
-                .as_ref()
-                .is_none_or(|sid| self.active(sid).is_some())
+    // Discard stale frames, inputs and start notifications at dequeue.
+    pub fn take(&mut self, link: &Link, packet: Packet) -> Option<Message> {
+        if !self.matches(link) || !self.online(&link.id) {
+            return None;
+        }
+        match packet {
+            Packet::Control { text, active } => {
+                if let Some(sid) = active {
+                    self.active(&sid)?;
+                }
+                Some(Message::Text(text))
+            }
+            Packet::FrameReady(sid) => {
+                self.active(&sid).filter(|p| p.viewer == link.id)?;
+                self.pairs.get_mut(&sid)?.latest.take().map(Message::Binary)
+            }
+        }
     }
 
     fn active(&self, sid: &str) -> Option<&Pair> {
@@ -213,6 +305,7 @@ impl Hub {
         }
         caller.last_call = Some(Instant::now());
         let owner = caller.owner;
+        let viewer_v2 = caller.v2;
         let name = caller.name.clone();
         let Some(host) = self
             .peers
@@ -223,6 +316,10 @@ impl Hub {
             return;
         };
         let same = host.owner == owner;
+        let stream = (viewer_v2 && host.v2).then_some(Stream {
+            same,
+            ..Stream::default()
+        });
         if host.sid.is_some() {
             let reason = if same { "busy" } else { "unavailable" };
             self.notify(from, json!({"type":"ended","reason":reason}));
@@ -241,6 +338,8 @@ impl Hub {
                 watch,
                 offered: Instant::now(),
                 accepted: false,
+                stream,
+                latest: None,
             },
         );
         self.notify(from, json!({"type":"waiting","sid":sid}));
@@ -274,13 +373,16 @@ impl Hub {
                 }
                 pair.accepted = true;
                 let viewer = pair.viewer.clone();
+                let started = match &pair.stream {
+                    Some(stream) => json!({"type":"started","sid":sid,"v":2,"same":stream.same}),
+                    None => json!({"type":"started","sid":sid}),
+                };
                 if !self.online(&viewer) {
                     self.end(&sid, "closed");
                     return true;
                 }
                 for to in [&viewer, from] {
-                    let started = json!({"type":"started","sid":sid}).to_string();
-                    self.send(to, Message::Text(started), Some(sid.clone()));
+                    self.send(to, started.to_string(), Some(sid.clone()));
                 }
             }
             Command::End { sid } => {
@@ -302,11 +404,37 @@ impl Hub {
                 if pair.viewer == *from && !pair.watch && event.valid() {
                     let host = pair.host.clone();
                     let text = json!({"type":"input","sid":sid,"event":event}).to_string();
-                    self.send(&host, Message::Text(text), Some(sid));
+                    self.send(&host, text, Some(sid));
                 }
+            }
+            Command::Profile { ref sid, .. }
+            | Command::Probe { ref sid, .. }
+            | Command::Echo { ref sid, .. }
+            | Command::Lan { ref sid, .. }
+            | Command::Relay { ref sid } => {
+                self.forward(from, sid, &command);
             }
         }
         true
+    }
+
+    fn forward(&mut self, from: &str, sid: &str, command: &Command) {
+        let Some(pair) = self.active(sid) else {
+            return;
+        };
+        let viewer = pair.viewer == from;
+        if !viewer && pair.host != from {
+            return;
+        }
+        let to = if viewer { &pair.host } else { &pair.viewer }.clone();
+        let Some(stream) = self.pairs.get_mut(sid).and_then(|p| p.stream.as_mut()) else {
+            return;
+        };
+        if stream.allow(viewer, command) {
+            if let Ok(text) = serde_json::to_string(command) {
+                self.send(&to, text, Some(sid.into()));
+            }
+        }
     }
 
     pub fn frame(&mut self, link: &Link, bytes: Vec<u8>) -> bool {
@@ -320,10 +448,26 @@ impl Hub {
         let Ok(sid) = std::str::from_utf8(&bytes[..36]) else {
             return false;
         };
-        if let Some(pair) = self.active(sid).filter(|pair| pair.host == link.id) {
-            let viewer = pair.viewer.clone();
-            let id = sid.to_owned();
-            self.send(&viewer, Message::Binary(bytes), Some(id));
+        let Some(pair) = self.active(sid).filter(|pair| pair.host == link.id) else {
+            return true;
+        };
+        // Queue one wake-up per session. While the socket is busy, newer
+        // independent JPEGs replace the pending frame, including the last
+        // update before an idle period. No control event is coalesced.
+        if pair.latest.is_none() {
+            let Some(viewer) = self.peers.get(&pair.viewer) else {
+                return true;
+            };
+            if viewer
+                .sender
+                .try_send(Packet::FrameReady(sid.into()))
+                .is_err()
+            {
+                return true;
+            }
+        }
+        if let Some(pair) = self.pairs.get_mut(sid) {
+            pair.latest = Some(bytes);
         }
         true
     }

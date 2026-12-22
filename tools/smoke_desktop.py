@@ -5,7 +5,8 @@ to a private loopback port, run once, then discard the test database.
 
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
 
-Only synthetic frames and events are exchanged. No system desktop APIs are used.
+Only synthetic frames, events and LAN metadata are exchanged. The clients stay
+on loopback and never connect to a candidate or invoke system desktop APIs.
 """
 
 import argparse
@@ -39,6 +40,12 @@ MOVE = {"kind": "move", "x": 1234, "y": 4321}
 REGISTER = "/api/desktop/register"
 DEVICES = "/api/desktop/devices"
 PREFERENCE = "/api/desktop/preference"
+PROFILE = {"height": 1080, "quality": 72, "fps": 30, "auto": True}
+# This exercises envelope routing only. TLS validation is the client's job.
+CANDIDATE = {
+    "cert": base64.b64encode(b"mock-public-certificate").decode("ascii"),
+    "addrs": ["192.168.80.4:55432"],
+}
 
 
 class Desktop:
@@ -52,6 +59,12 @@ class Desktop:
         ))
         check(login.get("access_token"), "Desktop login failed")
         self.token = login["access_token"]
+        self.modern = False
+        # The desktop uses this endpoint before restoring a saved login.
+        restored = qa.request("/api/user/info", bearer=self.token)
+        check(isinstance(restored.get("guid"), str) and restored["guid"] and
+              restored["guid"] == login["user"]["guid"] and restored["name"] == account["username"],
+              "Restored account does not match the original native login")
         result = request(qa, REGISTER, self.token, {})
         self.id = result["id"]
         check(result["code"] == 0 and re.fullmatch(r"[0-9]{10}", self.id), "Unexpected device ID")
@@ -67,12 +80,16 @@ class Desktop:
 
     def socket(self):
         url = self.qa.url.replace("http", "ws", 1) + "/api/desktop/live"
+        headers = {"Authorization": "Bearer " + self.token}
+        if self.modern:
+            headers["X-LumaPier-Desktop"] = "2"
         return connect(
-            url, additional_headers={"Authorization": "Bearer " + self.token},
+            url, additional_headers=headers,
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
-    def open(self, stack):
+    def open(self, stack, *, modern=False):
+        self.modern = modern
         self.ws = stack.enter_context(self.socket())
         self.expect("ready", id=self.id)
 
@@ -127,10 +144,18 @@ def check_directory(qa, owner_id, household, visitor):
     print("PASS  stable per-account installation IDs, same hostnames and synced preferences", flush=True)
 
 
-def accept(viewer, host, sid):
+def accept(viewer, host, sid, *, same=True):
     host.send("accept", sid=sid)
     for device in (viewer, host):
-        device.expect("started", sid=sid)
+        msg = device.expect("started", sid=sid)
+        if viewer.modern and host.modern:
+            check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
+        else:
+            check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
+    frame(viewer, host, sid)
+
+
+def frame(viewer, host, sid):
     packet = sid.encode("ascii") + JPEG
     host.ws.send(packet)
     check(viewer.ws.recv(timeout=5) == packet, "Frame delivery failed")
@@ -142,10 +167,69 @@ def end(actor, other, sid, reason="closed"):
         device.expect("ended", sid=sid, reason=reason)
 
 
+def check_stream(viewer, host, sid, *, same=True):
+    # Misordered / unsupported settings must not change the other endpoint.
+    host.send("profile", sid=sid, **PROFILE)
+    viewer.send("profile", sid=sid, **dict(PROFILE, fps=0))
+    viewer.send("echo", sid=sid, seq=1)
+    host.send("probe", sid=sid, seq=1)
+    host.barrier()
+    viewer.barrier()
+    host.barrier()
+    viewer.send("profile", sid=sid, **PROFILE)
+    host.expect("profile", sid=sid, **PROFILE)
+    viewer.send("probe", sid=sid, seq=2)
+    host.expect("probe", sid=sid, seq=2)
+    host.send("echo", sid=sid, seq=2)
+    viewer.expect("echo", sid=sid, seq=2)
+    for sender, receiver in ((viewer, host), (host, viewer)):
+        sender.send("lan", sid=sid, **CANDIDATE)
+        if same:
+            receiver.expect("lan", sid=sid, **CANDIDATE)
+            sender.send("lan", sid=sid, **CANDIDATE)
+        sender.barrier()
+        receiver.barrier()
+    viewer.send("relay", sid=sid)
+    if same:
+        host.expect("relay", sid=sid)
+    viewer.send("relay", sid=sid)
+    viewer.barrier()
+    host.barrier()
+    frame(viewer, host, sid)
+
+
+def check_mixed_versions(modern, legacy):
+    for viewer, host in ((modern, legacy), (legacy, modern)):
+        sid = viewer.call(host)
+        accept(viewer, host, sid)
+        modern.send("lan", sid=sid, **CANDIDATE)
+        modern.send("profile", sid=sid, **PROFILE)
+        modern.barrier()
+        legacy.barrier()
+        viewer.send("input", sid=sid, event=MOVE)
+        host.expect("input", sid=sid, event=MOVE)
+        end(viewer, host, sid)
+    print("PASS  mixed v1/v2 clients in both directions, no extension leakage", flush=True)
+
+
+def check_legacy(viewer, host):
+    with ExitStack() as stack:
+        viewer.open(stack)
+        host.open(stack)
+        sid = viewer.call(host)
+        accept(viewer, host, sid)
+        end(host, viewer, sid)
+    deadline = time.monotonic() + 3
+    while any(row["online"] for row in viewer.directory().values()):
+        check(time.monotonic() < deadline, "Closed legacy socket still online")
+        time.sleep(.05)
+    print("PASS  v1 session and reconnect before v2 negotiation", flush=True)
+
+
 def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
-            device.open(stack)
+            device.open(stack, modern=device is not second)
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)
@@ -153,6 +237,8 @@ def check_links(qa, first, second, mac, visitor):
         # messages must not reach the other endpoint until the host accepts.
         first.send("accept", sid=sid)
         first.send("input", sid=sid, event=MOVE)
+        first.send("lan", sid=sid, **CANDIDATE)
+        first.send("profile", sid=sid, **PROFILE)
         first.barrier()
         mac.ws.send(sid.encode("ascii") + JPEG)
         mac.barrier()
@@ -165,27 +251,40 @@ def check_links(qa, first, second, mac, visitor):
             check(error.response.status_code == 409, "Expected duplicate connection conflict")
         mac.barrier()
         second.call(mac, failure="busy")
+        check_stream(first, mac, sid)
         first.send("input", sid=sid, event=MOVE)
         mac.expect("input", sid=sid, event=MOVE)
         end(first, mac, sid)
-        print("PASS  online presence, self-call rejection, consent, duplicate, busy, JPEG and input", flush=True)
+        print("PASS  native account restore, online state, consent, self-call, duplicate and busy", flush=True)
+        print("PASS  v2 settings, latency, LAN negotiation, relay fallback, JPEG and input", flush=True)
+        check_mixed_versions(first, second)
+        for device in (first, second, mac, visitor):
+            device.barrier()
 
         rejected = visitor.call(second, same=False)
         end(second, visitor, rejected, "declined")
-        watch = visitor.call(second, same=False, watch=True)
-        accept(visitor, second, watch)
+        watch = visitor.call(mac, same=False, watch=True)
+        accept(visitor, mac, watch, same=False)
+        check_stream(visitor, mac, watch, same=False)
         visitor.send("input", sid=watch, event=MOVE)
         visitor.barrier()
-        second.barrier()
-        end(second, visitor, watch)
+        mac.barrier()
+        end(mac, visitor, watch)
         print("PASS  cross-account assistance, refusal and view-only mode", flush=True)
 
         for device in (first, second, mac, visitor):
             device.barrier()
+        interrupted = mac.call(first)
+        accept(mac, first, interrupted)
+        mac.ws.close()
+        first.expect("ended", sid=interrupted, reason="closed")
+        check(not first.directory()[mac.id]["online"], "Disconnected viewer still online")
+        mac.open(stack, modern=True)
         current = first.call(mac)
-        check(current != sid, "Session ID reused")
+        check(current not in (sid, interrupted), "Session ID reused")
         accept(first, mac, current)
         first.send("input", sid=sid, event=MOVE)
+        first.send("profile", sid=sid, **PROFILE)
         first.barrier()
         mac.barrier()
         sessions = request(qa, "/api/login-devices", mac.token)["data"]
@@ -195,6 +294,9 @@ def check_links(qa, first, second, mac, visitor):
         request(qa, path, first.token, {})
         first.expect("ended", sid=current, reason="closed")
         request(qa, DEVICES, mac.token, status=401)
+        response = qa.http.get(qa.url + "/api/user/info", headers={"Authorization": "Bearer " + mac.token},
+                               allow_redirects=False, timeout=5)
+        check(response.status_code == 401, "Revoked login still restorable")
         check(not first.directory()[mac.id]["online"], "Revoked desktop still online")
         second.ws.close()
         deadline = time.monotonic() + 3
@@ -223,6 +325,7 @@ def verify(qa):
     mac = Desktop(qa, owner, "macOS", "studio")
     visitor = Desktop(qa, guest, "Windows", "office", first.installation)
     check_directory(qa, owner_id, [first, second, mac], visitor)
+    check_legacy(mac, first)
     check_links(qa, first, second, mac, visitor)
 
 
