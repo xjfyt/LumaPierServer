@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "catalog_tests.rs"]
+mod catalog_tests;
 #[path = "task_tests.rs"]
 mod task_tests;
 
@@ -11,6 +13,10 @@ impl Desk {
     }
 
     fn connect(hub: &mut Hub, id: &str, owner: i32, v2: bool) -> Self {
+        Self::negotiated(hub, id, owner, v2, v2)
+    }
+
+    fn negotiated(hub: &mut Hub, id: &str, owner: i32, v2: bool, catalog: bool) -> Self {
         let (link, rx) = hub
             .join(
                 Identity {
@@ -20,12 +26,16 @@ impl Desk {
                     name: "Laptop".into(),
                 },
                 v2,
+                catalog,
             )
             .unwrap();
         let mut desk = Desk(link, rx);
         let mut ready = json!({"type":"ready","id":id});
         if v2 {
             ready["tools"] = json!(true);
+            if catalog {
+                ready["catalog"] = json!(true);
+            }
         }
         assert_eq!(desk.recv(), ready);
         desk
@@ -132,6 +142,7 @@ fn replacement_invalidates_old_socket_and_ends_active_session() {
                 session: 2,
                 name: "Laptop".into()
             },
+            false,
             false
         )
         .is_none());

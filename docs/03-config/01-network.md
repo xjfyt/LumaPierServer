@@ -33,7 +33,7 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、三条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
 
-LumaPier 桌面版 v0.1.2 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并透传 `Authorization` 和 `X-LumaPier-Desktop`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
+LumaPier 桌面版 v0.1.2 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并原样透传 `Authorization`、`X-LumaPier-Desktop` 和 `X-LumaPier-Catalog`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
 
 同账号、同一私有 IPv4 子网内的桌面设备可在会话授权后通过临时 UDP 端口建立加密 QUIC 直连。无需在服务器新增公网 UDP 端口或配置路由器端口映射。若设备间存在隔离或禁止 UDP，仍可使用原有 WSS 中转。跨账号协助和与 v0.1.1 混用均走中转。
 

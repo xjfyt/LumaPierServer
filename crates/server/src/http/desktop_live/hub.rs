@@ -1,6 +1,6 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
-use super::protocol::{valid_candidate, App, Command};
+use super::protocol::{key, valid_candidate, Command};
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -10,6 +10,8 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+#[path = "catalog.rs"]
+mod catalog;
 #[path = "tasks.rs"]
 mod tasks;
 
@@ -49,6 +51,8 @@ pub(super) enum Packet {
 
 struct Peer {
     v2: bool,
+    catalog: bool,
+    last_catalog: Option<Instant>,
     generation: Uuid,
     owner: i32,
     name: String,
@@ -111,7 +115,8 @@ struct Stream {
     profiles: Rate,
     probes: Rate,
     echoes: Rate,
-    requested: Option<App>,
+    catalog: bool,
+    requested: Option<String>,
     replied: bool,
 }
 
@@ -132,12 +137,17 @@ impl Stream {
             }
             Command::Probe { .. } => viewer && self.probes.allow(10),
             Command::Echo { .. } => !viewer && self.echoes.allow(10),
-            Command::App { app, .. } if viewer && self.same && self.requested.is_none() => {
-                self.requested = Some(*app);
+            Command::App { app, .. }
+                if viewer && self.same && self.catalog && self.requested.is_none() && key(app) =>
+            {
+                self.requested = Some(app.clone());
                 true
             }
             Command::AppResult { app, .. }
-                if !viewer && self.same && !self.replied && self.requested == Some(*app) =>
+                if !viewer
+                    && self.same
+                    && !self.replied
+                    && self.requested.as_ref() == Some(app) =>
             {
                 self.replied = true;
                 true
@@ -170,6 +180,7 @@ pub(super) struct Hub {
     peers: HashMap<String, Peer>,
     pairs: HashMap<String, Pair>,
     tasks: HashMap<String, tasks::Task>,
+    catalogs: HashMap<String, catalog::Exchange>,
 }
 
 impl Hub {
@@ -177,7 +188,12 @@ impl Hub {
         self.peers.get(id).is_some_and(Peer::available)
     }
 
-    pub fn join(&mut self, identity: Identity, v2: bool) -> Option<(Link, mpsc::Receiver<Packet>)> {
+    pub fn join(
+        &mut self,
+        identity: Identity,
+        v2: bool,
+        catalog: bool,
+    ) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
             id, name, owner, ..
         } = identity;
@@ -191,6 +207,8 @@ impl Hub {
             id.clone(),
             Peer {
                 v2,
+                catalog: v2 && catalog,
+                last_catalog: None,
                 generation,
                 owner,
                 name,
@@ -201,7 +219,9 @@ impl Hub {
                 last_call: None,
             },
         );
-        let ready = if v2 {
+        let ready = if v2 && catalog {
+            json!({"type":"ready","id":id,"tools":true,"catalog":true})
+        } else if v2 {
             json!({"type":"ready","id":id,"tools":true})
         } else {
             json!({"type":"ready","id":id})
@@ -220,6 +240,7 @@ impl Hub {
         if let Some(sid) = self.peers.remove(id).and_then(|p| p.sid) {
             self.end(&sid, "closed");
             self.end_task(&sid, "closed");
+            self.finish_catalog(&sid, None);
         }
     }
 
@@ -273,6 +294,13 @@ impl Hub {
             peer.checked = Instant::now();
         }
         if let Some(sid) = peer.sid.clone() {
+            if self
+                .catalogs
+                .get(&sid)
+                .is_some_and(catalog::Exchange::expired)
+            {
+                self.finish_catalog(&sid, None);
+            }
             if self.tasks.get(&sid).is_some_and(tasks::Task::expired) {
                 self.end_task(&sid, "timeout");
             }
@@ -295,7 +323,10 @@ impl Hub {
         match packet {
             Packet::Control { text, active } => {
                 if let Some(sid) = active {
-                    if self.active(&sid).is_none() && !self.task_live(&sid) {
+                    if self.active(&sid).is_none()
+                        && !self.task_live(&sid)
+                        && !self.catalog_live(&sid)
+                    {
                         return None;
                     }
                 }
@@ -327,7 +358,7 @@ impl Hub {
         if caller
             .last_call
             .is_some_and(|t| t.elapsed() < CALL_INTERVAL)
-            || self.pairs.len() + self.tasks.len() >= MAX_PAIRS
+            || self.pairs.len() + self.tasks.len() + self.catalogs.len() >= MAX_PAIRS
         {
             self.notify(from, json!({"type":"ended","reason":"busy"}));
             return;
@@ -335,6 +366,7 @@ impl Hub {
         caller.last_call = Some(Instant::now());
         let owner = caller.owner;
         let viewer_v2 = caller.v2;
+        let caller_catalog = caller.catalog;
         let name = caller.name.clone();
         let Some(host) = self
             .peers
@@ -347,6 +379,7 @@ impl Hub {
         let same = host.owner == owner;
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
+            catalog: caller_catalog && host.catalog,
             ..Stream::default()
         });
         if host.sid.is_some() {
@@ -453,6 +486,12 @@ impl Hub {
             Command::PowerResult { sid, ok } => self.power_result(from, &sid, ok),
             Command::FileEnd { sid } => self.cancel_task(from, &sid, true),
             Command::PowerEnd { sid } => self.cancel_task(from, &sid, false),
+            Command::CatalogRequest { peer, rid } => self.ask_catalog(from, &peer, rid),
+            Command::CatalogCancel { rid } => self.answer_catalog(from, &rid, true, None),
+            Command::CatalogError { rid } => self.answer_catalog(from, &rid, false, None),
+            Command::CatalogResult { ref rid, .. } => {
+                self.answer_catalog(from, rid, false, Some(&command))
+            }
         }
         true
     }

@@ -62,7 +62,7 @@ impl Hub {
             || source
                 .last_call
                 .is_some_and(|t| t.elapsed() < CALL_INTERVAL)
-            || self.pairs.len() + self.tasks.len() >= MAX_PAIRS
+            || self.pairs.len() + self.tasks.len() + self.catalogs.len() >= MAX_PAIRS
         {
             self.notify(from, json!({"type":ended,"reason":"busy"}));
             return;

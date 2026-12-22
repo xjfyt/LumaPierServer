@@ -31,6 +31,12 @@ const RECHECK: Duration = Duration::from_secs(4);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 // A v2 LAN candidate carries a public certificate and up to four endpoints.
 const MAX_COMMAND: usize = 1280;
+const MAX_CATALOG: usize = 416 * 1024;
+
+fn supports_catalog(headers: &HeaderMap) -> bool {
+    let mut versions = headers.get_all("x-lumapier-catalog").iter();
+    supports_v2(headers) && versions.next().is_some_and(|v| v == "1") && versions.next().is_none()
+}
 
 fn supports_v2(headers: &HeaderMap) -> bool {
     let mut versions = headers.get_all("x-lumapier-desktop").iter();
@@ -99,7 +105,7 @@ async fn connect(
     // Reserve atomically before upgrading. A competing process cannot replace
     // a live desktop. Dropping a failed upgrade also drops the reservation.
     let (owner, session, id) = (identity.owner, identity.session, identity.id.clone());
-    let joined = hub().join(identity, supports_v2(&headers));
+    let joined = hub().join(identity, supports_v2(&headers), supports_catalog(&headers));
     let Some((link, outbound)) = joined else {
         return if online(&id) {
             StatusCode::CONFLICT.into_response()
@@ -162,8 +168,16 @@ async fn serve(
             }
             incoming = socket.recv() => {
                 let keep = match incoming {
-                    Some(Ok(Message::Text(text))) if text.len() <= MAX_COMMAND => {
-                        let Ok(command) = serde_json::from_str(&text) else { break };
+                    Some(Ok(Message::Text(text))) if text.len() <= MAX_CATALOG => {
+                        let Some(mut command) = protocol::parse(&text, MAX_COMMAND) else { break };
+                        if let protocol::Command::CatalogResult { ref rid, ref apps } = command {
+                            // Decode only after checking the current recipient, outside
+                            // the registry lock. Dispatch checks the grant again.
+                            if !hub().expects_catalog(link,rid) { continue; }
+                            if !protocol::valid_catalog(apps) {
+                                command = protocol::Command::CatalogError { rid: rid.clone() };
+                            }
+                        }
                         hub().command(link, command)
                     }
                     Some(Ok(Message::Binary(bytes))) => hub().frame(link, bytes),

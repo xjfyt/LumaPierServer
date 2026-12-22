@@ -45,6 +45,13 @@ PREFERENCE = "/api/desktop/preference"
 PROFILE = {"height": 1080, "quality": 72, "fps": 30, "auto": True}
 FILE_BYTES = b"LumaPier" * 8192 + b"\n"
 FILE_META = {"name": "示例.txt", "size": len(FILE_BYTES), "sha256": hashlib.sha256(FILE_BYTES).hexdigest()}
+# Synthetic one-pixel PNG, no application or OS inventory is inspected.
+ICON = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIaFjwHwAFRAKA58vsNwAAAABJRU5ErkJggg=="
+APPS = [
+    {"id": f"{n:032x}", "name": f"示例应用 {n}", "icon": ICON if n % 2 else ""}
+    for n in range(1, 49)
+]
+APP_ID = APPS[0]["id"]
 # This exercises envelope routing only. TLS validation is the client's job.
 CANDIDATE = {
     "cert": base64.b64encode(b"mock-public-certificate").decode("ascii"),
@@ -113,6 +120,7 @@ class Desktop:
         check(login.get("access_token"), "Desktop login failed")
         self.token = remember(qa, login["access_token"]) if persist else login["access_token"]
         self.modern = False
+        self.catalog = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
         check(isinstance(restored.get("guid"), str) and restored["guid"] and
@@ -135,17 +143,21 @@ class Desktop:
         headers = {"Authorization": "Bearer " + self.token}
         if self.modern:
             headers["X-LumaPier-Desktop"] = "2"
+        if self.catalog:
+            headers["X-LumaPier-Catalog"] = "1"
         return connect(
             url, additional_headers=headers,
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
-    def open(self, stack, *, modern=False):
+    def open(self, stack, *, modern=False, catalog=False):
         self.modern = modern
+        self.catalog = catalog
         self.ws = stack.enter_context(self.socket())
-        self.next_call = 0
+        self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
         check(ready.get("tools", False) is modern, "Desktop tool capability mismatch")
+        check(ready.get("catalog", False) is (modern and catalog), "Catalog capability mismatch")
 
     def send(self, kind, **values):
         self.ws.send(json.dumps(dict(type=kind, **values)))
@@ -166,6 +178,18 @@ class Desktop:
         time.sleep(max(0, self.next_call - time.monotonic()))
         self.send(kind, **values)
         self.next_call = time.monotonic() + 2.15
+
+    def ask_catalog(self, host, *, denied=False):
+        time.sleep(max(0, self.next_catalog - time.monotonic()))
+        rid = uuid.uuid4().hex
+        self.send("catalog_request", peer=host.id, rid=rid)
+        self.next_catalog = time.monotonic() + 2.15
+        if denied:
+            self.expect("catalog_error", rid=rid)
+            host.barrier()
+            return
+        host.expect("catalog_offer", peer=self.id, rid=rid)
+        return rid
 
     def call(self, host, *, watch=False, same=True, failure=None):
         self.invite("call", id=host.id, watch=watch)
@@ -276,11 +300,63 @@ def check_legacy(viewer, host):
         sid = viewer.call(host)
         accept(viewer, host, sid)
         end(host, viewer, sid)
-    deadline = time.monotonic() + 3
-    while any(row["online"] for row in viewer.directory().values()):
-        check(time.monotonic() < deadline, "Closed legacy socket still online")
-        time.sleep(.05)
+    wait_offline(viewer)
     print("PASS  v1 session and reconnect before v2 negotiation", flush=True)
+
+
+def wait_offline(*accounts):
+    deadline = time.monotonic() + 3
+    while any(row["online"] for account in accounts for row in account.directory().values()):
+        check(time.monotonic() < deadline, "Closed desktop socket still online")
+        time.sleep(.05)
+
+
+def check_catalog(first, second, mac, visitor):
+    with ExitStack() as stack:
+        for device in (first, second, mac, visitor):
+            device.open(stack, modern=True, catalog=True)
+        # A full catalog is larger than a normal signaling envelope. It may
+        # contain Unicode labels and icons, never local executable paths.
+        rid = first.ask_catalog(mac)
+        mac.send("catalog_result", rid=rid, apps=APPS)
+        first.expect("catalog_result", rid=rid, apps=APPS)
+        sid = first.call(mac)
+        accept(first, mac, sid)
+        first.send("app", sid=sid, app=APP_ID)
+        mac.expect("app", sid=sid, app=APP_ID)
+        mac.send("app_result", sid=sid, app=APP_ID, ok=False)
+        first.expect("app_result", sid=sid, app=APP_ID, ok=False)
+        second.ask_catalog(mac, denied=True)
+        end(first, mac, sid)
+        visitor.ask_catalog(mac, denied=True)
+
+        declined = mac.ask_catalog(second)
+        second.send("catalog_error", rid=declined)
+        for device in (mac, second):
+            device.expect("catalog_error", rid=declined)
+        cancelled = first.ask_catalog(second)
+        first.send("catalog_cancel", rid=cancelled)
+        for device in (first, second):
+            device.expect("catalog_error", rid=cancelled)
+        interrupted = second.ask_catalog(first)
+        first.ws.close()
+        second.expect("catalog_error", rid=interrupted)
+        duplicate = mac.ask_catalog(second)
+        second.send("catalog_result", rid=duplicate, apps=[APPS[0], APPS[0]])
+        for device in (mac, second):
+            device.expect("catalog_error", rid=duplicate)
+
+        # The old v2 client retains desktop control without catalog support.
+        first.open(stack, modern=True)
+        mac.ask_catalog(first, denied=True)
+        sid = mac.call(first)
+        accept(mac, first, sid)
+        mac.send("app", sid=sid, app=APP_ID)
+        mac.barrier()
+        first.barrier()
+        end(mac, first, sid)
+    wait_offline(first, visitor)
+    print("PASS  48-app catalog, consent, cancellation, disconnect, busy, account and version scope", flush=True)
 
 
 def tool_offer(sender, receiver, tool, *, failure=None, **metadata):
@@ -334,7 +410,7 @@ def check_tools(stack, first, legacy, mac, visitor):
     interrupted = start_transfer(mac, first)
     first.ws.close()
     mac.expect("file_ended", sid=interrupted, reason="closed")
-    first.open(stack, modern=True)
+    first.open(stack, modern=True, catalog=True)
     print("PASS  in-memory transfer, chunk acknowledgements, decline, disconnect and scope", flush=True)
 
     # These clients only exchange typed events. No OS actions run in QA.
@@ -358,10 +434,10 @@ def check_app_scope(first, mac, visitor):
     for viewer, same, watch in ((first, True, True), (visitor, False, False)):
         sid = viewer.call(mac, same=same, watch=watch)
         accept(viewer, mac, sid, same=same)
-        viewer.send("app", sid=sid, app="calculator")
+        viewer.send("app", sid=sid, app=APP_ID)
         viewer.barrier()
         mac.barrier()
-        mac.send("app_result", sid=sid, app="calculator", ok=True)
+        mac.send("app_result", sid=sid, app=APP_ID, ok=True)
         mac.barrier()
         viewer.barrier()
         end(viewer, mac, sid)
@@ -371,7 +447,7 @@ def check_app_scope(first, mac, visitor):
 def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
-            device.open(stack, modern=device is not second)
+            device.open(stack, modern=device is not second, catalog=device is not second)
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)
@@ -379,7 +455,7 @@ def check_links(qa, first, second, mac, visitor):
         # messages must not reach the other endpoint until the host accepts.
         first.send("accept", sid=sid)
         first.send("input", sid=sid, event=MOVE)
-        first.send("app", sid=sid, app="calculator")
+        first.send("app", sid=sid, app=APP_ID)
         first.send("lan", sid=sid, **CANDIDATE)
         first.send("profile", sid=sid, **PROFILE)
         first.barrier()
@@ -397,14 +473,14 @@ def check_links(qa, first, second, mac, visitor):
         check_stream(first, mac, sid)
         tool_offer(first, mac, "file", failure="busy", **FILE_META)
         tool_offer(mac, first, "power", failure="busy", action="restart")
-        first.send("app", sid=sid, app="calculator")
-        mac.expect("app", sid=sid, app="calculator")
-        mac.send("app_result", sid=sid, app="notes", ok=True)
-        mac.send("app_result", sid=sid, app="calculator", ok=True)
-        first.expect("app_result", sid=sid, app="calculator", ok=True)
+        first.send("app", sid=sid, app=APP_ID)
+        mac.expect("app", sid=sid, app=APP_ID)
+        mac.send("app_result", sid=sid, app=APPS[1]["id"], ok=True)
+        mac.send("app_result", sid=sid, app=APP_ID, ok=True)
+        first.expect("app_result", sid=sid, app=APP_ID, ok=True)
         # A single application can be requested once per control session.
-        first.send("app", sid=sid, app="files")
-        mac.send("app_result", sid=sid, app="calculator", ok=True)
+        first.send("app", sid=sid, app=APPS[1]["id"])
+        mac.send("app_result", sid=sid, app=APP_ID, ok=True)
         first.barrier()
         mac.barrier()
         first.send("input", sid=sid, event=MOVE)
@@ -438,7 +514,7 @@ def check_links(qa, first, second, mac, visitor):
         mac.ws.close()
         first.expect("ended", sid=interrupted, reason="closed")
         check(not first.directory()[mac.id]["online"], "Disconnected viewer still online")
-        mac.open(stack, modern=True)
+        mac.open(stack, modern=True, catalog=True)
         current = first.call(mac)
         check(current not in (sid, interrupted), "Session ID reused")
         accept(first, mac, current)
@@ -484,6 +560,7 @@ def verify(qa):
     print("PASS  Windows and macOS remembered logins, rotation, expiration and scope", flush=True)
     check_directory(qa, owner_id, [first, second, mac], visitor)
     check_legacy(mac, first)
+    check_catalog(first, second, mac, visitor)
     check_links(qa, first, second, mac, visitor)
     qa.request("/api/logout", {}, bearer=first.token)
     expect_unauthorized(qa, first.token)

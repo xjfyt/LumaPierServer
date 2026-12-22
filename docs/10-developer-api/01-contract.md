@@ -213,11 +213,11 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 ### 2、实时会话
 
-在登录站点使用 [WSS 升级](../../crates/server/src/http/desktop_live.rs)请求 `GET /api/desktop/live`，沿用同一认证头。支持协议 v2 的桌面端另发一个 `X-LumaPier-Desktop: 2` 请求头。拒绝携带 `Origin` 的请求。重复连接返回 HTTP 409。收到 `ready` 后核对 `id`。桌面客户端约每 5 秒发送 `ping`，服务端回复 `pong`。超过 16 秒未收到应用心跳时设备失去在线资格。服务端约每 4 秒复查登录和安装记录，复查失败断开连接。
+在登录站点使用 [WSS 升级](../../crates/server/src/http/desktop_live.rs)请求 `GET /api/desktop/live`，沿用同一认证头。支持协议 v2 的桌面端另发一个 `X-LumaPier-Desktop: 2` 请求头，支持应用目录时再加一个 `X-LumaPier-Catalog: 1`。拒绝携带 `Origin` 的请求。重复连接返回 HTTP 409。收到 `ready` 后核对 `id`。桌面客户端约每 5 秒发送 `ping`，服务端回复 `pong`。超过 16 秒未收到应用心跳时设备失去在线资格。服务端约每 4 秒复查登录和安装记录，复查失败断开连接。
 
 1. 主控发送 `call`，包含目标 `id` 和布尔值 `watch`。本人不能呼叫本机，每台设备同一时间最多参与一场会话或邀请。主控收到 `waiting`，目标收到带来源名称、编号、是否同账号 `same` 和观看标记的 `offer`。服务端计算账号关系。
 2. 只有被控端能用该次 `sid` 发送 `accept`。同账号自动接受时仍需被控端返回 `accept`。跨账号需当次同意。未接受的邀请约 35 秒超时。
-3. 双方收到 `started` 后才可传输画面。WSS 中转时，被控端发送以 36 字节会话编号开头的 JPEG 二进制消息，图像最大 1 MiB。主控通过 `input` 发送鼠标、按键或释放事件，观看模式不转发输入。[控制消息](../../crates/server/src/http/desktop_live/protocol.rs)使用 JSON，`type` 标识类型，客户端发给新版服务端的单条文本消息上限 1280 字节。
+3. 双方收到 `started` 后才可传输画面。WSS 中转时，被控端发送以 36 字节会话编号开头的 JPEG 二进制消息，图像最大 1 MiB。主控通过 `input` 发送鼠标、按键或释放事件，观看模式不转发输入。[控制消息](../../crates/server/src/http/desktop_live/protocol.rs)使用 JSON，`type` 标识类型，客户端发给新版服务端的单条文本消息上限为 1280 字节，只有 `catalog_result` 可放宽到 416 KiB。
 4. 任一方可发送带 `sid` 的 `end`，包括拒绝尚未接受的邀请。检查 `ended` 中的 `reason`，区分 `unavailable`、`busy`、`declined`、`timeout` 和 `closed`。退出、撤销、网络断开和进程重启后，旧会话不能恢复，须重新邀请。
 
 [在线表和转发](../../crates/server/src/http/desktop_live/hub.rs)位于单个 API 进程，代理需同时转发 HTTPS 与同源 WSS。TLS 保护传输，服务端能读取转发内容。原生桌面授权和[旧控制台权限](../04-modules/01-console.md)分开。
@@ -239,7 +239,20 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 支持设备工具的服务端为 v2 客户端在 `ready` 中增加 `tools=true`。这只表示本站支持工具，目标设备仍须在线、属于同一账号且支持 v2。旧版 `ready` 无该标记，不能据此使用工具。消息均经本站 `/api/desktop/live` 传递。文件和电源使用[独立请求](../../crates/server/src/http/desktop_live/tasks.rs)，不能占用已有远控会话的编号。
 
-**应用启动**　仅在同账号的非观看控制会话已进入 `started` 后，主控可发送 `app`，携带当前 `sid` 和枚举字段 `app`。`files`、`notes`、`calculator`、`monitor` 分别对应文件管理器、文本编辑、计算器和系统监视器。被控端返回带相同 `sid`、`app` 和布尔值 `ok` 的 `app_result`。不允许命令行、程序路径或参数。每个获准的同账号控制会话只允许一次应用请求及一次对应结果。
+**应用目录协商**　同时声明桌面 v2 和应用目录 v1 的客户端收到 `ready.catalog=true`。单有 `ready.tools=true` 不足以请求目录或启动应用。旧端未声明目录能力时可继续连接普通桌面。服务端不转换旧版应用枚举。
+
+[应用目录请求](../../crates/server/src/http/desktop_live/catalog.rs)要求双方同账号、在线、空闲且都声明目录能力。请求间隔至少 2 秒，独立于 `call`。等待期间不能同时远控、传文件或请求电源操作。目录请求完成后可以直接发起控制会话。
+
+| 消息 | 方向和字段 |
+| --- | --- |
+| `catalog_request` | 请求设备发起，`peer` 为目标设备编号，`rid` 为本次请求编号 |
+| `catalog_offer` | 服务器转给目标设备，保留 `rid`，将 `peer` 设为请求设备编号 |
+| `catalog_result` | 目标返回 `rid` 和 `apps` 数组，服务器核对归属和格式后只转发给请求方，不缓存应用目录 |
+| `catalog_cancel`、`catalog_error` | 请求方用 `catalog_cancel` 取消，目标方用 `catalog_error` 拒绝。取消、拒绝、断开或 120 秒超时会清理请求，仍在线的双方收到带 `rid` 的 `catalog_error`。对端忙或缺少目录能力时只通知发起方 |
+
+`apps` 最多 48 项，每项仅含 `id`、`name` 和 `icon`。应用标识 `id` 与请求编号 `rid` 都是 32 个小写十六进制字符。应用标识不能重复。名称非空且不超过 64 个字符，不含路径分隔符、冒号、控制字符或受限的文本方向标记。图标可为空字符串，否则应为标准 Base64 编码的静态 PNG，编码后最多 8192 个字符，宽高均不超过 128 像素。安装路径、启动参数和未授权的应用不进入目录。
+
+**应用启动**　目标电脑按站点、账号和请求设备保存本机授权。首次由用户勾选允许分享的应用，后续只返回仍获授权的项目。撤销授权后需重新申请。控制端点击快捷项，进入同账号的非观看控制会话并收到首帧后，才发送带当前 `sid` 和应用标识 `app` 的 `app` 消息。目标端再次核验授权及本机应用，返回含相同 `sid`、`app` 和布尔值 `ok` 的 `app_result`。每场控制会话最多一次请求及一次对应结果。成功只表示启动请求已交给操作系统，不能据此判断应用窗口是否出现。
 
 **文件和电源请求**　发送前双方都应空闲。与 `call` 共用 2 秒发起间隔。邀请和传输中的无进度超时均为 60 秒。服务端给双方分配同一任务 `sid`，告知目标方发起设备的 `id` 和显示名 `peer`。
 
@@ -263,6 +276,6 @@ python3 -m pip install requests==2.34.2 tzdata 'websockets>=15'
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
 ```
 
-[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号候选转发和回退通知。工具检查使用内存文件和模拟应用、电源消息，不操作本机桌面。画面、输入和直连候选也使用合成数据。真实 QUIC、另存为、应用启动和系统电源窗口需在测试机单独验证。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
+[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号候选转发和回退通知。工具检查使用合成应用目录、内存文件和模拟启动、电源消息，不操作本机桌面。画面、输入和直连候选也使用合成数据。真实 QUIC、另存为、应用启动和系统电源窗口需在测试机单独验证。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
 
 [返回文档中心](../README.md)

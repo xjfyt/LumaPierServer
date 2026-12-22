@@ -1,13 +1,64 @@
 //! Typed desktop control messages. No commands, paths or arbitrary arguments.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum App {
-    Calculator,
-    Notes,
-    Files,
-    Monitor,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatalogItem {
+    id: String,
+    name: String,
+    icon: String,
+}
+
+pub(super) fn key(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn valid_icon(icon: &str) -> bool {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if icon.is_empty() {
+        return true;
+    }
+    if icon.len() > 8192 {
+        return false;
+    }
+    let Ok(bytes) = STANDARD.decode(icon) else {
+        return false;
+    };
+    let decoder =
+        png::Decoder::new_with_limits(bytes.as_slice(), png::Limits { bytes: 512 * 1024 });
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+    let info = reader.info();
+    if info.width > 128 || info.height > 128 || info.animation_control.is_some() {
+        return false;
+    }
+    let mut image = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut image).is_ok() && reader.finish().is_ok()
+}
+
+pub(super) fn valid_catalog(apps: &[CatalogItem]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    apps.len() <= 48
+        && apps.iter().all(|item| {
+            key(&item.id)
+                && seen.insert(&item.id)
+                && !item.name.trim().is_empty()
+                && item.name.chars().count() <= 64
+                && !item.name.chars().any(|c| {
+                    c.is_control()
+                        || matches!(c,'/'|'\\'|':'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+                && valid_icon(&item.icon)
+        })
+}
+
+pub(super) fn parse(text: &str, limit: usize) -> Option<Command> {
+    let command: Command = serde_json::from_str(text).ok()?;
+    (text.len() <= limit || matches!(command, Command::CatalogResult { .. })).then_some(command)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -60,12 +111,26 @@ pub(super) enum Command {
     },
     App {
         sid: String,
-        app: App,
+        app: String,
     },
     AppResult {
         sid: String,
-        app: App,
+        app: String,
         ok: bool,
+    },
+    CatalogRequest {
+        peer: String,
+        rid: String,
+    },
+    CatalogResult {
+        rid: String,
+        apps: Vec<CatalogItem>,
+    },
+    CatalogError {
+        rid: String,
+    },
+    CatalogCancel {
+        rid: String,
     },
     FileOffer {
         id: String,

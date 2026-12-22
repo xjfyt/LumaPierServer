@@ -43,7 +43,7 @@ fn chunk(sid: &Value, offset: u64, len: usize) -> Vec<u8> {
 
 #[test]
 fn only_one_allowed_app_and_matching_response_per_accepted_same_account_control() {
-    for app in ["calculator", "notes", "files", "monitor"] {
+    for app in ["a".repeat(32), "0".repeat(32)] {
         for (same, watch) in [(true, false), (false, false), (true, true)] {
             let (mut h, mut a, mut b, sid) = offer(same, watch, true, true);
             let launch = json!({"type":"app","sid":sid,"app":app});
@@ -52,6 +52,7 @@ fn only_one_allowed_app_and_matching_response_per_accepted_same_account_control(
             start_stream(&mut h, &mut a, &mut b, &sid, same);
             b.send(&mut h, launch.clone());
             b.send(&mut h, result.clone());
+            a.send(&mut h, json!({"type":"app","sid":sid,"app":"shell"}));
             a.send(&mut h, launch.clone());
             if same && !watch {
                 assert_eq!(b.recv(), launch);
@@ -65,7 +66,6 @@ fn only_one_allowed_app_and_matching_response_per_accepted_same_account_control(
         }
     }
     for bad in [
-        json!({"type":"app","sid":"s","app":"shell"}),
         json!({"type":"app","sid":"s","app":"notes","path":"input.txt"}),
         json!({"type":"power_request","id":"id","action":"custom"}),
     ] {
