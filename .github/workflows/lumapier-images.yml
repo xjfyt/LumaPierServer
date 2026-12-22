@@ -52,6 +52,13 @@ jobs:
       ARCH: ${{ matrix.arch }}
       BUILD_REVISION: ${{ github.sha }}
     steps:
+      - name: Reserve the offline test ports on this disposable runner
+        run: |
+          set -euo pipefail
+          # Earlier HTTP requests can take a later stack's port as a source port.
+          # Keep existing reservations and allow Docker to bind these explicitly.
+          reserved=$(sysctl -n net.ipv4.ip_local_reserved_ports)
+          sudo sysctl -qw "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}32114-32119,33114-33119,34114-34119,38025"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
