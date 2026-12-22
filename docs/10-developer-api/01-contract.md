@@ -216,7 +216,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 在登录站点使用 [WSS 升级](../../crates/server/src/http/desktop_live.rs)请求 `GET /api/desktop/live`，沿用同一认证头。支持协议 v2 的桌面端另发一个 `X-LumaPier-Desktop: 2` 请求头。拒绝携带 `Origin` 的请求。重复连接返回 HTTP 409。收到 `ready` 后核对 `id`。桌面客户端约每 5 秒发送 `ping`，服务端回复 `pong`。超过 16 秒未收到应用心跳时设备失去在线资格。服务端约每 4 秒复查登录和安装记录，复查失败断开连接。
 
 1. 主控发送 `call`，包含目标 `id` 和布尔值 `watch`。本人不能呼叫本机，每台设备同一时间最多参与一场会话或邀请。主控收到 `waiting`，目标收到带来源名称、编号、是否同账号 `same` 和观看标记的 `offer`。服务端计算账号关系。
-2. 只有被控端能用该次 `sid` 发送 `accept`。v0.1.2 被控端默认自动接受同账号请求，可在「设置 → 安全」关闭。v0.1.1 沿用该版的本次登录设置。免确认时仍需由被控端返回 `accept`。跨账号需当次同意。未接受的邀请约 35 秒超时。
+2. 只有被控端能用该次 `sid` 发送 `accept`。同账号自动接受时仍需被控端返回 `accept`。跨账号需当次同意。未接受的邀请约 35 秒超时。
 3. 双方收到 `started` 后才可传输画面。WSS 中转时，被控端发送以 36 字节会话编号开头的 JPEG 二进制消息，图像最大 1 MiB。主控通过 `input` 发送鼠标、按键或释放事件，观看模式不转发输入。[控制消息](../../crates/server/src/http/desktop_live/protocol.rs)使用 JSON，`type` 标识类型，客户端发给新版服务端的单条文本消息上限 1280 字节。
 4. 任一方可发送带 `sid` 的 `end`，包括拒绝尚未接受的邀请。检查 `ended` 中的 `reason`，区分 `unavailable`、`busy`、`declined`、`timeout` 和 `closed`。退出、撤销、网络断开和进程重启后，旧会话不能恢复，须重新邀请。
 
@@ -235,7 +235,26 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 以上消息均带当前 `sid`。两端仅尝试对方公布且与本机处在同一私有 IPv4 子网的地址，依据交换的临时证书相互认证，通过 QUIC 加密直连。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
 
-### 4、独立空库联调
+### 4、快速启动、文件和电源请求
+
+支持设备工具的服务端为 v2 客户端在 `ready` 中增加 `tools=true`。这只表示本站支持工具，目标设备仍须在线、属于同一账号且支持 v2。旧版 `ready` 无该标记，不能据此使用工具。消息均经本站 `/api/desktop/live` 传递。文件和电源使用[独立请求](../../crates/server/src/http/desktop_live/tasks.rs)，不能占用已有远控会话的编号。
+
+**应用启动**　仅在同账号的非观看控制会话已进入 `started` 后，主控可发送 `app`，携带当前 `sid` 和枚举字段 `app`。`files`、`notes`、`calculator`、`monitor` 分别对应文件管理器、文本编辑、计算器和系统监视器。被控端返回带相同 `sid`、`app` 和布尔值 `ok` 的 `app_result`。不允许命令行、程序路径或参数。每个获准的同账号控制会话只允许一次应用请求及一次对应结果。
+
+**文件和电源请求**　发送前双方都应空闲。与 `call` 共用 2 秒发起间隔。邀请和传输中的无进度超时均为 60 秒。服务端给双方分配同一任务 `sid`，告知目标方发起设备的 `id` 和显示名 `peer`。
+
+| 操作 | 发起方 | 服务端通知和目标方响应 |
+| --- | --- | --- |
+| 发送一个文件 | `file_offer` 携带目标 `id`、文件名 `name`、字节数 `size` 和 `sha256` | 发起方收到 `file_waiting`，目标收到 `file_offer`。目标用户选择新路径后发 `file_accept`，双方收到 `file_started` 才可传数据 |
+| 请求打开系统电源窗口 | `power_request` 携带目标 `id` 及 `action`，仅 `restart` 或 `shutdown` | 发起方收到 `power_waiting`，目标收到 `power_offer`。目标用户手动同意后，客户端发 `power_result` 和布尔值 `ok`。收到 `power_ended` 且原因为 `completed` 后，目标端才尝试打开系统窗口。成功仅表示目标用户已同意请求 |
+
+文件名只含基础名称，长度为 1 至 240 个 UTF-8 字节。文件大小为 1 字节至 64 MiB。摘要为 64 位小写十六进制 SHA-256 字符串。文件仅经 WSS 中转，服务端可接触中转内容。发送方按顺序逐块等待确认。
+
+1. 每个二进制块依次包含 ASCII 标志 `LPF1`、36 字节 UUID 文本 `sid`、8 字节大端无符号起始偏移和 1 至 65,536 字节文件内容。首块偏移为 0。
+2. 接收端用 `file_ack` 携带 `sid` 和 `offset`，表示累计接收字节数。服务端核对进度、转发确认。接收端校验文件摘要并保存成功后才确认最后一块。最终确认后双方收到 `file_ended`，原因为 `completed`。
+3. 双方可发送带任务 `sid` 的 `file_end` 或 `power_end`。终态为 `file_ended` 或 `power_ended`，`reason` 区分 `completed`、`failed`、`closed`、`declined`、`timeout` 和 `invalid`。未建立任务时仅发起方收到不带 `sid` 的终态，原因可能是 `busy`、`unavailable` 或 `invalid`。
+
+### 5、独立空库联调
 
 另外准备一个**未初始化、可丢弃**的 PostgreSQL 部署，将 API 仅映射到回环高端口。确认测试网络与外部邮件、回调及真实设备隔离。以下命令在独立的 Python 环境中执行，不能复用第三或第四节已初始化的库。
 
@@ -244,6 +263,6 @@ python3 -m pip install requests==2.34.2 tzdata 'websockets>=15'
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
 ```
 
-[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号候选转发和回退通知。画面、输入和直连候选使用合成数据，不能据此判定两台电脑已建立 QUIC 连接。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
+[联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号候选转发和回退通知。工具检查使用内存文件和模拟应用、电源消息，不操作本机桌面。画面、输入和直连候选也使用合成数据。真实 QUIC、另存为、应用启动和系统电源窗口需在测试机单独验证。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
 
 [返回文档中心](../README.md)

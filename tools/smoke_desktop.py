@@ -5,12 +5,13 @@ to a private loopback port, run once, then discard the test database.
 
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
 
-Only synthetic frames, events and LAN metadata are exchanged. The clients stay
-on loopback and never connect to a candidate or invoke system desktop APIs.
+The loopback clients exchange synthetic frames and in-memory bytes only. App
+and power events never invoke OS actions. No LAN candidate is contacted.
 """
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,8 @@ REGISTER = "/api/desktop/register"
 DEVICES = "/api/desktop/devices"
 PREFERENCE = "/api/desktop/preference"
 PROFILE = {"height": 1080, "quality": 72, "fps": 30, "auto": True}
+FILE_BYTES = b"LumaPier" * 8192 + b"\n"
+FILE_META = {"name": "示例.txt", "size": len(FILE_BYTES), "sha256": hashlib.sha256(FILE_BYTES).hexdigest()}
 # This exercises envelope routing only. TLS validation is the client's job.
 CANDIDATE = {
     "cert": base64.b64encode(b"mock-public-certificate").decode("ascii"),
@@ -119,7 +122,6 @@ class Desktop:
         self.id = result["id"]
         check(result["code"] == 0 and re.fullmatch(r"[0-9]{10}", self.id), "Unexpected device ID")
         check(request(qa, REGISTER, self.token, {}) == result, "Unstable device registration")
-        self.next_call = 0
 
     def directory(self):
         page = request(self.qa, DEVICES, self.token)
@@ -141,15 +143,17 @@ class Desktop:
     def open(self, stack, *, modern=False):
         self.modern = modern
         self.ws = stack.enter_context(self.socket())
-        self.expect("ready", id=self.id)
+        self.next_call = 0
+        ready = self.expect("ready", id=self.id)
+        check(ready.get("tools", False) is modern, "Desktop tool capability mismatch")
 
-    def send(self, action, **values):
-        self.ws.send(json.dumps(dict(type=action, **values)))
+    def send(self, kind, **values):
+        self.ws.send(json.dumps(dict(type=kind, **values)))
 
-    def expect(self, action, **values):
+    def expect(self, kind, **values):
         message = json.loads(self.ws.recv(timeout=8))
-        check(all(message.get(k) == v for k, v in dict(type=action, **values).items()),
-              f"Unexpected message while waiting for {action}")
+        check(all(message.get(k) == v for k, v in dict(type=kind, **values).items()),
+              f"Unexpected message while waiting for {kind}")
         return message
 
     def barrier(self):
@@ -158,10 +162,13 @@ class Desktop:
         self.send("ping")
         self.expect("pong")
 
-    def call(self, host, *, watch=False, same=True, failure=None):
+    def invite(self, kind, **values):
         time.sleep(max(0, self.next_call - time.monotonic()))
-        self.send("call", id=host.id, watch=watch)
+        self.send(kind, **values)
         self.next_call = time.monotonic() + 2.15
+
+    def call(self, host, *, watch=False, same=True, failure=None):
+        self.invite("call", id=host.id, watch=watch)
         if failure:
             self.expect("ended", reason=failure)
             return
@@ -276,6 +283,91 @@ def check_legacy(viewer, host):
     print("PASS  v1 session and reconnect before v2 negotiation", flush=True)
 
 
+def tool_offer(sender, receiver, tool, *, failure=None, **metadata):
+    command = "file_offer" if tool == "file" else "power_request"
+    sender.invite(command, id=receiver.id, **metadata)
+    if failure:
+        check("sid" not in sender.expect(tool + "_ended", reason=failure), "Rejected offer allocated a session")
+        receiver.barrier()
+        return
+    sid = sender.expect(tool + "_waiting")["sid"]
+    check(str(uuid.UUID(sid)) == sid, "Expected a tool session ID")
+    receiver.expect(tool + "_offer", sid=sid, id=sender.id, peer=sender.name, **metadata)
+    return sid
+
+
+def start_transfer(sender, receiver):
+    sid = tool_offer(sender, receiver, "file", **FILE_META)
+    receiver.send("file_accept", sid=sid)
+    for device in (sender, receiver):
+        device.expect("file_started", sid=sid)
+    return sid
+
+
+def check_tools(stack, first, legacy, mac, visitor):
+    tool_offer(first, legacy, "file", failure="unavailable", **FILE_META)
+    tool_offer(visitor, mac, "file", failure="unavailable", **FILE_META)
+    refused = tool_offer(mac, first, "file", **FILE_META)
+    mac.send("file_accept", sid=refused)
+    mac.ws.send(b"LPF1" + refused.encode("ascii") + bytes(8) + FILE_BYTES[:1])
+    mac.barrier()
+    first.barrier()
+    first.send("file_end", sid=refused)
+    for device in (first, mac):
+        device.expect("file_ended", sid=refused, reason="declined")
+
+    sid = start_transfer(first, mac)
+    received = bytearray()
+    for offset in range(0, len(FILE_BYTES), 65536):
+        chunk = FILE_BYTES[offset:offset + 65536]
+        packet = b"LPF1" + sid.encode("ascii") + offset.to_bytes(8, "big") + chunk
+        first.ws.send(packet)
+        delivered = mac.ws.recv(timeout=5)
+        check(delivered == packet, "File chunk or offset changed")
+        received.extend(delivered[48:])
+        mac.send("file_ack", sid=sid, offset=len(received))
+        first.expect("file_ack", sid=sid, offset=len(received))
+    check(hashlib.sha256(received).hexdigest() == FILE_META["sha256"], "Received file digest mismatch")
+    for device in (first, mac):
+        device.expect("file_ended", sid=sid, reason="completed")
+
+    interrupted = start_transfer(mac, first)
+    first.ws.close()
+    mac.expect("file_ended", sid=interrupted, reason="closed")
+    first.open(stack, modern=True)
+    print("PASS  in-memory transfer, chunk acknowledgements, decline, disconnect and scope", flush=True)
+
+    # These clients only exchange typed events. No OS actions run in QA.
+    tool_offer(visitor, mac, "power", failure="unavailable", action="restart")
+    shutdown = tool_offer(first, mac, "power", action="shutdown")
+    first.send("power_result", sid=shutdown, ok=True)
+    first.barrier()
+    mac.barrier()
+    mac.send("power_end", sid=shutdown)
+    for device in (first, mac):
+        device.expect("power_ended", sid=shutdown, reason="declined")
+    restart = tool_offer(mac, first, "power", action="restart")
+    first.send("power_result", sid=restart, ok=True)
+    for device in (first, mac):
+        device.expect("power_ended", sid=restart, reason="completed")
+    print("PASS  simulated power confirmation, decline and account scope", flush=True)
+
+
+def check_app_scope(first, mac, visitor):
+    # Keep the account and the viewing mode as independent checks.
+    for viewer, same, watch in ((first, True, True), (visitor, False, False)):
+        sid = viewer.call(mac, same=same, watch=watch)
+        accept(viewer, mac, sid, same=same)
+        viewer.send("app", sid=sid, app="calculator")
+        viewer.barrier()
+        mac.barrier()
+        mac.send("app_result", sid=sid, app="calculator", ok=True)
+        mac.barrier()
+        viewer.barrier()
+        end(viewer, mac, sid)
+    print("PASS  simulated app events restricted to confirmed same-account control", flush=True)
+
+
 def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
@@ -287,6 +379,7 @@ def check_links(qa, first, second, mac, visitor):
         # messages must not reach the other endpoint until the host accepts.
         first.send("accept", sid=sid)
         first.send("input", sid=sid, event=MOVE)
+        first.send("app", sid=sid, app="calculator")
         first.send("lan", sid=sid, **CANDIDATE)
         first.send("profile", sid=sid, **PROFILE)
         first.barrier()
@@ -302,12 +395,28 @@ def check_links(qa, first, second, mac, visitor):
         mac.barrier()
         second.call(mac, failure="busy")
         check_stream(first, mac, sid)
+        tool_offer(first, mac, "file", failure="busy", **FILE_META)
+        tool_offer(mac, first, "power", failure="busy", action="restart")
+        first.send("app", sid=sid, app="calculator")
+        mac.expect("app", sid=sid, app="calculator")
+        mac.send("app_result", sid=sid, app="notes", ok=True)
+        mac.send("app_result", sid=sid, app="calculator", ok=True)
+        first.expect("app_result", sid=sid, app="calculator", ok=True)
+        # A single application can be requested once per control session.
+        first.send("app", sid=sid, app="files")
+        mac.send("app_result", sid=sid, app="calculator", ok=True)
+        first.barrier()
+        mac.barrier()
         first.send("input", sid=sid, event=MOVE)
         mac.expect("input", sid=sid, event=MOVE)
         end(first, mac, sid)
         print("PASS  native account restore, online state, consent, self-call, duplicate and busy", flush=True)
         print("PASS  v2 settings, latency, LAN negotiation, relay fallback, JPEG and input", flush=True)
         check_mixed_versions(first, second)
+        for device in (first, second, mac, visitor):
+            device.barrier()
+        check_tools(stack, first, second, mac, visitor)
+        check_app_scope(first, mac, visitor)
         for device in (first, second, mac, visitor):
             device.barrier()
 

@@ -1,5 +1,21 @@
-//! Only desktop interaction events are accepted, never arbitrary payloads.
+//! Typed desktop control messages. No commands, paths or arbitrary arguments.
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum App {
+    Calculator,
+    Notes,
+    Files,
+    Monitor,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Power {
+    Restart,
+    Shutdown,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -40,6 +56,42 @@ pub(super) enum Command {
         addrs: Vec<String>,
     },
     Relay {
+        sid: String,
+    },
+    App {
+        sid: String,
+        app: App,
+    },
+    AppResult {
+        sid: String,
+        app: App,
+        ok: bool,
+    },
+    FileOffer {
+        id: String,
+        name: String,
+        size: u64,
+        sha256: String,
+    },
+    FileAccept {
+        sid: String,
+    },
+    FileAck {
+        sid: String,
+        offset: u64,
+    },
+    FileEnd {
+        sid: String,
+    },
+    PowerRequest {
+        id: String,
+        action: Power,
+    },
+    PowerResult {
+        sid: String,
+        ok: bool,
+    },
+    PowerEnd {
         sid: String,
     },
 }

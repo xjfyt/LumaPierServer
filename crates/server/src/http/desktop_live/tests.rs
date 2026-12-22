@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "task_tests.rs"]
+mod task_tests;
+
 struct Desk(Link, mpsc::Receiver<Packet>);
 
 impl Desk {
@@ -20,7 +23,11 @@ impl Desk {
             )
             .unwrap();
         let mut desk = Desk(link, rx);
-        assert_eq!(desk.recv(), json!({"type":"ready","id":id}));
+        let mut ready = json!({"type":"ready","id":id});
+        if v2 {
+            ready["tools"] = json!(true);
+        }
+        assert_eq!(desk.recv(), ready);
         desk
     }
 

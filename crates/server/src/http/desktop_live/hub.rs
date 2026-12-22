@@ -1,6 +1,6 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
-use super::protocol::{valid_candidate, Command};
+use super::protocol::{valid_candidate, App, Command};
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -9,6 +9,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
+
+#[path = "tasks.rs"]
+mod tasks;
 
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -41,6 +44,7 @@ pub(super) enum Packet {
         active: Option<String>,
     },
     FrameReady(String),
+    FileReady(String),
 }
 
 struct Peer {
@@ -107,6 +111,8 @@ struct Stream {
     profiles: Rate,
     probes: Rate,
     echoes: Rate,
+    requested: Option<App>,
+    replied: bool,
 }
 
 impl Stream {
@@ -126,6 +132,16 @@ impl Stream {
             }
             Command::Probe { .. } => viewer && self.probes.allow(10),
             Command::Echo { .. } => !viewer && self.echoes.allow(10),
+            Command::App { app, .. } if viewer && self.same && self.requested.is_none() => {
+                self.requested = Some(*app);
+                true
+            }
+            Command::AppResult { app, .. }
+                if !viewer && self.same && !self.replied && self.requested == Some(*app) =>
+            {
+                self.replied = true;
+                true
+            }
             Command::Lan { cert, addrs, .. } if self.same && !self.relayed => {
                 let sent = if viewer {
                     &mut self.viewer_sent
@@ -153,6 +169,7 @@ impl Stream {
 pub(super) struct Hub {
     peers: HashMap<String, Peer>,
     pairs: HashMap<String, Pair>,
+    tasks: HashMap<String, tasks::Task>,
 }
 
 impl Hub {
@@ -184,7 +201,12 @@ impl Hub {
                 last_call: None,
             },
         );
-        self.notify(&id, json!({"type":"ready","id":id}));
+        let ready = if v2 {
+            json!({"type":"ready","id":id,"tools":true})
+        } else {
+            json!({"type":"ready","id":id})
+        };
+        self.notify(&id, ready);
         Some((Link { id, generation }, receiver))
     }
 
@@ -197,6 +219,7 @@ impl Hub {
     fn remove(&mut self, id: &str) {
         if let Some(sid) = self.peers.remove(id).and_then(|p| p.sid) {
             self.end(&sid, "closed");
+            self.end_task(&sid, "closed");
         }
     }
 
@@ -250,6 +273,9 @@ impl Hub {
             peer.checked = Instant::now();
         }
         if let Some(sid) = peer.sid.clone() {
+            if self.tasks.get(&sid).is_some_and(tasks::Task::expired) {
+                self.end_task(&sid, "timeout");
+            }
             if self
                 .pairs
                 .get(&sid)
@@ -269,7 +295,9 @@ impl Hub {
         match packet {
             Packet::Control { text, active } => {
                 if let Some(sid) = active {
-                    self.active(&sid)?;
+                    if self.active(&sid).is_none() && !self.task_live(&sid) {
+                        return None;
+                    }
                 }
                 Some(Message::Text(text))
             }
@@ -277,6 +305,7 @@ impl Hub {
                 self.active(&sid).filter(|p| p.viewer == link.id)?;
                 self.pairs.get_mut(&sid)?.latest.take().map(Message::Binary)
             }
+            Packet::FileReady(sid) => self.take_chunk(link, &sid),
         }
     }
 
@@ -298,7 +327,7 @@ impl Hub {
         if caller
             .last_call
             .is_some_and(|t| t.elapsed() < CALL_INTERVAL)
-            || self.pairs.len() >= MAX_PAIRS
+            || self.pairs.len() + self.tasks.len() >= MAX_PAIRS
         {
             self.notify(from, json!({"type":"ended","reason":"busy"}));
             return;
@@ -408,12 +437,22 @@ impl Hub {
                 }
             }
             Command::Profile { ref sid, .. }
+            | Command::App { ref sid, .. }
+            | Command::AppResult { ref sid, .. }
             | Command::Probe { ref sid, .. }
             | Command::Echo { ref sid, .. }
             | Command::Lan { ref sid, .. }
             | Command::Relay { ref sid } => {
                 self.forward(from, sid, &command);
             }
+            Command::FileOffer { .. } | Command::PowerRequest { .. } => {
+                self.offer_task(from, command)
+            }
+            Command::FileAccept { sid } => self.file_accept(from, &sid),
+            Command::FileAck { sid, offset } => self.file_ack(from, &sid, offset),
+            Command::PowerResult { sid, ok } => self.power_result(from, &sid, ok),
+            Command::FileEnd { sid } => self.cancel_task(from, &sid, true),
+            Command::PowerEnd { sid } => self.cancel_task(from, &sid, false),
         }
         true
     }
@@ -423,6 +462,9 @@ impl Hub {
             return;
         };
         let viewer = pair.viewer == from;
+        if pair.watch && matches!(command, Command::App { .. } | Command::AppResult { .. }) {
+            return;
+        }
         if !viewer && pair.host != from {
             return;
         }
@@ -438,8 +480,14 @@ impl Hub {
     }
 
     pub fn frame(&mut self, link: &Link, bytes: Vec<u8>) -> bool {
-        if !self.tick(link, false)
-            || !(40..=MAX_FRAME).contains(&bytes.len())
+        if !self.tick(link, false) {
+            return false;
+        }
+        if bytes.starts_with(b"LPF1") {
+            self.chunk(link, bytes);
+            return true;
+        }
+        if !(40..=MAX_FRAME).contains(&bytes.len())
             || !bytes[36..].starts_with(&[0xff, 0xd8])
             || !bytes.ends_with(&[0xff, 0xd9])
         {
