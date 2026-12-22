@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import struct
 import time
 import uuid
 from contextlib import ExitStack
@@ -121,6 +122,7 @@ class Desktop:
         self.token = remember(qa, login["access_token"]) if persist else login["access_token"]
         self.modern = False
         self.catalog = False
+        self.regions = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
         check(isinstance(restored.get("guid"), str) and restored["guid"] and
@@ -145,14 +147,17 @@ class Desktop:
             headers["X-LumaPier-Desktop"] = "2"
         if self.catalog:
             headers["X-LumaPier-Catalog"] = "1"
+        if self.regions:
+            headers["X-LumaPier-Regions"] = "1"
         return connect(
             url, additional_headers=headers,
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
-    def open(self, stack, *, modern=False, catalog=False):
+    def open(self, stack, *, modern=False, catalog=False, regions=False):
         self.modern = modern
         self.catalog = catalog
+        self.regions = regions
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
@@ -230,6 +235,8 @@ def accept(viewer, host, sid, *, same=True):
     for device in (viewer, host):
         msg = device.expect("started", sid=sid)
         if viewer.modern and host.modern:
+            check(msg.get("regions") is (True if viewer.regions and host.regions else None),
+                  "Region negotiation mismatch")
             check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
         else:
             check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
@@ -277,6 +284,30 @@ def check_stream(viewer, host, sid, *, same=True):
     viewer.barrier()
     host.barrier()
     frame(viewer, host, sid)
+
+
+def check_regions(viewer, host, sid):
+    key = sid.encode("ascii")
+    metadata = b"LPK1" + struct.pack(">HHI", 2, 2, 7)
+    # Place application data after the JFIF marker of the synthetic JPEG.
+    full = key + JPEG[:20] + struct.pack(">HH", 0xffef, len(metadata) + 2) + metadata + JPEG[20:]
+    patch = key + b"LPR1" + struct.pack(">IHHHH", 7, 0, 0, 2, 2) + JPEG
+    host.ws.send(full)
+    check(viewer.ws.recv(timeout=5) == full, "Full image marker was lost")
+    host.ws.send(patch)
+    host.send("frame_ack", sid=sid, base=7)
+    host.barrier()
+    viewer.barrier()
+    viewer.send("frame_ack", sid=sid, base=7)
+    host.expect("frame_ack", sid=sid, base=7)
+    host.ws.send(patch)
+    check(viewer.ws.recv(timeout=5) == patch, "Acknowledged region not received")
+    viewer.send("frame_ack", sid=sid, base=8)
+    host.expect("frame_ack", sid=sid, base=8)
+    host.ws.send(patch)
+    host.barrier()
+    viewer.barrier()
+    print("PASS  region negotiation, WSS frame ACK direction and stale region rejection", flush=True)
 
 
 def check_mixed_versions(modern, legacy):
@@ -447,7 +478,8 @@ def check_app_scope(first, mac, visitor):
 def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
-            device.open(stack, modern=device is not second, catalog=device is not second)
+            device.open(stack, modern=device is not second, catalog=device is not second,
+                        regions=device in (first, mac))
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)
@@ -471,6 +503,7 @@ def check_links(qa, first, second, mac, visitor):
         mac.barrier()
         second.call(mac, failure="busy")
         check_stream(first, mac, sid)
+        check_regions(first, mac, sid)
         tool_offer(first, mac, "file", failure="busy", **FILE_META)
         tool_offer(mac, first, "power", failure="busy", action="restart")
         first.send("app", sid=sid, app=APP_ID)

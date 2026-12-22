@@ -286,6 +286,8 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 
 [桌面工具](../10-developer-api/01-contract.md)在双方空闲时申请应用目录，在同账号控制会话收到首帧后才请求启动。核对站点、账号、请求设备之间的权限隔离，确认撤销后旧快捷项不能启动。另验旧客户端和观看模式的能力限制、文件偏移及摘要、目标端拒绝和超时。管理台[页面过渡](../04-modules/01-console.md)需比较鼠标、键盘、减少动态效果及自动刷新。
 
+开发中的[区域帧扩展](../10-developer-api/01-contract.md)只在双方协商成功后启用。对照完整 JPEG 与已确认底图上的矩形更新，检查角色、确认频率、底图切换时丢弃过期矩形、同账号和跨账号观看权限，以及任一端未声明能力时回退。2026-12-22 在 Windows 执行 `cargo test --workspace --locked --offline` 通过 509 项，另有 3 项需要单独的 Windows 安装包、MariaDB 或 OpenLDAP 环境。管理台 243 项测试和构建通过。使用独立 PostgreSQL 17.12 空库在本机回环运行 `tools/smoke_desktop.py`，两轮通过，覆盖区域帧协商、确认方向、丢弃过期编号及新旧客户端兼容。测试仅传输合成数据。实际带宽、输入延迟和直连比例需要另行实测。尚未部署或发布此扩展。
+
 升级需先核对[管理库 298](../05-maintenance/01-recovery.md)和[代理入口](../03-config/02-proxy.md)。已在 Windows 回环环境用合成后端检查 Nginx 样例的新旧路由。另见[独立业务联调步骤](../10-developer-api/01-contract.md)。实际跨机控制、站点升级与正式发布分别验收。
 
 [返回文档中心](../README.md)

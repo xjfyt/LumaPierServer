@@ -1,6 +1,6 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
-use super::protocol::{key, valid_candidate, Command};
+use super::protocol::{key, valid_candidate, Command, Video};
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -52,6 +52,7 @@ pub(super) enum Packet {
 struct Peer {
     v2: bool,
     catalog: bool,
+    regions: bool,
     last_catalog: Option<Instant>,
     generation: Uuid,
     owner: i32,
@@ -78,7 +79,19 @@ struct Pair {
     offered: Instant,
     accepted: bool,
     stream: Option<Stream>,
-    latest: Option<Vec<u8>>,
+    latest: Option<(Video, Vec<u8>)>,
+}
+
+impl Pair {
+    fn accepts(&self, video: &Video) -> bool {
+        match video {
+            Video::Full => true,
+            Video::Region(base) => self
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.regions && s.acknowledged == Some(*base)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,6 +125,9 @@ struct Stream {
     viewer_sent: bool,
     host_sent: bool,
     relayed: bool,
+    regions: bool,
+    acknowledged: Option<std::num::NonZeroU32>,
+    frame_acks: Rate,
     profiles: Rate,
     probes: Rate,
     echoes: Rate,
@@ -134,6 +150,13 @@ impl Stream {
                     && (30..=95).contains(quality)
                     && (5..=60).contains(fps)
                     && self.profiles.allow(16)
+            }
+            Command::FrameAck { base, .. }
+                if viewer && self.regions && self.frame_acks.allow(10) =>
+            {
+                // ACKs always use WSS even when the full image travelled over QUIC.
+                self.acknowledged = Some(*base);
+                true
             }
             Command::Probe { .. } => viewer && self.probes.allow(10),
             Command::Echo { .. } => !viewer && self.echoes.allow(10),
@@ -193,6 +216,7 @@ impl Hub {
         identity: Identity,
         v2: bool,
         catalog: bool,
+        regions: bool,
     ) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
             id, name, owner, ..
@@ -208,6 +232,7 @@ impl Hub {
             Peer {
                 v2,
                 catalog: v2 && catalog,
+                regions: v2 && regions,
                 last_catalog: None,
                 generation,
                 owner,
@@ -334,7 +359,11 @@ impl Hub {
             }
             Packet::FrameReady(sid) => {
                 self.active(&sid).filter(|p| p.viewer == link.id)?;
-                self.pairs.get_mut(&sid)?.latest.take().map(Message::Binary)
+                let pair = self.pairs.get_mut(&sid)?;
+                let (video, bytes) = pair.latest.take()?;
+                // The viewer may have acknowledged another base while this
+                // packet was queued, e.g. while moving from QUIC to WSS.
+                pair.accepts(&video).then_some(Message::Binary(bytes))
             }
             Packet::FileReady(sid) => self.take_chunk(link, &sid),
         }
@@ -367,6 +396,7 @@ impl Hub {
         let owner = caller.owner;
         let viewer_v2 = caller.v2;
         let caller_catalog = caller.catalog;
+        let caller_regions = caller.regions;
         let name = caller.name.clone();
         let Some(host) = self
             .peers
@@ -380,6 +410,7 @@ impl Hub {
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
             catalog: caller_catalog && host.catalog,
+            regions: caller_regions && host.regions,
             ..Stream::default()
         });
         if host.sid.is_some() {
@@ -436,6 +467,9 @@ impl Hub {
                 pair.accepted = true;
                 let viewer = pair.viewer.clone();
                 let started = match &pair.stream {
+                    Some(stream) if stream.regions => {
+                        json!({"type":"started","sid":sid,"v":2,"same":stream.same,"regions":true})
+                    }
                     Some(stream) => json!({"type":"started","sid":sid,"v":2,"same":stream.same}),
                     None => json!({"type":"started","sid":sid}),
                 };
@@ -472,6 +506,7 @@ impl Hub {
             Command::Profile { ref sid, .. }
             | Command::App { ref sid, .. }
             | Command::AppResult { ref sid, .. }
+            | Command::FrameAck { ref sid, .. }
             | Command::Probe { ref sid, .. }
             | Command::Echo { ref sid, .. }
             | Command::Lan { ref sid, .. }
@@ -526,21 +561,24 @@ impl Hub {
             self.chunk(link, bytes);
             return true;
         }
-        if !(40..=MAX_FRAME).contains(&bytes.len())
-            || !bytes[36..].starts_with(&[0xff, 0xd8])
-            || !bytes.ends_with(&[0xff, 0xd9])
-        {
+        if !(40..=MAX_FRAME).contains(&bytes.len()) {
             return false;
         }
+        let Some(video) = Video::parse(&bytes[36..]) else {
+            return false;
+        };
         let Ok(sid) = std::str::from_utf8(&bytes[..36]) else {
             return false;
         };
         let Some(pair) = self.active(sid).filter(|pair| pair.host == link.id) else {
             return true;
         };
-        // Queue one wake-up per session. While the socket is busy, newer
-        // independent JPEGs replace the pending frame, including the last
-        // update before an idle period. No control event is coalesced.
+        if !pair.accepts(&video) {
+            // Delayed regions must never displace a pending full frame.
+            return true;
+        }
+        // Only the latest frame needs to survive congestion. Regions are
+        // relative to an acknowledged full frame, never to another region.
         if pair.latest.is_none() {
             let Some(viewer) = self.peers.get(&pair.viewer) else {
                 return true;
@@ -554,7 +592,7 @@ impl Hub {
             }
         }
         if let Some(pair) = self.pairs.get_mut(sid) {
-            pair.latest = Some(bytes);
+            pair.latest = Some((video, bytes));
         }
         true
     }

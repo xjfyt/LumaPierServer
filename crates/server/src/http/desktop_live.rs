@@ -34,7 +34,11 @@ const MAX_COMMAND: usize = 1280;
 const MAX_CATALOG: usize = 416 * 1024;
 
 fn supports_catalog(headers: &HeaderMap) -> bool {
-    let mut versions = headers.get_all("x-lumapier-catalog").iter();
+    supports_extension(headers, "x-lumapier-catalog")
+}
+
+fn supports_extension(headers: &HeaderMap, name: &'static str) -> bool {
+    let mut versions = headers.get_all(name).iter();
     supports_v2(headers) && versions.next().is_some_and(|v| v == "1") && versions.next().is_none()
 }
 
@@ -105,7 +109,12 @@ async fn connect(
     // Reserve atomically before upgrading. A competing process cannot replace
     // a live desktop. Dropping a failed upgrade also drops the reservation.
     let (owner, session, id) = (identity.owner, identity.session, identity.id.clone());
-    let joined = hub().join(identity, supports_v2(&headers), supports_catalog(&headers));
+    let joined = hub().join(
+        identity,
+        supports_v2(&headers),
+        supports_catalog(&headers),
+        supports_extension(&headers, "x-lumapier-regions"),
+    );
     let Some((link, outbound)) = joined else {
         return if online(&id) {
             StatusCode::CONFLICT.into_response()

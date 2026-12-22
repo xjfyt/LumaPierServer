@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
+#[path = "regions_tests.rs"]
+mod regions_tests;
 #[path = "task_tests.rs"]
 mod task_tests;
 
@@ -17,6 +19,16 @@ impl Desk {
     }
 
     fn negotiated(hub: &mut Hub, id: &str, owner: i32, v2: bool, catalog: bool) -> Self {
+        Self::with_regions(hub, id, owner, v2, catalog, false)
+    }
+    fn with_regions(
+        hub: &mut Hub,
+        id: &str,
+        owner: i32,
+        v2: bool,
+        catalog: bool,
+        regions: bool,
+    ) -> Self {
         let (link, rx) = hub
             .join(
                 Identity {
@@ -27,6 +39,7 @@ impl Desk {
                 },
                 v2,
                 catalog,
+                regions,
             )
             .unwrap();
         let mut desk = Desk(link, rx);
@@ -142,6 +155,7 @@ fn replacement_invalidates_old_socket_and_ends_active_session() {
                 session: 2,
                 name: "Laptop".into()
             },
+            false,
             false,
             false
         )

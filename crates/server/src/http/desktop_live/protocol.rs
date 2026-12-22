@@ -93,6 +93,10 @@ pub(super) enum Command {
         fps: u8,
         auto: bool,
     },
+    FrameAck {
+        sid: String,
+        base: std::num::NonZeroU32,
+    },
     Probe {
         sid: String,
         seq: u32,
@@ -159,6 +163,32 @@ pub(super) enum Command {
     PowerEnd {
         sid: String,
     },
+}
+
+// The sender reports the base ID in JPEG APP15. The relay never decodes
+// the JPEG and only inspects the fixed prefix and envelope. A region is
+// always self-contained relative to the last acknowledged full image.
+pub(super) enum Video {
+    Full,
+    Region(std::num::NonZeroU32),
+}
+
+impl Video {
+    pub(super) fn parse(payload: &[u8]) -> Option<Self> {
+        fn jpeg(bytes: &[u8]) -> bool {
+            bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9])
+        }
+        if jpeg(payload) {
+            return Some(Self::Full);
+        }
+        let header = payload.strip_prefix(b"LPR1")?;
+        let (header, image) = header.split_at_checked(12)?;
+        let base = std::num::NonZeroU32::new(u32::from_be_bytes(header[..4].try_into().ok()?))?;
+        let word = |i| u16::from_be_bytes([header[i], header[i + 1]]);
+        let (x, y, w, h) = (word(4), word(6), word(8), word(10));
+        (w != 0 && h != 0 && x.checked_add(w)? <= 3840 && y.checked_add(h)? <= 2160 && jpeg(image))
+            .then_some(Self::Region(base))
+    }
 }
 
 // Validate the narrow signalling envelope only. The two applications
