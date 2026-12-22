@@ -2,6 +2,7 @@
 //! Routing state and media are local to this process and vanish on disconnect.
 mod hub;
 mod protocol;
+mod transport;
 
 use super::{middleware::RustClientUser, response};
 use crate::{
@@ -18,13 +19,13 @@ use axum::{
     routing::get,
     Router,
 };
+use futures_util::StreamExt;
 use hub::{Hub, Identity, Link, MAX_FRAME};
 use sea_orm::DatabaseConnection;
 use std::{
     sync::{LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
-use tokio::time::{interval, timeout, MissedTickBehavior};
 
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 const RECHECK: Duration = Duration::from_secs(4);
@@ -168,54 +169,20 @@ impl Drop for Registration {
 }
 
 async fn serve(
-    mut socket: WebSocket,
+    socket: WebSocket,
     db: DatabaseConnection,
     token: String,
     owner: i32,
     session: i32,
     registration: Registration,
-    mut outbound: tokio::sync::mpsc::Receiver<hub::Packet>,
+    outbound: tokio::sync::mpsc::Receiver<hub::Packet>,
 ) {
     let link = &registration.0;
-    let mut verify = interval(RECHECK);
-    verify.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    verify.tick().await;
-    loop {
-        tokio::select! {
-            _ = verify.tick() => {
-                let Ok(Ok(current)) = timeout(IO_TIMEOUT, authenticate(&db, &token)).await else { break };
-                if current.owner != owner || current.session != session || current.id != link.id
-                    || !hub().tick(link, true) { break; }
-            }
-            next = outbound.recv() => {
-                let Some(packet) = next else { break };
-                let Some(message) = hub().take(link, packet) else {
-                    continue;
-                };
-                if !matches!(timeout(IO_TIMEOUT, socket.send(message)).await, Ok(Ok(()))) {
-                    break;
-                }
-            }
-            incoming = socket.recv() => {
-                let keep = match incoming {
-                    Some(Ok(Message::Text(text))) if text.len() <= MAX_CATALOG => {
-                        let Some(mut command) = protocol::parse(&text, MAX_COMMAND) else { break };
-                        if let protocol::Command::CatalogResult { ref rid, ref apps } = command {
-                            // Decode only after checking the current recipient, outside
-                            // the registry lock. Dispatch checks the grant again.
-                            if !hub().expects_catalog(link,rid) { continue; }
-                            if !protocol::valid_catalog(apps) {
-                                command = protocol::Command::CatalogError { rid: rid.clone() };
-                            }
-                        }
-                        hub().command(link, command)
-                    }
-                    Some(Ok(Message::Binary(bytes))) => hub().frame(link, bytes),
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => true,
-                    _ => false,
-                };
-                if !keep { break; }
-            }
-        }
-    }
+    let (tx, rx) = socket.split();
+    transport::run(link, tx, rx, outbound, RECHECK, || async {
+        authenticate(&db, &token).await.is_ok_and(|current| {
+            current.owner == owner && current.session == session && current.id == link.id
+        })
+    })
+    .await;
 }
