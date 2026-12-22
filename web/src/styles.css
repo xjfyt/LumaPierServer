@@ -47,6 +47,8 @@
 
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --console-quick: 125ms var(--ease-out);
+  --console-open: 180ms var(--ease-out);
   --text-sm: 0.875rem;
   --text-sm--line-height: 1.45;
   --text-xs: 0.8125rem;
@@ -255,7 +257,7 @@ body {
   background-color: var(--console-nav-selected);
 }
 
-.admin-nav-link[aria-current="page"]::before {
+.admin-nav-link::before {
   content: "";
   position: absolute;
   inset-inline-start: 0;
@@ -263,6 +265,14 @@ body {
   width: 0.21875rem;
   border-radius: 99px;
   background: var(--console-nav-marker);
+  opacity: 0;
+  scale: 1 .35;
+  pointer-events: none;
+}
+
+.admin-nav-link[aria-current="page"]::before {
+  opacity: 1;
+  scale: 1;
 }
 
 .nav-account {
@@ -367,27 +377,20 @@ body {
   .admin-shell tbody tr:hover {
     --kumo-table-row-bg: var(--color-kumo-tint);
   }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .admin-shell :is(tbody tr, .admin-nav-link) {
-      transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-    }
-  }
 }
 
 .admin-mobile-backdrop {
-  transition: opacity 150ms var(--ease-out);
+  transition: opacity var(--console-open);
 }
 
 .admin-mobile-backdrop[data-open="false"] {
   opacity: 0;
   pointer-events: none;
+  transition-duration: 130ms;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .admin-mobile-backdrop {
-    transition: none;
-  }
+.admin-mobile-nav[inert] {
+  transition-duration: 140ms;
 }
 
 .admin-mobile-nav[aria-modal="true"] {
@@ -395,12 +398,56 @@ body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-keyboard]) button[data-kumo-component="Button"]:enabled {
-    transition: transform 120ms var(--ease-out);
+  :root:not([data-keyboard]) .admin-nav-link::before {
+    transition: opacity var(--console-quick), scale var(--console-open);
   }
 
-  :root:not([data-keyboard]) button[data-kumo-component="Button"]:enabled:active {
-    transform: scale(0.98);
+  :root:not([data-keyboard]) .nav-links {
+    transition: opacity var(--console-open), translate var(--console-open);
+  }
+
+  @starting-style {
+    :root:not([data-keyboard]) .nav-links {
+      opacity: 0;
+      translate: 0 -.25rem;
+    }
+  }
+
+  :root:not([data-keyboard]) :is(
+    .admin-mobile-nav nav :is(a, button), .nav-account, .console-topbar :is(button, a, select),
+    .ops-feed-switch button, .wall-filters button, button[data-kumo-component="Button"]:enabled
+  ) {
+    transition: background-color var(--console-quick), border-color var(--console-quick),
+      color var(--console-quick), scale var(--console-quick);
+  }
+
+  :root:not([data-keyboard]) :is(button[data-kumo-component="Button"], .wall-filters button):enabled:active {
+    scale: .975;
+    transition-duration: 65ms;
+  }
+
+  /* Highlight the card without moving its controls. No per-row entry effects
+     or persistent compositor layers when the device list is refreshed. */
+  @media (hover: hover) and (pointer: fine) {
+    :root:not([data-keyboard]) .admin-shell tbody tr {
+      transition: background-color var(--console-quick);
+    }
+
+    :root:not([data-keyboard]) :is(.inventory-device, .wall-card, .ops-metric) {
+      transition: border-color var(--console-open), box-shadow var(--console-open);
+    }
+
+    :where(:root:not([data-keyboard])) :is(.inventory-device, .wall-card):hover {
+      box-shadow: 0 5px 16px -7px light-dark(rgb(43 91 160 / 26%), rgb(0 0 0 / 60%));
+    }
+
+    :root:not([data-keyboard]) .ops-arrow {
+      transition: translate var(--console-open), color var(--console-quick);
+    }
+
+    :root:not([data-keyboard]) .ops-metric:hover .ops-arrow {
+      translate: 2px -2px;
+    }
   }
 }
 
@@ -611,6 +658,7 @@ body {
 
 [data-base-ui-portal]:has(.admin-dialog-panel) > [role="presentation"].fixed {
   background-color: light-dark(#0c223e75, #050c19b3);
+  transition: opacity var(--console-open);
 }
 
 .admin-dialog-panel {
@@ -622,8 +670,10 @@ body {
   max-width: calc(100% - 1rem) !important;
   max-height: calc(100dvh - 2rem);
   box-shadow: var(--shadow-dialog);
+  /* Kumo sets both properties inline. Keep its centering translate fixed. */
+  transition-property: opacity, scale, transform !important;
   transition-timing-function: var(--ease-out) !important;
-  transition-duration: 200ms;
+  transition-duration: 180ms;
   flex-direction: column;
   overflow: hidden;
 }
@@ -655,11 +705,13 @@ body {
 }
 
 .admin-dialog-panel:is([data-starting-style], [data-ending-style]) {
-  scale: 0.97;
+  scale: 0.985;
+  transform: translateY(.375rem);
 }
 
-.admin-dialog-panel[data-ending-style] {
-  transition-duration: 150ms;
+.admin-dialog-panel[data-ending-style],
+[data-base-ui-portal]:has(.admin-dialog-panel) > [role="presentation"].fixed[data-ending-style] {
+  transition-duration: 125ms;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -675,8 +727,14 @@ body {
   }
 }
 
-:root[data-keyboard] :is(.admin-dialog-panel, .admin-mobile-nav, .admin-mobile-backdrop, [role="tablist"] *, nav svg) {
+:root[data-keyboard] :is(.admin-dialog-panel, .admin-mobile-nav, .admin-mobile-backdrop,
+    [role="tablist"] *, nav svg, [data-base-ui-portal]:has(.admin-dialog-panel) > [role="presentation"].fixed) {
   transition-duration: 0s !important;
+}
+
+:root[data-keyboard] .admin-dialog-panel {
+  transform: none;
+  scale: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -684,13 +742,18 @@ body {
     scroll-behavior: auto !important;
   }
 
-  :is(.admin-mobile-nav, .admin-mobile-backdrop, [role="tablist"] *, nav svg) {
+  :is(.admin-mobile-nav, .admin-mobile-backdrop, [role="tablist"] *, nav svg,
+      .admin-shell button, [data-base-ui-portal] > [role="presentation"].fixed) {
     transition-duration: 0s !important;
   }
 
   :is([role="dialog"], [role="alertdialog"]):not(.admin-mobile-nav) {
     scale: 1 !important;
-    transition: opacity 80ms linear !important;
+    transition-duration: 0s !important;
+  }
+
+  .admin-dialog-panel {
+    transform: none;
   }
 }
 

@@ -90,7 +90,6 @@
   padding: .875rem 1rem;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-  transition: border-color .15s, box-shadow .15s;
 }
 
 .ops-metric:hover {
@@ -149,7 +148,10 @@
   background-color: white;
   border-radius: 100%;
   content: "";
-  transition: translate .15s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-keyboard]) .ops-switch span { transition: background-color var(--console-quick); }
+  :root:not([data-keyboard]) .ops-switch span::before { transition: translate var(--console-open); }
 }
 .ops-switch[aria-checked="true"] span { background-color: var(--color-kumo-brand); }
 .ops-switch[aria-checked="true"] span::before { translate: .75rem; }
@@ -294,9 +296,6 @@
   .ops-metric .ops-arrow { display: none; }
   .ops-metric strong { width: 100%; }
   .ops-feed-switch button, .ops-switch, .ops-link, .fleet-jump { min-height: 2.75rem; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ops-metric, .ops-switch span::before { transition: none; }
 }
 @media (forced-colors: active) {
   .ops-switch span { border: 1px solid ButtonText; }

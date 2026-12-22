@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { cn } from "@cloudflare/kumo/utils";
+import { useViewEntrance } from "../lib/useViewEntrance";
 import {
   SquaresFour,
   ClockCounterClockwise,
@@ -255,6 +256,18 @@ function MessageShortcut() {
         </span>
       )}
     </Link>
+  );
+}
+
+// A lazy route starts its entrance after Suspense resolves, not while the
+// loading message is on screen. Never remount forms to replay motion.
+function WorkspacePage({ isAdmin }: { isAdmin: boolean }) {
+  const { pathname } = useLocation();
+  const page = useViewEntrance(pathname, true);
+  return (
+    <div ref={page} className="admin-page min-w-0">
+      <Outlet context={isAdmin} />
+    </div>
   );
 }
 
@@ -546,7 +559,7 @@ export function AppShell({
                   </button>
                 )}
                 {expanded && (
-                  <div id={`nav-${section.key}`}>
+                  <div id={`nav-${section.key}`} className={!navCompact && section.key !== "workspace" ? "nav-links" : undefined}>
                     {section.items.map((item) => (
                       <NavLink
                         key={item.to}
@@ -691,13 +704,11 @@ export function AppShell({
                 }
               />
             )}
-            <div className="admin-page min-w-0">
-              <Suspense fallback={
-                <div role="status" className="py-6 text-center text-sm text-kumo-subtle">{t("loading")}</div>
-              }>
-                <Outlet context={isAdmin} />
-              </Suspense>
-            </div>
+            <Suspense fallback={
+              <div role="status" className="py-6 text-center text-sm text-kumo-subtle">{t("loading")}</div>
+            }>
+              <WorkspacePage isAdmin={isAdmin} />
+            </Suspense>
           </div>
         </main>
       </div>

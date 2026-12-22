@@ -50,6 +50,7 @@ import { editFilter, linkedFilters, validDeploymentTokenId } from "./linkedFilte
 import { FleetManagement, inventoryColumns, inventoryFilters, matchesOwner, sortInventory } from "./FleetManagement";
 import { fleetLabels } from "./fleetLabels";
 import { InventoryCards } from "./InventoryCards";
+import { useViewEntrance } from "../lib/useViewEntrance";
 
 interface ListResult {
   list: Record<string, unknown>[];
@@ -176,6 +177,7 @@ export function ResourcePage({
   const layout = managed ? inventoryLayout(watchAccount) : null;
   const [deviceView, setDeviceView] = useState<FleetMode>(() =>
     initialDeviceMode(cfg.name, searchParams.get("view"), Boolean(watch), layout?.read()));
+  const devicePanel = useViewEntrance(deviceView);
   const fleetKey = cfg.name === "peers" && watch ? fleetStorageKey(watchAccount, accessScope) : null;
   const [appliedView, setAppliedView] = useState(0);
   const showCards = managed && deviceView === "cards";
@@ -472,7 +474,7 @@ export function ResourcePage({
         </div>
       )}
 
-      <div className={showCards && rows.length ? undefined : "admin-surface overflow-hidden rounded-xl border border-kumo-line"}>
+      <div ref={devicePanel} className={showCards && rows.length ? undefined : "admin-surface overflow-hidden rounded-xl border border-kumo-line"}>
         {showCards ? (
           rows.length > 0 && <InventoryCards rows={rows} zone={displayTimeZone} filter={filterInventory}
             checkbox={move?.checkbox} actions={showActions ? rowActions : undefined} />

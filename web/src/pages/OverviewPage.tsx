@@ -9,6 +9,7 @@ import {
   FolderOpen, MonitorPlay, PlugsConnected, Plus, ShareNetwork, SignIn, Users, X,
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
+import { useViewEntrance } from "../lib/useViewEntrance";
 import { ActivityTrend, type DailyActivity } from "../components/ActivityTrend";
 import { ClientBundleDownloads } from "../components/ClientBundleDownloads";
 import { ConnectionAuditDuration } from "../components/ConnectionAuditDetails";
@@ -281,6 +282,7 @@ function Platforms({ data }: { data: Overview }) {
 function RecentActivity({ data, timeZone }: { data: Overview; timeZone: string }) {
   const { t } = useTranslation();
   const [login, setLogin] = useState(false);
+  const recent = useViewEntrance(login);
   return (
     <section className="admin-surface min-w-0 border border-kumo-line p-4 sm:p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -290,8 +292,10 @@ function RecentActivity({ data, timeZone }: { data: Overview; timeZone: string }
         </div>
         <Link className="ops-link" to={login ? "/login_log" : "/audit_conn"}>{t("opsAll")}<ArrowRight size={14} aria-hidden /></Link>
       </div>
-      {login ? <RecentLoginTable rows={data.recent_logins} timeZone={timeZone} />
-        : <RecentConnectionTable rows={data.recent_connections} timeZone={timeZone} />}
+      <div ref={recent} className="min-w-0">
+        {login ? <RecentLoginTable rows={data.recent_logins} timeZone={timeZone} />
+          : <RecentConnectionTable rows={data.recent_connections} timeZone={timeZone} />}
+      </div>
     </section>
   );
 }
