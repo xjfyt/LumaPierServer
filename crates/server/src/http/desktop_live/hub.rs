@@ -52,6 +52,7 @@ pub(super) enum Packet {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Extensions {
     pub avc: bool,
+    pub avc_recovery: bool,
     pub tailnet: bool,
     pub feedback: bool,
 }
@@ -136,6 +137,7 @@ struct Stream {
     host_sent: bool,
     tailnet: bool,
     avc: bool,
+    avc_recovery: Option<Rate>,
     feedback: Option<Rate>,
     relayed: bool,
     video: VideoMode,
@@ -165,6 +167,9 @@ impl Stream {
                     && (5..=60).contains(fps)
                     && (*mbps == 0 || (self.video == VideoMode::Atlas && *mbps <= 100))
                     && self.profiles.allow(16)
+            }
+            Command::AvcRefresh { .. } => {
+                viewer && self.avc && self.avc_recovery.as_mut().is_some_and(|r| r.allow(1))
             }
             Command::AvcStop { .. } if viewer && self.avc => {
                 // A decoder fault disables AVC for this grant only. Dropping
@@ -448,12 +453,15 @@ impl Hub {
             return;
         };
         let same = host.owner == owner;
+        let avc = extensions.avc && host.extensions.avc;
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
             catalog: caller_catalog && host.catalog,
             video: caller_video.min(host.video),
             tailnet: same && extensions.tailnet && host.extensions.tailnet,
-            avc: extensions.avc && host.extensions.avc,
+            avc,
+            avc_recovery: (avc && extensions.avc_recovery && host.extensions.avc_recovery)
+                .then(Rate::default),
             feedback: (extensions.feedback && host.extensions.feedback).then(Rate::default),
             ..Stream::default()
         });
@@ -521,6 +529,9 @@ impl Hub {
                     if stream.avc {
                         started["avc"] = json!(true);
                     }
+                    if stream.avc_recovery.is_some() {
+                        started["avc_recovery"] = json!(true);
+                    }
                     if stream.feedback.is_some() {
                         started["feedback"] = json!(true);
                     }
@@ -565,6 +576,7 @@ impl Hub {
             | Command::App { ref sid, .. }
             | Command::AppResult { ref sid, .. }
             | Command::FrameAck { ref sid, .. }
+            | Command::AvcRefresh { ref sid }
             | Command::AvcStop { ref sid }
             | Command::Feedback { ref sid, .. }
             | Command::Probe { ref sid, .. }

@@ -95,6 +95,9 @@ pub(super) enum Command {
         #[serde(default, skip_serializing_if = "automatic_bandwidth")]
         mbps: u16,
     },
+    AvcRefresh {
+        sid: String,
+    },
     AvcStop {
         sid: String,
     },

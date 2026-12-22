@@ -13,8 +13,12 @@ fn avc(sid: &Value, seq: u32, key: bool) -> Vec<u8> {
 }
 
 fn setup(viewer: bool, host: bool, same: bool) -> (Hub, Desk, Desk, Value) {
+    negotiation((viewer, false), (host, false), same)
+}
+
+fn negotiation(viewer: (bool, bool), host: (bool, bool), same: bool) -> (Hub, Desk, Desk, Value) {
     let mut h = Hub::default();
-    let mut join = |id, owner, avc| {
+    let mut join = |id, owner, (avc, avc_recovery)| {
         Desk::extended(
             &mut h,
             id,
@@ -24,6 +28,7 @@ fn setup(viewer: bool, host: bool, same: bool) -> (Hub, Desk, Desk, Value) {
             VideoMode::Full,
             Extensions {
                 avc,
+                avc_recovery,
                 ..Default::default()
             },
         )
@@ -38,7 +43,10 @@ fn setup(viewer: bool, host: bool, same: bool) -> (Hub, Desk, Desk, Value) {
     assert!(a.1.is_empty() && b.1.is_empty());
     b.send(&mut h, json!({"type":"accept","sid":sid}));
     let mut started = json!({"type":"started","sid":sid,"v":2,"same":same});
-    if viewer && host {
+    if viewer.0 && host.0 {
+        if viewer.1 && host.1 {
+            started["avc_recovery"] = json!(true);
+        }
         started["avc"] = json!(true);
     }
     assert_eq!(a.recv(), started);
@@ -60,7 +68,14 @@ fn avc_requires_exactly_one_header_and_both_peers_on_v2() {
     assert!(!transport_extensions(&headers).avc);
     headers.insert("x-lumapier-desktop", "2".parse().unwrap());
     assert!(transport_extensions(&headers).avc);
+    let recovery = "x-lumapier-avc-recovery";
+    headers.insert(recovery, "1".parse().unwrap());
+    assert!(transport_extensions(&headers).avc_recovery);
+    headers.append(recovery, "1".parse().unwrap());
+    assert!(!transport_extensions(&headers).avc_recovery);
+    headers.insert(recovery, "1".parse().unwrap());
     headers.append(avc_header, "1".parse().unwrap());
+    assert!(!transport_extensions(&headers).avc_recovery);
     assert!(!transport_extensions(&headers).avc);
     headers.insert(avc_header, "2".parse().unwrap());
     assert!(!transport_extensions(&headers).avc);
@@ -69,6 +84,66 @@ fn avc_requires_exactly_one_header_and_both_peers_on_v2() {
         a.send(&mut h, json!({"type":"avc_stop","sid":sid}));
         assert!(h.frame(&b.0, avc(&sid, 1, true)));
         assert!(a.1.is_empty() && b.1.is_empty());
+    }
+}
+
+#[test]
+fn refresh_needs_both_extensions_and_an_active_viewer() {
+    let both = (true, true);
+    for old in [(false, true), (true, false)] {
+        for (viewer, host) in [(both, old), (old, both)] {
+            let (mut h, a, b, sid) = negotiation(viewer, host, true);
+            a.send(&mut h, json!({"type":"avc_refresh","sid":sid}));
+            assert!(a.1.is_empty() && b.1.is_empty());
+        }
+    }
+    for same in [true, false] {
+        let (mut h, mut a, mut b, sid) = negotiation(both, both, same);
+        let refresh = json!({"type":"avc_refresh","sid":sid});
+        b.send(&mut h, refresh.clone());
+        a.send(&mut h, json!({"type":"avc_refresh","sid":"stale"}));
+        assert!(a.1.is_empty() && b.1.is_empty());
+        // Overflow the four slots, then drain a frame. A gap after the
+        // retained prefix must be repairable with an independent picture.
+        for n in 1..=5 {
+            assert!(h.frame(&b.0, avc(&sid, n, n == 1)));
+        }
+        assert_eq!(
+            next(&mut h, &mut a),
+            Some(Message::Binary(avc(&sid, 1, true)))
+        );
+        assert!(h.frame(&b.0, avc(&sid, 6, false)));
+        for n in [2, 3, 4, 6] {
+            assert_eq!(
+                next(&mut h, &mut a),
+                Some(Message::Binary(avc(&sid, n, false)))
+            );
+        }
+        for _ in 0..2 {
+            a.send(&mut h, refresh.clone());
+        }
+        assert_eq!(b.recv(), refresh);
+        assert!(b.1.is_empty());
+        assert!(h.frame(&b.0, avc(&sid, 7, false)));
+        assert!(h.frame(&b.0, avc(&sid, 8, true)));
+        assert_eq!(
+            next(&mut h, &mut a),
+            Some(Message::Binary(avc(&sid, 8, true)))
+        );
+        let stream = h
+            .pairs
+            .get_mut(sid.as_str().unwrap())
+            .unwrap()
+            .stream
+            .as_mut()
+            .unwrap();
+        stream.avc_recovery.as_mut().unwrap().start = Some(Instant::now() - Duration::from_secs(1));
+        a.send(&mut h, refresh.clone());
+        assert_eq!(b.recv(), refresh);
+        a.send(&mut h, json!({"type":"avc_stop", "sid":sid}));
+        assert_eq!(b.recv()["type"], "avc_stop");
+        a.send(&mut h, refresh);
+        assert!(b.1.is_empty());
     }
 }
 

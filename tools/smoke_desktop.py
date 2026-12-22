@@ -157,6 +157,7 @@ class Desktop:
             headers["X-LumaPier-Feedback"] = "1"
         if self.avc:
             headers["X-LumaPier-AVC"] = "1"
+            headers["X-LumaPier-AVC-Recovery"] = "1"
         if self.atlas:
             headers["X-LumaPier-Atlas"] = "1"
         return connect(
@@ -255,6 +256,8 @@ def accept(viewer, host, sid, *, same=True):
             atlas = viewer.regions and host.regions and viewer.atlas and host.atlas
             check(msg.get("avc") is (True if viewer.avc and host.avc else None),
                   "AVC negotiation mismatch")
+            check(msg.get("avc_recovery") is (True if viewer.avc and host.avc else None),
+                  "AVC recovery negotiation mismatch")
             check(msg.get("atlas") is (True if atlas else None), "Atlas negotiation mismatch")
             check(msg.get("tailnet") is (True if same and viewer.tailnet and host.tailnet else None),
                   "Tailnet negotiation mismatch")
@@ -285,6 +288,7 @@ def check_avc(viewer, host, sid):
                 + struct.pack(">IB4H", seq, int(seq == 1), 1920, 1080, 1920, 1080)
                 + b"\x00\x00\x00\x01" + (b"\x65" if seq == 1 else b"\x41"))
 
+    host.send("avc_refresh", sid=sid)
     host.send("avc_stop", sid=sid)
     viewer.ws.send(packet(1))
     host.barrier()
@@ -293,15 +297,20 @@ def check_avc(viewer, host, sid):
         host.ws.send(packet(seq))
     for seq in [1, 2, 3]:
         check(viewer.ws.recv(timeout=5) == packet(seq), "AVC burst arrived out of order")
+    viewer.send("avc_refresh", sid=sid)
+    host.expect("avc_refresh", sid=sid)
+    host.ws.send(packet(1))
+    check(viewer.ws.recv(timeout=5) == packet(1), "AVC independent frame lost after refresh")
     viewer.send("avc_stop", sid=sid)
     host.expect("avc_stop", sid=sid)
     viewer.send("avc_stop", sid=sid)
+    viewer.send("avc_refresh", sid=sid)
     viewer.barrier()
     host.ws.send(packet(4))
     host.barrier()
     viewer.barrier()
     frame(viewer, host, sid)
-    print("PASS  AVC relay order, viewer-only stop, delayed frame rejection and JPEG recovery", flush=True)
+    print("PASS  AVC relay order, viewer-only refresh and stop, delayed frame rejection and JPEG recovery", flush=True)
 
 
 def check_stream(viewer, host, sid, *, same=True):
