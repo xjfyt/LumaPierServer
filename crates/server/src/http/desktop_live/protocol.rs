@@ -92,6 +92,8 @@ pub(super) enum Command {
         quality: u8,
         fps: u8,
         auto: bool,
+        #[serde(default, skip_serializing_if = "automatic_bandwidth")]
+        mbps: u16,
     },
     FrameAck {
         sid: String,
@@ -165,12 +167,28 @@ pub(super) enum Command {
     },
 }
 
+fn automatic_bandwidth(mbps: &u16) -> bool {
+    *mbps == 0
+}
+
+// Each level includes every lower level. The minimum of two advertised
+// levels is the only format supported by both ends.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum VideoMode {
+    #[default]
+    Full,
+    Regions,
+    Atlas,
+}
+
 // The sender reports the base ID in JPEG APP15. The relay never decodes
-// the JPEG and only inspects the fixed prefix and envelope. A region is
-// always self-contained relative to the last acknowledged full image.
+// the JPEG. Each update only references the last acknowledged full image.
 pub(super) enum Video {
     Full,
-    Region(std::num::NonZeroU32),
+    Patch {
+        mode: VideoMode,
+        base: std::num::NonZeroU32,
+    },
 }
 
 impl Video {
@@ -178,16 +196,62 @@ impl Video {
         fn jpeg(bytes: &[u8]) -> bool {
             bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9])
         }
+        fn word(data: &[u8], i: usize) -> u32 {
+            u16::from_be_bytes([data[i], data[i + 1]]).into()
+        }
+        fn rect(data: &[u8]) -> Option<(u32, u32)> {
+            let (x, y, w, h) = (word(data, 0), word(data, 2), word(data, 4), word(data, 6));
+            (w > 0 && h > 0 && x + w <= 3840 && y + h <= 2160).then_some((w, h))
+        }
         if jpeg(payload) {
             return Some(Self::Full);
         }
-        let header = payload.strip_prefix(b"LPR1")?;
-        let (header, image) = header.split_at_checked(12)?;
-        let base = std::num::NonZeroU32::new(u32::from_be_bytes(header[..4].try_into().ok()?))?;
-        let word = |i| u16::from_be_bytes([header[i], header[i + 1]]);
-        let (x, y, w, h) = (word(4), word(6), word(8), word(10));
-        (w != 0 && h != 0 && x.checked_add(w)? <= 3840 && y.checked_add(h)? <= 2160 && jpeg(image))
-            .then_some(Self::Region(base))
+        let (prefix, body) = payload.split_at_checked(8)?;
+        let base = std::num::NonZeroU32::new(u32::from_be_bytes(prefix[4..].try_into().ok()?))?;
+        let (mode, image) = match &prefix[..4] {
+            b"LPR1" => {
+                let (header, image) = body.split_at_checked(8)?;
+                rect(header)?;
+                (VideoMode::Regions, image)
+            }
+            b"LPA1" | b"LPS1" => {
+                // A scroll update first reuses an unchanged block from the
+                // acknowledged image, then applies at least one JPEG tile.
+                let (min_count, body) = if &prefix[..4] == b"LPS1" {
+                    let (copy, rest) = body.split_at_checked(12)?;
+                    let (w, h) = rect(copy)?;
+                    let (sx, sy) = (word(copy, 8), word(copy, 10));
+                    if sx != word(copy, 0) || sy == word(copy, 2) || sx + w > 3840 || sy + h > 2160
+                    {
+                        return None;
+                    }
+                    (1, rest)
+                } else {
+                    (2, body)
+                };
+                let (header, body) = body.split_at_checked(5)?;
+                let (width, height, count) =
+                    (word(header, 0), word(header, 2), usize::from(header[4]));
+                if !(1..=3840).contains(&width)
+                    || !(1..=2160).contains(&height)
+                    || !(min_count..=32).contains(&count)
+                {
+                    return None;
+                }
+                let (entries, image) = body.split_at_checked(count * 12)?;
+                let mut remaining = width * height;
+                for entry in entries.chunks_exact(12) {
+                    let (w, h) = rect(entry)?;
+                    if word(entry, 8) + w > width || word(entry, 10) + h > height {
+                        return None;
+                    }
+                    remaining = remaining.checked_sub(w * h)?;
+                }
+                (VideoMode::Atlas, image)
+            }
+            _ => return None,
+        };
+        jpeg(image).then_some(Self::Patch { mode, base })
     }
 }
 

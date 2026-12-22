@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "atlas_tests.rs"]
+mod atlas_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
 #[path = "regions_tests.rs"]
@@ -19,15 +21,15 @@ impl Desk {
     }
 
     fn negotiated(hub: &mut Hub, id: &str, owner: i32, v2: bool, catalog: bool) -> Self {
-        Self::with_regions(hub, id, owner, v2, catalog, false)
+        Self::with_video(hub, id, owner, v2, catalog, VideoMode::Full)
     }
-    fn with_regions(
+    fn with_video(
         hub: &mut Hub,
         id: &str,
         owner: i32,
         v2: bool,
         catalog: bool,
-        regions: bool,
+        video: VideoMode,
     ) -> Self {
         let (link, rx) = hub
             .join(
@@ -39,7 +41,7 @@ impl Desk {
                 },
                 v2,
                 catalog,
-                regions,
+                video,
             )
             .unwrap();
         let mut desk = Desk(link, rx);
@@ -157,7 +159,7 @@ fn replacement_invalidates_old_socket_and_ends_active_session() {
             },
             false,
             false,
-            false
+            VideoMode::Full
         )
         .is_none());
     assert!(h.active(sid.as_str().unwrap()).is_some());

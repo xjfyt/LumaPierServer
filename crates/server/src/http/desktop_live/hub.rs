@@ -1,6 +1,6 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
-use super::protocol::{key, valid_candidate, Command, Video};
+use super::protocol::{key, valid_candidate, Command, Video, VideoMode};
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -52,7 +52,7 @@ pub(super) enum Packet {
 struct Peer {
     v2: bool,
     catalog: bool,
-    regions: bool,
+    video: VideoMode,
     last_catalog: Option<Instant>,
     generation: Uuid,
     owner: i32,
@@ -86,10 +86,10 @@ impl Pair {
     fn accepts(&self, video: &Video) -> bool {
         match video {
             Video::Full => true,
-            Video::Region(base) => self
+            Video::Patch { mode, base } => self
                 .stream
                 .as_ref()
-                .is_some_and(|s| s.regions && s.acknowledged == Some(*base)),
+                .is_some_and(|s| s.video >= *mode && s.acknowledged == Some(*base)),
         }
     }
 }
@@ -125,7 +125,7 @@ struct Stream {
     viewer_sent: bool,
     host_sent: bool,
     relayed: bool,
-    regions: bool,
+    video: VideoMode,
     acknowledged: Option<std::num::NonZeroU32>,
     frame_acks: Rate,
     profiles: Rate,
@@ -143,16 +143,18 @@ impl Stream {
                 height,
                 quality,
                 fps,
+                mbps,
                 ..
             } => {
                 viewer
                     && matches!(height, 540 | 720 | 900 | 1080 | 1440 | 2160)
                     && (30..=95).contains(quality)
                     && (5..=60).contains(fps)
+                    && (*mbps == 0 || (self.video == VideoMode::Atlas && *mbps <= 100))
                     && self.profiles.allow(16)
             }
             Command::FrameAck { base, .. }
-                if viewer && self.regions && self.frame_acks.allow(10) =>
+                if viewer && self.video >= VideoMode::Regions && self.frame_acks.allow(10) =>
             {
                 // ACKs always use WSS even when the full image travelled over QUIC.
                 self.acknowledged = Some(*base);
@@ -216,7 +218,7 @@ impl Hub {
         identity: Identity,
         v2: bool,
         catalog: bool,
-        regions: bool,
+        video: VideoMode,
     ) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
             id, name, owner, ..
@@ -232,7 +234,7 @@ impl Hub {
             Peer {
                 v2,
                 catalog: v2 && catalog,
-                regions: v2 && regions,
+                video: if v2 { video } else { VideoMode::Full },
                 last_catalog: None,
                 generation,
                 owner,
@@ -396,7 +398,7 @@ impl Hub {
         let owner = caller.owner;
         let viewer_v2 = caller.v2;
         let caller_catalog = caller.catalog;
-        let caller_regions = caller.regions;
+        let caller_video = caller.video;
         let name = caller.name.clone();
         let Some(host) = self
             .peers
@@ -410,7 +412,7 @@ impl Hub {
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
             catalog: caller_catalog && host.catalog,
-            regions: caller_regions && host.regions,
+            video: caller_video.min(host.video),
             ..Stream::default()
         });
         if host.sid.is_some() {
@@ -466,13 +468,17 @@ impl Hub {
                 }
                 pair.accepted = true;
                 let viewer = pair.viewer.clone();
-                let started = match &pair.stream {
-                    Some(stream) if stream.regions => {
-                        json!({"type":"started","sid":sid,"v":2,"same":stream.same,"regions":true})
+                let mut started = json!({"type":"started","sid":sid});
+                if let Some(stream) = &pair.stream {
+                    started["v"] = json!(2);
+                    started["same"] = json!(stream.same);
+                    if stream.video >= VideoMode::Regions {
+                        started["regions"] = json!(true);
                     }
-                    Some(stream) => json!({"type":"started","sid":sid,"v":2,"same":stream.same}),
-                    None => json!({"type":"started","sid":sid}),
-                };
+                    if stream.video == VideoMode::Atlas {
+                        started["atlas"] = json!(true);
+                    }
+                }
                 if !self.online(&viewer) {
                     self.end(&sid, "closed");
                     return true;

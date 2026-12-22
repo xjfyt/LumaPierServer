@@ -123,6 +123,7 @@ class Desktop:
         self.modern = False
         self.catalog = False
         self.regions = False
+        self.atlas = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
         check(isinstance(restored.get("guid"), str) and restored["guid"] and
@@ -149,15 +150,18 @@ class Desktop:
             headers["X-LumaPier-Catalog"] = "1"
         if self.regions:
             headers["X-LumaPier-Regions"] = "1"
+        if self.atlas:
+            headers["X-LumaPier-Atlas"] = "1"
         return connect(
             url, additional_headers=headers,
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
-    def open(self, stack, *, modern=False, catalog=False, regions=False):
+    def open(self, stack, *, modern=False, catalog=False, regions=False, atlas=False):
         self.modern = modern
         self.catalog = catalog
         self.regions = regions
+        self.atlas = atlas
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
@@ -237,6 +241,8 @@ def accept(viewer, host, sid, *, same=True):
         if viewer.modern and host.modern:
             check(msg.get("regions") is (True if viewer.regions and host.regions else None),
                   "Region negotiation mismatch")
+            atlas = viewer.regions and host.regions and viewer.atlas and host.atlas
+            check(msg.get("atlas") is (True if atlas else None), "Atlas negotiation mismatch")
             check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
         else:
             check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
@@ -266,6 +272,15 @@ def check_stream(viewer, host, sid, *, same=True):
     host.barrier()
     viewer.send("profile", sid=sid, **PROFILE)
     host.expect("profile", sid=sid, **PROFILE)
+    viewer.send("profile", sid=sid, mbps=0, **PROFILE)
+    auto = host.expect("profile", sid=sid, **PROFILE)
+    check("mbps" not in auto, "Default bitrate changed the original settings message")
+    viewer.send("profile", sid=sid, mbps=101, **PROFILE)
+    viewer.send("profile", sid=sid, mbps=6, **PROFILE)
+    if viewer.atlas and host.atlas and viewer.regions and host.regions:
+        host.expect("profile", sid=sid, mbps=6, **PROFILE)
+    viewer.barrier()
+    host.barrier()
     viewer.send("probe", sid=sid, seq=2)
     host.expect("probe", sid=sid, seq=2)
     host.send("echo", sid=sid, seq=2)
@@ -292,9 +307,18 @@ def check_regions(viewer, host, sid):
     # Place application data after the JFIF marker of the synthetic JPEG.
     full = key + JPEG[:20] + struct.pack(">HH", 0xffef, len(metadata) + 2) + metadata + JPEG[20:]
     patch = key + b"LPR1" + struct.pack(">IHHHH", 7, 0, 0, 2, 2) + JPEG
+    atlas = (key + b"LPA1" + struct.pack(">IHHB", 7, 2, 2, 2)
+             + struct.pack(">6H", 0, 0, 1, 2, 0, 0)
+             + struct.pack(">6H", 1, 0, 1, 2, 1, 0) + JPEG)
+    # Copy row 1 to row 0 in the acknowledged image, then replace row 1.
+    scroll = (key + b"LPS1" + struct.pack(">I6H", 7, 0, 0, 2, 1, 0, 1)
+              + struct.pack(">HHB", 2, 2, 1)
+              + struct.pack(">6H", 0, 1, 2, 1, 0, 0) + JPEG)
     host.ws.send(full)
     check(viewer.ws.recv(timeout=5) == full, "Full image marker was lost")
     host.ws.send(patch)
+    host.ws.send(atlas)
+    host.ws.send(scroll)
     host.send("frame_ack", sid=sid, base=7)
     host.barrier()
     viewer.barrier()
@@ -302,12 +326,20 @@ def check_regions(viewer, host, sid):
     host.expect("frame_ack", sid=sid, base=7)
     host.ws.send(patch)
     check(viewer.ws.recv(timeout=5) == patch, "Acknowledged region not received")
+    host.ws.send(atlas)
+    check(viewer.ws.recv(timeout=5) == atlas, "Acknowledged atlas not received")
+    host.ws.send(scroll)
+    check(viewer.ws.recv(timeout=5) == scroll, "Acknowledged scroll update not received")
     viewer.send("frame_ack", sid=sid, base=8)
     host.expect("frame_ack", sid=sid, base=8)
+    host.ws.send(scroll)
+    host.ws.send(atlas)
     host.ws.send(patch)
     host.barrier()
     viewer.barrier()
     print("PASS  region negotiation, WSS frame ACK direction and stale region rejection", flush=True)
+    print("PASS  atlas negotiation, manual bitrate, acknowledged atlas and stale atlas rejection", flush=True)
+    print("PASS  acknowledged vertical scroll with one tile, stale scroll rejection", flush=True)
 
 
 def check_mixed_versions(modern, legacy):
@@ -479,7 +511,7 @@ def check_links(qa, first, second, mac, visitor):
     with ExitStack() as stack:
         for device in (first, second, mac, visitor):
             device.open(stack, modern=device is not second, catalog=device is not second,
-                        regions=device in (first, mac))
+                        regions=device is not second, atlas=device in (first, mac))
         check(all(row["online"] for row in mac.directory().values()), "Online state not propagated")
         second.call(second, failure="unavailable")
         sid = first.call(mac)

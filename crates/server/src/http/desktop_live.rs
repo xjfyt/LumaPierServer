@@ -42,6 +42,16 @@ fn supports_extension(headers: &HeaderMap, name: &'static str) -> bool {
     supports_v2(headers) && versions.next().is_some_and(|v| v == "1") && versions.next().is_none()
 }
 
+fn video_mode(headers: &HeaderMap) -> protocol::VideoMode {
+    if !supports_extension(headers, "x-lumapier-regions") {
+        protocol::VideoMode::Full
+    } else if supports_extension(headers, "x-lumapier-atlas") {
+        protocol::VideoMode::Atlas
+    } else {
+        protocol::VideoMode::Regions
+    }
+}
+
 fn supports_v2(headers: &HeaderMap) -> bool {
     let mut versions = headers.get_all("x-lumapier-desktop").iter();
     versions.next().is_some_and(|v| v == "2") && versions.next().is_none()
@@ -113,7 +123,7 @@ async fn connect(
         identity,
         supports_v2(&headers),
         supports_catalog(&headers),
-        supports_extension(&headers, "x-lumapier-regions"),
+        video_mode(&headers),
     );
     let Some((link, outbound)) = joined else {
         return if online(&id) {

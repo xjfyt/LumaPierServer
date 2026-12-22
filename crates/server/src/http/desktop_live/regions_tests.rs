@@ -1,9 +1,16 @@
 use super::*;
 
 fn session(viewer: bool, host: bool, watch: bool) -> (Hub, Desk, Desk, Value) {
+    let mode = |enabled| {
+        if enabled {
+            VideoMode::Regions
+        } else {
+            VideoMode::Full
+        }
+    };
     let mut h = Hub::default();
-    let mut a = Desk::with_regions(&mut h, "1000000001", 1, true, false, viewer);
-    let mut b = Desk::with_regions(&mut h, "1000000002", 2, true, false, host);
+    let mut a = Desk::with_video(&mut h, "1000000001", 1, true, false, mode(viewer));
+    let mut b = Desk::with_video(&mut h, "1000000002", 2, true, false, mode(host));
     a.send(&mut h, json!({"type":"call","id":b.0.id,"watch":watch}));
     let sid = a.recv()["sid"].clone();
     assert_eq!(b.recv()["sid"], sid);
