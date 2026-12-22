@@ -18,6 +18,7 @@ pub mod deployment;
 pub mod developer;
 pub(crate) mod device_activity;
 pub(crate) mod desktop_devices;
+pub(crate) mod desktop_sessions;
 pub mod device_admission;
 pub(crate) mod device_preferences;
 pub mod diagnostics;

@@ -37,6 +37,7 @@ JPEG = base64.b64decode(
     "AAAAAAAAAAD/2gAIAQEAAD8AP//Z"
 )
 MOVE = {"kind": "move", "x": 1234, "y": 4321}
+REMEMBER = "/api/desktop/remember"
 REGISTER = "/api/desktop/register"
 DEVICES = "/api/desktop/devices"
 PREFERENCE = "/api/desktop/preference"
@@ -48,8 +49,57 @@ CANDIDATE = {
 }
 
 
+def expect_unauthorized(qa, token, path="/api/user/info", body=None):
+    response = qa.http.request("GET" if body is None else "POST", qa.url + path,
+                               headers={"Authorization": "Bearer " + token},
+                               json=body, allow_redirects=False, timeout=5)
+    check(response.status_code == 401, f"Expected HTTP 401 on {path}, got {response.status_code}")
+
+
+def current_session(qa, token):
+    sessions = request(qa, "/api/login-devices", token)["data"]
+    current = [row for row in sessions if row["current"]]
+    check(len(current) == 1, "Expected exactly one current desktop login")
+    return current[0]
+
+
+def remember(qa, original):
+    before = current_session(qa, original)
+    result = request(qa, REMEMBER, original, {})
+    token = result.get("access_token")
+    check(result.get("code") == 0 and isinstance(token, str) and token and token != original,
+          "Desktop login was not rotated")
+    expect_unauthorized(qa, original)
+    after = current_session(qa, token)
+    check(before["session_id"] == after["session_id"] and
+          30 * 86400 <= after["expires_at"] - after["created_at"] <= 30 * 86400 + 120,
+          "Expected a 30-day desktop session with the same inventory ID")
+    # The saved session stays limited to the desktop, even for an administrator.
+    request(qa, REMEMBER, token, {}, status=401)
+    expect_unauthorized(qa, token, "/api/currentUser", {})
+    expect_unauthorized(qa, token, "/api/peers")
+    admin = qa.http.get(qa.url + "/api/admin/user/current", headers={"api-token": token},
+                        allow_redirects=False, timeout=5)
+    check(admin.status_code == 200 and admin.json().get("code") == 403, "Console accepted desktop login")
+    return token
+
+
+def check_temporary_logins(qa, account):
+    # A standard client and a desktop without a supported credential store
+    # retain their normal short-lived login when persistence is refused.
+    linux = qa.request("/api/login", dict(
+        account, type="account", id="lumapier-desktop:linux", uuid=str(uuid.uuid4()),
+        deviceInfo={"type": "client", "os": "Linux", "name": "linux"},
+    ))
+    for token in (linux["access_token"], qa.signin(account)):
+        request(qa, REMEMBER, token, {}, status=403)
+        check(qa.request("/api/user/info", bearer=token)["name"] == account["username"],
+              "Refused exchange disrupted a temporary login")
+        qa.request("/api/logout", {}, bearer=token)
+
+
 class Desktop:
-    def __init__(self, qa, account, platform, name, installation=None):
+    def __init__(self, qa, account, platform, name, installation=None, *, persist=False):
         self.qa = qa
         self.installation = installation or str(uuid.uuid4())
         self.name, self.platform = name, platform
@@ -58,7 +108,7 @@ class Desktop:
             deviceInfo={"type": "client", "os": platform, "name": name},
         ))
         check(login.get("access_token"), "Desktop login failed")
-        self.token = login["access_token"]
+        self.token = remember(qa, login["access_token"]) if persist else login["access_token"]
         self.modern = False
         # The desktop uses this endpoint before restoring a saved login.
         restored = qa.request("/api/user/info", bearer=self.token)
@@ -287,16 +337,13 @@ def check_links(qa, first, second, mac, visitor):
         first.send("profile", sid=sid, **PROFILE)
         first.barrier()
         mac.barrier()
-        sessions = request(qa, "/api/login-devices", mac.token)["data"]
-        session = next(row["session_id"] for row in sessions if row["current"])
+        session = current_session(qa, mac.token)["session_id"]
         path = f"/api/login-devices/{session}/revoke"
         request(qa, path, visitor.token, {}, status=404)
         request(qa, path, first.token, {})
         first.expect("ended", sid=current, reason="closed")
         request(qa, DEVICES, mac.token, status=401)
-        response = qa.http.get(qa.url + "/api/user/info", headers={"Authorization": "Bearer " + mac.token},
-                               allow_redirects=False, timeout=5)
-        check(response.status_code == 401, "Revoked login still restorable")
+        expect_unauthorized(qa, mac.token)
         check(not first.directory()[mac.id]["online"], "Revoked desktop still online")
         second.ws.close()
         deadline = time.monotonic() + 3
@@ -317,16 +364,25 @@ def verify(qa):
     qa.token = info["token"]
     check(qa.admin("backups")["database"] == "postgresql", "Expected a fresh PostgreSQL instance")
     owner_id = qa.admin("user/current")["guid"]
-    guest, _ = qa.account("visitor-" + stamp, 1)
+    guest, guest_id = qa.account("visitor-" + stamp, 1)
+    check_temporary_logins(qa, guest)
     initial = Desktop(qa, owner, "Windows", "office")
-    first = Desktop(qa, owner, "Windows", "office", initial.installation)
+    first = Desktop(qa, owner, "Windows", "office", initial.installation, persist=True)
     check(first.id == initial.id, "Re-login changed the ID")
     second = Desktop(qa, owner, "Windows", "office")
-    mac = Desktop(qa, owner, "macOS", "studio")
-    visitor = Desktop(qa, guest, "Windows", "office", first.installation)
+    mac = Desktop(qa, owner, "macOS", "studio", persist=True)
+    visitor = Desktop(qa, guest, "Windows", "office", first.installation, persist=True)
+    print("PASS  Windows and macOS remembered logins, rotation, expiration and scope", flush=True)
     check_directory(qa, owner_id, [first, second, mac], visitor)
     check_legacy(mac, first)
     check_links(qa, first, second, mac, visitor)
+    qa.request("/api/logout", {}, bearer=first.token)
+    expect_unauthorized(qa, first.token)
+    qa.admin("user/update", {"id": guest_id, "status": 2})
+    expect_unauthorized(qa, visitor.token)
+    request(qa, DEVICES, visitor.token, status=401)
+    check(first.id in second.directory(), "Signing out unexpectedly removed the installation")
+    print("PASS  sign-out and account disable invalidate saved desktop logins", flush=True)
 
 
 def main():

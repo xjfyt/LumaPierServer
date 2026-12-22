@@ -30,11 +30,11 @@ fn safe_label(value: &str) -> bool {
     })
 }
 
-// Called only after full authentication by info_by_access_token. Bind the
+// Called after authenticated native or scoped desktop login. Bind the
 // identity to that exact login. Do not accept owner, name, UUID or platform
 // fields from directory requests. The label is only for display.
-async fn identity(
-    db: &DatabaseConnection,
+pub(super) async fn identity(
+    db: &impl sea_orm::ConnectionTrait,
     account: &user::Model,
     token: &user_token::Model,
 ) -> Result<(String, String), Error> {

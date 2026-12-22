@@ -224,7 +224,43 @@ impl FromRequestParts<AppState> for RustClientUser {
             .filter(|v| !v.is_empty())
             .ok_or_else(response::unauthorized)?
             .to_string();
-        match crate::services::user::info_by_access_token(&state.db, &token).await {
+        use crate::services::desktop_sessions;
+        let lookup = if let Some(key) = desktop_sessions::key(&token) {
+            // A scoped bearer must never authenticate console, deployment,
+            // OAuth, credential or generic native APIs.
+            let path = parts
+                .extensions
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str);
+            if !matches!(
+                (parts.method.as_str(), path),
+                (
+                    "GET",
+                    Some(
+                        "/api/user/info"
+                            | "/api/desktop/devices"
+                            | "/api/desktop/live"
+                            | "/api/login-devices"
+                    )
+                ) | (
+                    "POST",
+                    Some(
+                        "/api/logout"
+                            | "/api/desktop/register"
+                            | "/api/desktop/preference"
+                            | "/api/login-devices/:id/revoke"
+                    )
+                )
+            ) || parts.headers.contains_key("api-token")
+                || parts.headers.get_all("authorization").iter().count() != 1
+            {
+                return Err(response::unauthorized());
+            }
+            desktop_sessions::authenticate(&state.db, &key).await
+        } else {
+            crate::services::user::info_by_access_token(&state.db, &token).await
+        };
+        match lookup {
             Ok(Some((user, ut))) => {
                 audit_principal(parts, user.id, ut.id);
                 if user.must_change_password
@@ -236,7 +272,10 @@ impl FromRequestParts<AppState> for RustClientUser {
                     let lang = header(parts, "Accept-Language").unwrap_or_default();
                     return Err(response::error(state.tr(&lang, "PasswordChangeRequired")));
                 }
-                Ok(RustClientUser { user, token })
+                Ok(RustClientUser {
+                    user,
+                    token: ut.token,
+                })
             }
             Ok(None) => Err(response::unauthorized()),
             Err(error) => {

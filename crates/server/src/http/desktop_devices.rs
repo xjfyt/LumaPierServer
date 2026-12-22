@@ -20,6 +20,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/desktop/remember", post(remember))
         .route("/api/desktop/register", post(register))
         .route("/api/desktop/devices", get(list))
         .route("/api/desktop/preference", post(save))
@@ -69,6 +70,17 @@ fn failure(error: devices::Error) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Register {}
+
+async fn remember(
+    State(state): State<AppState>,
+    Desktop(_, token): Desktop,
+    Json(_): Json<Register>,
+) -> Result<Json<Value>, Response> {
+    let access = crate::services::desktop_sessions::exchange(&state.db, &token)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!({"code":0,"access_token":access})))
+}
 
 async fn register(
     State(state): State<AppState>,

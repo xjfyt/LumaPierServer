@@ -5,7 +5,7 @@ mod protocol;
 
 use super::{middleware::RustClientUser, response};
 use crate::{
-    services::{desktop_devices, user},
+    services::{desktop_devices, desktop_sessions},
     state::AppState,
 };
 use axum::{
@@ -57,7 +57,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<Identity, StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let (account, login) = user::info_by_access_token(db, token)
+    let (account, login) = desktop_sessions::authenticate(db, token)
         .await
         .map_err(|_| unavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?;

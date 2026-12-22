@@ -129,7 +129,7 @@ pub async fn session_by_token(
     else {
         return Ok(None);
     };
-    if ut.expired_at <= Utc::now().timestamp() {
+    if super::desktop_sessions::scoped(ut.auth_level) || ut.expired_at <= Utc::now().timestamp() {
         return Ok(None);
     }
     let Some(u) = info_by_id(db, ut.user_id).await? else {

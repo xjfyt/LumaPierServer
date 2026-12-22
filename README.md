@@ -45,6 +45,8 @@ curl -fsS http://127.0.0.1:21114/health
 2. 客户端选择[对应平台版本](https://github.com/xjfyt/LumaPier/releases)。要通过管理台分发预配置 Windows 包，请挂载[带启动器的基础包](docs/06-build/01-build.md)。
 3. 先测试一台已获同意的设备。完成连接后，核对策略回报、连接审计、文件审计和撤权效果。
 
+**桌面版 v0.1.2**　先升级本站，再升级两端客户端。Windows 和 macOS 默认保持登录，支持续期的桌面会话在使用时自动续期，连续 30 天未使用需重新登录。管理员的管理台会话仍最多 12 小时。若使用管理台网页授权，客户端受原浏览器会话时限约束。详见[登录方式与撤销](docs/03-config/03-sign-in.md)及[Mac 被控权限](docs/11-hosts/01-support.md)。
+
 主分支的原生客户端可通过浏览器确认登录，也可选择已绑定的企业账号。管理员请先阅读[网页授权与 OIDC 接入](docs/03-config/03-sign-in.md)。浏览器远控时需要在本机切换中英文，请参阅[本机输入法用法](docs/02-getting-started/01-deploy.md)。
 
 ## 四、备份和升级

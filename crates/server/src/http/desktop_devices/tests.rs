@@ -175,3 +175,122 @@ async fn registration_requires_verified_desktop_context_and_accepts_no_id_overri
         .unwrap();
     call(&s, 1, "devices", Value::Null, 401).await;
 }
+
+// Only synthetic login records in the isolated in-memory database.
+async fn visit(s: &AppState, key: &str, method: &str, uri: &str, status: u16) -> Value {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = router::build(s.clone()).oneshot(req).await.unwrap();
+    assert_eq!(response.status().as_u16(), status, "{method} {uri}");
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn remember_replaces_the_source_and_keeps_only_desktop_permissions() {
+    use crate::services::user as sessions;
+    let s = fixture().await;
+    let grant = call(&s, 5, "remember", json!({}), 200).await;
+    let token = grant["access_token"].as_str().unwrap();
+    assert_eq!(grant["code"], 0);
+    assert_ne!(token, "fixture-5");
+    let record = user_token::Entity::find_by_id(5)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(record.token, token);
+    assert_eq!(record.user_id, 2);
+    assert!((29 * 86400..=30 * 86400).contains(&(record.expired_at - Utc::now().timestamp())));
+    for value in [token, &record.token, "fixture-5"] {
+        assert!(sessions::session_by_token(&s.db, value)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(sessions::info_by_access_token(&s.db, value)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    visit(&s, "fixture-5", "GET", "/api/user/info", 401).await;
+    visit(&s, &record.token, "GET", "/api/user/info", 401).await;
+    visit(&s, token, "POST", "/api/currentUser", 401).await;
+    visit(&s, token, "POST", "/api/desktop/remember", 401).await;
+    visit(&s, token, "POST", "/api/desktop/register", 200).await;
+    visit(&s, token, "GET", "/api/desktop/devices", 200).await;
+    let older = Utc::now() - chrono::Duration::days(5);
+    user_token::ActiveModel {
+        id: Set(5),
+        created_at: Set(Some(older.naive_utc())),
+        expired_at: Set(Utc::now().timestamp() + 600),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .unwrap();
+    visit(&s, token, "GET", "/api/user/info", 200).await;
+    let inventory = visit(&s, token, "GET", "/api/login-devices", 200).await;
+    assert_eq!(inventory["data"][0]["session_id"], 5);
+    assert!(
+        inventory["data"][0]["expires_at"].as_i64().unwrap() > Utc::now().timestamp() + 29 * 86400
+    );
+    visit(&s, token, "POST", "/api/logout", 200).await;
+    visit(&s, token, "GET", "/api/user/info", 401).await;
+}
+
+#[tokio::test]
+async fn scoped_grants_honor_client_provenance_revocation_and_factor_changes() {
+    let s = fixture().await;
+    for id in [6, 7, 8] {
+        call(&s, id, "remember", json!({}), 403).await;
+    }
+    user_token::ActiveModel {
+        id: Set(4),
+        renewable: Set(false),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .unwrap();
+    call(&s, 4, "remember", json!({}), 403).await;
+    let a = call(&s, 1, "remember", json!({}), 200).await;
+    let b = call(&s, 3, "remember", json!({}), 200).await;
+    let first = a["access_token"].as_str().unwrap();
+    let second = b["access_token"].as_str().unwrap();
+    visit(&s, first, "POST", "/api/login-devices/3/revoke", 200).await;
+    visit(&s, second, "GET", "/api/user/info", 401).await;
+    user::ActiveModel {
+        id: Set(1),
+        tfa_enabled: Set(true),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .unwrap();
+    visit(&s, first, "GET", "/api/user/info", 401).await;
+    user_token::ActiveModel {
+        id: Set(2),
+        auth_level: Set(crate::services::user::AUTH_TOTP),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .unwrap();
+    let c = call(&s, 2, "remember", json!({}), 200).await;
+    let third = c["access_token"].as_str().unwrap();
+    visit(&s, third, "GET", "/api/user/info", 200).await;
+    user::ActiveModel {
+        id: Set(1),
+        must_change_password: Set(true),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .unwrap();
+    visit(&s, third, "GET", "/api/user/info", 401).await;
+}

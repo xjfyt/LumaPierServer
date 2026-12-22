@@ -198,11 +198,18 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 | [桌面接口](../../crates/server/src/http/desktop_devices.rs) | 请求与结果 |
 | --- | --- |
+| `POST /api/desktop/remember` | Windows 和 macOS 完成可续期的原生登录后，在注册设备前提交空 JSON 对象 `{}`。返回 `code=0` 和新的 `access_token`，原令牌立即失效，`session_id` 不变 |
 | `POST /api/desktop/register` | 传空 JSON 对象。返回 `code=0` 和十位数字字符串 `id`。同账号、同安装标识重复登记保留编号，设备名和平台可更新。同名不同安装分别发号 |
 | `GET /api/desktop/devices` | 返回 `code=0`、`scope=owned`、`local_id`、`total` 和含本机的 `data`。每行有 `id`、`row_id`、`owner_guid`、`owned`、`status`、`info.device_name`、`info.os`、`online` 和 `preference`。客户端按 `local_id` 区分本机 |
 | `POST /api/desktop/preference` | 传设备 `id`、`expected_version` 和至少一个 `alias` 或 `favorite`。备注最多 128 个字符。成功返回 `code=0`、`id`、`alias`、`favorite` 和递增的 `version`。并发冲突时重新读取后核对 |
 
-[目录服务](../../crates/server/src/services/desktop_devices.rs)仅查询本人登记，管理员也不例外。编号不作为凭据。登录会话编号、旧 `peers` 和个人偏好没有转换关系。三个接口禁止缓存，请求体上限 2 KiB。登录失效时重新登录。HTTP 403 表示资格或记录归属不符，409 的 `registration_required` 表示需先登记，`preference_changed` 表示版本冲突。400 的 `invalid_preference` 表示偏好无效，503 的 `storage_unavailable` 表示存储暂不可用。
+[目录服务](../../crates/server/src/services/desktop_devices.rs)仅查询本人登记，管理员也不例外。编号不作为凭据。登录会话编号、旧 `peers` 和个人偏好没有转换关系。上述接口禁止缓存，请求体上限 2 KiB。登录失效时重新登录。HTTP 403 表示资格或记录归属不符，409 的 `registration_required` 表示需先登记，`preference_changed` 表示版本冲突。400 的 `invalid_preference` 表示偏好无效，503 的 `storage_unavailable` 表示存储暂不可用。
+
+[桌面专用会话](../../crates/server/src/services/desktop_sessions.rs)仅限使用当前账号的 `GET /api/user/info`、`POST /api/logout`、桌面登记、目录、偏好、实时通道和[登录设备查询及撤销](../03-config/03-sign-in.md)。不得再次兑换、签发其他凭据或进入管理台。数据库仅保留专用令牌的摘要。不要记录请求头、令牌或完整响应。
+
+完整且可续期的密码或 OIDC 登录可兑换。由浏览器会话授权且受其到期时间约束的 Web SSO 不能兑换。客户端收到明确不支持或无兑换资格的响应（HTTP 404、405、403）才可按原有效期继续使用原会话。兑换响应丢失时原令牌可能已经失效，需重新登录。
+
+有效期从签发或最近一次续期起算 30 天。授权请求或在线通道复查时自动续期，最多每 24 小时更新一次。撤销、过期、账号停用、要求改密或二次验证状态不匹配均会阻止继续使用。原有登录不自动转为专用会话。
 
 ### 2、实时会话
 

@@ -1,6 +1,6 @@
 //! Account sign-ins only. A desktop label is untrusted presentation data.
 //! It must never be resolved against peers, used for routing, or grant access.
-use super::user as sessions;
+use super::{desktop_sessions, user as sessions};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use entity::{login_log as log, user, user_token as token};
 use sea_orm::{
@@ -27,6 +27,7 @@ pub(crate) enum Error {
 
 #[derive(FromQueryResult)]
 struct Record {
+    auth_level: i32,
     id: i32,
     device_id: String,
     platform: String,
@@ -76,7 +77,7 @@ impl Record {
             platform: display(&self.platform, 48, ""),
             current,
             created_at,
-            expires_at: if admin {
+            expires_at: if admin && !desktop_sessions::scoped(self.auth_level) {
                 self.expired_at
                     .min(created_at + sessions::ADMIN_SESSION_SECONDS)
             } else {
@@ -92,7 +93,18 @@ impl Record {
 fn desktop(account: &user::Model, now: i64) -> Select<token::Entity> {
     use log::Column as L;
     use token::Column as T;
-    let mut query = token::Entity::find()
+    let mut ordinary = Condition::all().add(T::AuthLevel.eq(if account.tfa_enabled {
+        sessions::AUTH_TOTP
+    } else {
+        0
+    }));
+    if account.is_admin() {
+        let cutoff = DateTime::<Utc>::from_timestamp(now - sessions::ADMIN_SESSION_SECONDS, 0)
+            .unwrap_or_default()
+            .naive_utc();
+        ordinary = ordinary.add(T::CreatedAt.gt(cutoff));
+    }
+    token::Entity::find()
         .join(
             JoinType::InnerJoin,
             token::Entity::belongs_to(log::Entity)
@@ -112,26 +124,19 @@ fn desktop(account: &user::Model, now: i64) -> Select<token::Entity> {
         )
         .filter(T::CreatedAt.is_not_null())
         .filter(T::ExpiredAt.gt(now))
-        .filter(T::AuthLevel.eq(if account.tfa_enabled {
-            sessions::AUTH_TOTP
-        } else {
-            0
-        }))
+        .filter(
+            Condition::any()
+                .add(ordinary)
+                .add(T::AuthLevel.eq(desktop_sessions::level(account))),
+        )
         .select_only()
-        .columns([T::Id, T::DeviceId, T::CreatedAt, T::ExpiredAt])
+        .columns([T::Id, T::DeviceId, T::CreatedAt, T::ExpiredAt, T::AuthLevel])
         // Clearing personal sign-in history does not end a live session.
         // Keep it revocable, but do not surface deleted log metadata.
         .expr_as(
             Expr::case(L::IsDeleted.eq(0), Expr::col((log::Entity, L::Platform))).finally(""),
             "platform",
-        );
-    if account.is_admin() {
-        let cutoff = DateTime::<Utc>::from_timestamp(now - sessions::ADMIN_SESSION_SECONDS, 0)
-            .unwrap_or_default()
-            .naive_utc();
-        query = query.filter(T::CreatedAt.gt(cutoff));
-    }
-    query
+        )
 }
 
 async fn caller(
@@ -184,7 +189,7 @@ pub(crate) async fn revoke(
         .await?
         .ok_or(Error::Forbidden)?;
     let current = caller(&tx, &owner, bearer, Utc::now().timestamp()).await?;
-    sessions::lock_full_session(&tx, &owner, current.id)
+    desktop_sessions::lock_for_revoke(&tx, &owner, current.id, bearer)
         .await
         .map_err(|error| match error {
             DbErr::Custom(_) => Error::Forbidden,
