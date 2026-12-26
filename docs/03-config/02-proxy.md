@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 单机反向代理样例<br>
 > **对应代码** — [Nginx 配置样例](../../deploy/nginx.conf.example)、`deploy/compose.yaml`、`crates/server/src/http/static_files.rs`、`crates/server/src/http/observability.rs`、`tools/verify-proxy.py`<br>
 > **维护提示** — 更改域名、证书、受信网络、Web 客户端资源或端口后，重做页面、API 与三个 WebSocket 入口的验证。<br>
-> **最后验证** — 2026-12-22 核对桌面协议源码。2026-12-21 在 Windows、Nginx 1.31.11 与合成后端核对三条升级路由。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
+> **最后验证** — 2026-12-26 核对桌面协议源码。2026-12-21 在 Windows、Nginx 1.31.11 与合成后端核对三条升级路由。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
 
 ## 一、适用条件
 
@@ -39,7 +39,7 @@ LP_WS_ID=wss://desk.example.org/ws/id
 LP_WS_RELAY=wss://desk.example.org/ws/relay
 ```
 
-API 地址使用站点根地址，不带 `/api`、`/_admin/` 或内部 21114 端口。网页的两个 WSS 地址需分别填写完整路径。桌面版 v0.1.2 从登录站点推导同源的 `/api/desktop/live`，不读取网页的 WSS 配置。浏览器若已手动覆盖本地配置，请在独立浏览器资料中核对新下发值。
+API 地址使用站点根地址，不带 `/api`、`/_admin/` 或内部 21114 端口。网页的两个 WSS 地址需分别填写完整路径。桌面版 v0.1.2 和 v0.1.3 从登录站点推导同源的 `/api/desktop/live`，不读取网页的 WSS 配置。浏览器若已手动覆盖本地配置，请在独立浏览器资料中核对新下发值。
 
 ## 三、配置代理
 

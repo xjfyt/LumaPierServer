@@ -3,13 +3,13 @@
 > **状态** — CURRENT · 全新安装<br>
 > **对应代码** — `deploy/offline.sh`、`deploy/prepare.sh`、`deploy/compose.yaml`、`tools/verify-image.sh`<br>
 > **维护提示** — 更换架构、数据库、信令包、容器账号或版本标记后重新执行安装与恢复演练。<br>
-> **最后验证** — 2026-12-19
+> **最后验证** — 2026-12-26（核对版本、架构与镜像来源）
 
 ## 一、选包与准备
 
 已有部署请先看[升级和回退](../05-maintenance/01-recovery.md)。切换前结束现有会话并备份，先升服务，再分发新版被控端。
 
-联网电脑可以从[LumaPierServer预发布页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.10)直接下载对应的 `.tar.gz` 和 `.tar.gz.sha256`。另取 `BUILDINFO.json` 与 `SHA256SUMS` 核对来源及摘要。`runs.images.commit` 指向镜像构建提交，等于包内 `REVISION`。`revision` 指向发布标签，可能比镜像提交多出校验清单、发布程序和说明。请勿把 GitHub 自动生成的源码归档当作离线镜像。
+在联网电脑上打开 [LumaPierServer 发行页](https://github.com/xjfyt/LumaPierServer/releases)。使用 v0.1.3 时，选择同名正式版的 Linux 离线包 `.tar.gz` 和配套的 `.tar.gz.sha256`，确认两者的版本、架构一致。另取 `BUILDINFO.json` 与 `SHA256SUMS` 核对来源及摘要。`runs.images.commit` 指向镜像构建提交，等于包内 `REVISION`。`revision` 指向发布标签，可能比镜像提交多出校验清单、发布程序和说明。请勿把 GitHub 自动生成的源码归档当作离线镜像。
 
 复核开发版可打开 [GitHub 镜像构建](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier-images.yml)。确认源码提交、平台作业和恢复验证都通过。在运行页的 Artifacts 区下载对应目标并解开外层 ZIP。把其中的 `.tar.gz` 及同名 `.sha256` 一起带到目标机器，校验文件应来自可信渠道。
 

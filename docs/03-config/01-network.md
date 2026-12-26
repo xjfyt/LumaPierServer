@@ -1,9 +1,9 @@
 # 网络、端口和配置优先级
 
-> **状态** — CURRENT · 0.1 试用版<br>
+> **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`conf/config.yaml`、`crates/server/src/config.rs`<br>
 > **维护提示** — 增删监听、修改密钥来源、反向代理或存储后修订。<br>
-> **最后验证** — 2026-12-22（核对桌面连接路由，原部署验证为 2026-12-13）
+> **最后验证** — 2026-12-26（核对桌面连接路由，原部署验证为 2026-12-13）
 
 ## 一、端口
 
@@ -33,9 +33,11 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、三条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
 
-LumaPier 桌面版 v0.1.2 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并原样透传 `Authorization`、`X-LumaPier-Desktop` 和 `X-LumaPier-Catalog`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
+LumaPier 桌面版 v0.1.2 和 v0.1.3 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并原样透传 `Authorization`、`X-LumaPier-Desktop` 和 `X-LumaPier-Catalog`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
 
-同账号、同一私有 IPv4 子网内的桌面设备可在会话授权后通过临时 UDP 端口建立加密 QUIC 直连。无需在服务器新增公网 UDP 端口或配置路由器端口映射。若设备间存在隔离或禁止 UDP，仍可使用原有 WSS 中转。跨账号协助和与 v0.1.1 混用均走中转。
+同账号桌面设备在授权后优先尝试同一私有 IPv4 子网内的 QUIC 直连。两端为 v0.1.3 时，还能在私网 IPv4 前 16 位相同、子网间可互相路由时从两端尝试握手。跨子网还需系统路由匹配、对端临时端口不低于 49152、端间 UDP 可达且会话证书校验通过。若双方已使用 Tailscale，也可协商相应的虚拟网络路径。控制中心显示实际选中的路径。
+
+直连期间站点 WSS 仍须在线。无需在服务器新增公网 UDP 端口或设置路由器端口映射。网络隔离、UDP 不通或握手超时会回到 WSS 中转。跨账号协助和与 v0.1.1 混用均走中转。若能连接但始终收到逐张图片，请核对两端和服务端版本，以及[反向代理转发的能力声明](02-proxy.md)。
 
 ## 三、部署参数
 
