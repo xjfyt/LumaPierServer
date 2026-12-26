@@ -1,9 +1,9 @@
 # LumaPierServer 文档中心
 
-> **状态** — CURRENT · 0.1 试用版<br>
+> **状态** — CURRENT · v0.1.3 服务端与历史记录<br>
 > **对应代码** — `crates/`、`web/`、`deploy/`、`tools/`<br>
 > **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
-> **最后验证** — 2026-12-21（索引与链接）
+> **最后验证** — 2026-12-26（版本说明、发布步骤与问题排查）
 
 先读[安装与首次连接](02-getting-started/01-deploy.md)。运维从[备份恢复](05-maintenance/01-recovery.md)开始，评估能否替代现有系统请读[逐项验收](08-progress/01-acceptance.md)。
 
@@ -17,9 +17,9 @@
 | 03 配置 | [端口、网络与配置优先级](03-config/01-network.md) · [同机 Nginx 接入 HTTPS 和 WSS](03-config/02-proxy.md) · [客户端网页授权与企业单点登录](03-config/03-sign-in.md) |
 | 04 功能模块 | [用户、权限、设备、策略和审计](04-modules/01-console.md) · [个人设备偏好与旧数据迁移](04-modules/02-device-preferences.md) |
 | 05 维护 | [日常巡检与容量管理](05-maintenance/02-operations.md) · [升级、备份、恢复和排障](05-maintenance/01-recovery.md) |
-| 06 构建 | [从源码构建和配置 Windows 预置包](06-build/01-build.md) |
+| 06 构建 | [源码构建、Windows 预置包与版本发布](06-build/01-build.md) |
 | 07 借鉴 | [项目来源与选型记录](07-inspired/00-overview.md) |
-| 08 进度 | [主分支回归范围](08-progress/05-current.md) · [beta.11 下载与升级](08-progress/07-beta11.md) · [beta.10 历史说明](08-progress/06-beta10.md) · [beta.9 历史说明](08-progress/04-beta9.md) · [功能验收和限制](08-progress/01-acceptance.md) · [前期回归清单](08-progress/03-regression.md) · [首轮变更](08-progress/02-changes.md) |
+| 08 进度 | [v0.1.3 下载、升级与已知问题](08-progress/08-release-013.md) · [主分支回归范围](08-progress/05-current.md) · [beta.11 历史说明](08-progress/07-beta11.md) · [beta.10 历史说明](08-progress/06-beta10.md) · [beta.9 历史说明](08-progress/04-beta9.md) · [功能验收和限制](08-progress/01-acceptance.md) · [前期回归清单](08-progress/03-regression.md) · [首轮变更](08-progress/02-changes.md) |
 | 09 历史归档 | [实施计划、接口清单、版本对照和验证设计](09-archive/00-overview.md) |
 | 10 接口 | [桌面目录与实时协助、客户端、官方脚本和后台 API](10-developer-api/01-contract.md) |
 | 11 运行平台 | [各平台验证状态](11-hosts/01-support.md) |
@@ -39,7 +39,7 @@
 ## 三、如何查阅历史资料
 
 - [立项快照](09-archive/00-overview.md)中的候选版本、静态接口差距和空仓状态仅反映调研当天的情况。当前能力和限制见[逐项验收](08-progress/01-acceptance.md)。
-- `docs/releases/` 记录上游版本，`docs/superpowers/` 保存原项目的设计和开发计划。两者沿用原文与原目录。LumaPier 的本轮变化和升级步骤见[beta.11 预发行说明](08-progress/07-beta11.md)，实际可下载的版本以[发布页](https://github.com/xjfyt/LumaPierServer/releases)为准。
+- `docs/releases/` 记录上游版本，`docs/superpowers/` 保存原项目的设计和开发计划。两者沿用原文与原目录。LumaPier 的本轮变化和升级步骤见[v0.1.3 正式版说明](08-progress/08-release-013.md)，实际可下载的版本以[发布页](https://github.com/xjfyt/LumaPierServer/releases)为准。
 - 旧审查记录和英文契约用于追溯。对接当前版本先读[接口调用约定](10-developer-api/01-contract.md)，再核对对应的实现和公开验收记录。
 
 [界面图和采集说明](assets/README.md)均使用合成数据，图中地址、名称和统计量仅用于解释交互。

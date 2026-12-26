@@ -1,15 +1,15 @@
 # 组件和版本
 
-> **状态** — CURRENT · 0.1 试用版<br>
+> **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — `deploy/compose.yaml`、`deploy/start.sh`、`crates/server/src/http/router.rs`、[会话限制](../../crates/server/src/services/device_admission.rs)、[启动迁移](../../crates/server/src/bootstrap.rs)<br>
 > **维护提示** — 更新母版、协议边界、存储或运行平台后修订。<br>
-> **最后验证** — 2026-12-22（核对桌面接口和迁移，历史验收按原日期）
+> **最后验证** — 2026-12-26（核对配套版本、桌面接口和迁移，历史验收按原日期）
 
 ## 一、运行关系
 
 | 层 | 当前组件 | 边界 |
 | --- | --- | --- |
-| LumaPier 桌面版 v0.1.2 | [设备目录](../../crates/server/src/http/desktop_devices.rs)和[实时通道](../../crates/server/src/http/desktop_live.rs) | API 进程为登录实例分配 ID，按账号返回目录。被控端接受后，同账号可协商局域网直连，也可由同一进程中转。 |
+| LumaPier 桌面版 v0.1.3 | [设备目录](../../crates/server/src/http/desktop_devices.rs)和[实时通道](../../crates/server/src/http/desktop_live.rs) | API 进程为登录实例分配 ID，按账号返回目录。被控端接受后，同账号可协商局域网直连，也可由同一进程中转。 |
 | Windows 接入 | [LumaPier 启动器 0.1.0](https://github.com/xjfyt/LumaPier/tree/c3f89577cc156f8d19ea1b1106b8aeb63cd12c68/tools/lumapier-windows) 配套 RustDesk 1.5.5 | 启动器检查公钥、管理接口和运行文件，提供网页入口和本地诊断。远程会话由原版 RustDesk 建立。 |
 | 多平台源码包 | [Windows、macOS、Linux、Android 和 iOS 构建说明](https://github.com/xjfyt/LumaPier/blob/master/docs/06-build/02-source.md) | 按系统、架构选包。管理台预配下载只接受带 LumaPier 启动器的基础包。 |
 | 管理台 | React、Kumo、TypeScript 和 Rust Axum | 管理员通过 `/_admin/` 管理身份、授权和日志，客户端走 `/api/`。 |
@@ -20,7 +20,7 @@
 
 ## 二、一次连接
 
-[桌面协议](../10-developer-api/01-contract.md)通过 WSS 保持授权。站点和两端均支持 v2 时，同账号设备优先尝试在同一私有 IPv4 子网内建立加密 QUIC 连接。直连不可用、跨账号或与 v0.1.1 混用时通过 WSS 中转，服务端可见中转内容。快速启动通过 WSS 请求同账号目标电脑已授权的应用目录。服务端只转发目录，授权记录和应用路径保留在目标电脑。应用启动还需进入控制会话并重新检查授权。文件和电源请求走独立的 WSS 消息，两端空闲且目标用户手动同意后才可继续。
+[桌面协议](../10-developer-api/01-contract.md)通过 WSS 保持授权。站点和两端均支持 v2 时，同账号设备优先尝试在同一私有 IPv4 子网内建立加密 QUIC 连接。两端为 v0.1.3 时还可尝试[受限的跨子网和 Tailscale 路径](../03-config/01-network.md)。直连不可用、跨账号或与 v0.1.1 混用时通过 WSS 中转，服务端可见中转内容。快速启动通过 WSS 请求同账号目标电脑已授权的应用目录。服务端只转发目录，授权记录和应用路径保留在目标电脑。应用启动还需进入控制会话并重新检查授权。文件和电源请求走独立的 WSS 消息，两端空闲且目标用户手动同意后才可继续。
 
 以下流程和第三节的控制角色适用于使用 hbbs 的设备。
 

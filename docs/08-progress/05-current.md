@@ -168,7 +168,7 @@
 
 ## 九、2026-12-19 管理台巡检与界面
 
-按[实施计划](../09-archive/plans/2026-12-19-operations-console.md)在主分支完成。操作见[管理台指南](../04-modules/01-console.md)，字段与兼容约定见[接口说明](../10-developer-api/01-contract.md)。本轮不改变客户端协议，不新增数据库迁移。管理台与服务端应一起构建和回退，尚未发布。
+按[实施计划](../09-archive/plans/2026-12-19-operations-console.md)在主分支完成。操作见[管理台指南](../04-modules/01-console.md)，字段与兼容约定见[接口说明](../10-developer-api/01-contract.md)。本轮不改变客户端协议，不新增数据库迁移。管理台与服务端应一起构建和回退。巡检功能已包含在 [beta.10](06-beta10.md) 中。
 
 ### 1、变更与复核范围
 
@@ -304,10 +304,21 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 
 **可重复验证**　从仓库根目录运行 `cargo test --locked -p rustdesk-console --bin rustdesk-console desktop_live -- --nocapture`。[传输回归](../../crates/server/src/http/desktop_live/transport_io_tests.rs)在两个服务端任务之间传递按实测大小构造的合成消息。6 帧共 142842 字节，9 帧共 140958 字节。仅重用消息大小，不包含真实画面。单批送达且接收任务可运行时，改前两组只转出前 4 帧，改后均按序到达。持续阻塞下行时仍只保留 4 帧。分批每次最多传入 4 帧时前后都能按序到达。[队列回归](../../crates/server/src/http/desktop_live/avc_tests.rs)另覆盖超时后不重复等待、出队、停用、撤销和授权过期。
 
-**范围**　Windows 下 `pnpm --dir web install --frozen-lockfile`、管理台测试 243 项和前端构建通过。`cargo build --locked --offline -p rustdesk-console --bin rustdesk-console` 通过。`cargo test --workspace --locked --offline` 通过 527 项，包括桌面实时通道 43 项。未运行的三项各依赖已验收的 Windows 发行附件、MariaDB、OpenLDAP。未发布或变更生产站点。
+**范围**　Windows 下 `pnpm --dir web install --frozen-lockfile`、管理台测试 243 项和前端构建通过。`cargo build --locked --offline -p rustdesk-console --bin rustdesk-console` 通过。`cargo test --workspace --locked --offline` 通过 527 项，包括桌面实时通道 43 项。未运行的三项各依赖已验收的 Windows 发行附件、MariaDB、OpenLDAP。该轮为本地开发验证，未变更生产站点。
 
 **双机验证**　在同一对 Windows 电脑上，给独立站点的被控端上行安排 3 次、9 次短时积压，再将积压的字节按序一次写出。两组均使用相同的内存解码主控。旧站点的 3543 个编码结果中有 59 张预测帧未在主控收到，其中 51 张之后紧接着另一张依赖帧。新版站点配合新版被控端，3687 张中少 2 张，之后都直接接独立关键帧。主控在解码之前仍会发生队列溢出，12 个突发都需要修复。两次测量的编码器状态和系统负载不同，比较服务本身的结果以固定消息试验为准。
 
 另测两次 1.2 Mbps、一次 3.5 Mbps 的下行限速，不限速中转、自动直连和带短时排队余量的主控。连同前两场新版站点的测试共四次连接，20731 个编码结果在主控匹配到 20721 个。缺少的 10 个预测帧均紧挨独立关键帧。对应关系按每次连接的帧类型、字节数和先后顺序检查，最早与最晚可行匹配一致。记录在被控编码后与主控解码前取得，不能仅凭这两端的记录确认中间哪一层丢弃。
+
+### 8、v0.1.3 正式版与遗留问题
+
+运行源码和随包手册固定在 [`bcdb4c0982ce`](https://github.com/xjfyt/LumaPierServer/commit/bcdb4c0982ceb0b87c42392ec568aa859397a2a5)。见[版本说明](08-release-013.md)和[构建、升级演练与附件校验方式](../06-build/01-build.md)。需要在实际站点继续核查的范围如下。
+
+| 范围 | 限制与核对方式 |
+| --- | --- |
+| 中转突发与低带宽 | 可写下行短时成批抵达时，出队通知能减少队尾丢帧。持续阻塞或超过字节上限仍会丢弃预测帧。比较整秒画面量的同时，记录最长停顿与恢复关键帧的在途时间 |
+| 站点进程与代理 | WSS 在线状态不跨进程同步，连接期间应维持同一 API 进程。按[代理说明](../03-config/02-proxy.md)核对能力头和升级请求，断线后复查授权、窗口状态与重连 |
+| 升级耗时 | 临时 PostgreSQL 小库无法预测现场索引耗时。升级前单独测量 `login_logs` 建索引和恢复时长，保留旧镜像与升级前备份 |
+| 端侧覆盖 | 协议脚本中的图像、按键和电源指令为合成消息。真实跨机性能和权限差异按[桌面问题记录](https://github.com/xjfyt/LumaPier/blob/204491bd97eea27b88f3acf38f017d10df231198/docs/08-progress/09-known-issues.md)分别核对 |
 
 [返回文档中心](../README.md)

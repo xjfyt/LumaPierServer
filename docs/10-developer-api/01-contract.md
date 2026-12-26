@@ -1,6 +1,6 @@
 # 接口范围与隔离验证
 
-> **状态** — CURRENT · 0.1 试用版<br>
+> **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
 > **最后验证** — 2026-12-26（复核桌面中转排队与恢复，历史验收按原日期）
@@ -21,7 +21,7 @@
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
 | `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
 | `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
-| `/api/desktop/` | 桌面版 v0.1.2 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话，见第六节 |
+| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话，见第六节 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
@@ -237,7 +237,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 | `lan` | 仅同账号，每端各发一次。`cert` 为 Base64 编码的会话公钥证书，编码后最多 900 字节。`addrs` 含 1 至 4 个不重复的 IPv4 地址和端口组合，默认仅接收私有 IPv4 地址，协商成功后可混入下述 Tailscale 地址，端口至少为 1024。仅发送公有信息，禁止传送私钥 |
 | `relay` | 同账号任一端通知对方回退到 WSS 中转。服务器仅转发首次通知，此会话不再交换直连候选 |
 
-以上消息均带当前 `sid`。默认两端仅尝试对方公布且与本机处在同一私有 IPv4 子网的地址，依据交换的临时证书相互认证，通过 QUIC 加密直连。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
+以上消息均带当前 `sid`。同账号客户端只尝试对方公布且经本地路由检查的候选。v0.1.2 仅使用同一私有 IPv4 子网。v0.1.3 优先同子网，另支持[受限的跨子网候选](../03-config/01-network.md)与独立协商的 Tailscale 路径。主控先连接，被控端在未选定连接时可从公布的端口反向发起握手。两个方向都核对本次会话的证书和地址端口，最终只确认一条 QUIC 流。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
 
 **可选 Tailscale 候选**　同账号两端均在 v2 升级时发送唯一的 `X-LumaPier-Tailnet: 1`，接受邀请后 `started` 才包含 `tailnet=true`。双方可在同一条 `lan` 消息中混合局域网地址和 `100.64.0.0/10` 内的候选，总数仍不超过 4。排除首尾地址及 [Tailscale 保留地址](https://tailscale.com/docs/reference/reserved-ip-addresses)中的 `100.100.0.0/24`、`100.100.100.0/24`、`100.115.92.0/23` 和 `100.101.102.103`。候选中存在不允许的地址时，整条消息不转发。服务端只核对账号和消息范围，客户端仍需核对本地接口和路由。Tailscale 底层可能使用中继，服务端无法据此判定物理路径。
 
