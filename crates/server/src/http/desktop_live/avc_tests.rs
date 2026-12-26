@@ -241,3 +241,82 @@ fn avc_envelope_bounds_sequence_dimensions_and_annex_b() {
     short.remove(53);
     assert!(ok(&short));
 }
+
+fn fill(h: &mut Hub, b: &Desk, sid: &Value) -> oneshot::Receiver<()> {
+    let mut room = None;
+    for n in 1..=4 {
+        assert!(h.enqueue(&b.0, avc(sid, n, n == 1), &mut room));
+        assert_eq!(room.is_some(), n == 4);
+    }
+    room.unwrap()
+}
+
+#[tokio::test]
+async fn one_wait_per_full_fifo_even_if_the_viewer_does_not_read() {
+    let (mut h, mut viewer, host, sid) = setup(true, true, true);
+    let room = fill(&mut h, &host, &sid);
+    assert!(tokio::time::timeout(Duration::from_millis(2), room)
+        .await
+        .is_err());
+    // A blocked sink must not make us wait for every dropped picture.
+    let mut wait = None;
+    for n in 5..=12 {
+        assert!(h.enqueue(&host.0, avc(&sid, n, false), &mut wait));
+        assert!(wait.is_none());
+    }
+    assert_eq!(viewer.1.len(), 4);
+    assert_eq!(
+        next(&mut h, &mut viewer),
+        Some(Message::Binary(avc(&sid, 1, true)))
+    );
+    assert!(h.enqueue(&host.0, avc(&sid, 13, false), &mut wait));
+    let mut wait = wait.unwrap();
+    assert_eq!(
+        next(&mut h, &mut viewer),
+        Some(Message::Binary(avc(&sid, 2, false)))
+    );
+    assert!(wait.try_recv().is_ok());
+    for n in [3, 4, 13] {
+        assert_eq!(
+            next(&mut h, &mut viewer),
+            Some(Message::Binary(avc(&sid, n, false)))
+        );
+    }
+    assert!(viewer.1.is_empty());
+}
+
+#[test]
+fn a_wait_cannot_outlive_its_grant_or_override_stop_or_recheck() {
+    use oneshot::error::TryRecvError;
+    let (mut h, mut viewer, host, sid) = setup(true, true, false);
+    let mut room = fill(&mut h, &host, &sid);
+    let stop = json!({"type":"avc_stop","sid":sid});
+    host.send(&mut h, stop.clone());
+    assert_eq!(room.try_recv(), Err(TryRecvError::Empty));
+    viewer.send(&mut h, stop);
+    assert_eq!(room.try_recv(), Err(TryRecvError::Closed));
+    for _ in 0..4 {
+        assert!(next(&mut h, &mut viewer).is_none());
+    }
+    assert!(h.frame(&host.0, frame(&sid)));
+    assert_eq!(
+        next(&mut h, &mut viewer),
+        Some(Message::Binary(frame(&sid)))
+    );
+
+    for expire in [false, true] {
+        let (mut h, mut viewer, host, sid) = setup(true, true, true);
+        let mut room = fill(&mut h, &host, &sid);
+        if expire {
+            h.peers.get_mut(&host.0.id).unwrap().checked = Instant::now() - AUTH_TTL;
+            assert!(!h.tick(&host.0, false));
+            assert!(next(&mut h, &mut viewer).is_none());
+            h.leave(&host.0);
+        } else {
+            viewer.send(&mut h, json!({"type":"end","sid":sid}));
+        }
+        assert_eq!(room.try_recv(), Err(TryRecvError::Closed));
+        assert!(next(&mut h, &mut viewer).is_none());
+        assert!(!h.pairs.contains_key(sid.as_str().unwrap()));
+    }
+}

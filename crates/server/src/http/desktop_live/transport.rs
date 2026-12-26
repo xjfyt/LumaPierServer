@@ -4,9 +4,13 @@ use super::{hub, protocol, Link, Message, IO_TIMEOUT, MAX_CATALOG, MAX_COMMAND};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use std::{future::Future, time::Duration};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     time::{interval, timeout, MissedTickBehavior},
 };
+
+// TCP can deliver several buffered frames in a single poll. Give a
+// runnable peer one short window to drain without extending its FIFO.
+const DRAIN_WAIT: Duration = Duration::from_millis(2);
 
 pub(super) async fn run<E, F: Future<Output = bool>>(
     link: &Link,
@@ -33,8 +37,14 @@ pub(super) async fn run<E, F: Future<Output = bool>>(
     };
     let receive = async {
         while let Some(Ok(message)) = rx.next().await {
-            if !dispatch(link, message) {
+            let mut room = None;
+            if !dispatch_one(link, message, &mut room) {
                 return;
+            }
+            if let Some(room) = room {
+                // Neither the shared lock nor another frame is held here.
+                // Send and authorization continue to be polled independently.
+                let _ = timeout(DRAIN_WAIT, room).await;
             }
             // Buffered websocket frames can be ready without a socket read.
             tokio::task::consume_budget().await;
@@ -66,7 +76,12 @@ pub(super) async fn run<E, F: Future<Output = bool>>(
     }
 }
 
+#[cfg(test)]
 fn dispatch(link: &Link, message: Message) -> bool {
+    dispatch_one(link, message, &mut None)
+}
+
+fn dispatch_one(link: &Link, message: Message, wait: &mut Option<oneshot::Receiver<()>>) -> bool {
     match message {
         Message::Text(text) if text.len() <= MAX_CATALOG => {
             let Some(mut command) = protocol::parse(&text, MAX_COMMAND) else {
@@ -84,7 +99,7 @@ fn dispatch(link: &Link, message: Message) -> bool {
             }
             hub().command(link, command)
         }
-        Message::Binary(bytes) => hub().frame(link, bytes),
+        Message::Binary(bytes) => hub().enqueue(link, bytes, wait),
         Message::Ping(_) | Message::Pong(_) => true,
         _ => false,
     }

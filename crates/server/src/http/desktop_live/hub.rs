@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 #[path = "catalog.rs"]
@@ -22,6 +22,7 @@ mod tests;
 const MAX_PEERS: usize = 2048;
 const MAX_PAIRS: usize = 96;
 const QUEUE: usize = 128;
+const MAX_QUEUED_FRAMES: usize = 4;
 const HEARTBEAT: Duration = Duration::from_secs(16);
 const OFFER: Duration = Duration::from_secs(35);
 const CALL_INTERVAL: Duration = Duration::from_secs(2);
@@ -90,6 +91,8 @@ struct Pair {
     stream: Option<Stream>,
     frames: std::collections::VecDeque<(Video, Vec<u8>)>,
     notices: usize,
+    // Only the host of this grant can be waiting for a dequeue.
+    room: Option<oneshot::Sender<()>>,
 }
 
 impl Pair {
@@ -406,6 +409,9 @@ impl Hub {
                 let pair = self.pairs.get_mut(&sid)?;
                 pair.notices = pair.notices.saturating_sub(1);
                 let (video, bytes) = pair.frames.pop_front()?;
+                if let Some(room) = pair.room.take() {
+                    let _ = room.send(());
+                }
                 // The viewer may have acknowledged another base while this
                 // packet was queued, e.g. while moving from QUIC to WSS.
                 pair.accepts(&video).then_some(Message::Binary(bytes))
@@ -486,6 +492,7 @@ impl Hub {
                 stream,
                 frames: Default::default(),
                 notices: 0,
+                room: None,
             },
         );
         self.notify(from, json!({"type":"waiting","sid":sid}));
@@ -615,17 +622,35 @@ impl Hub {
             return;
         }
         let to = if viewer { &pair.host } else { &pair.viewer }.clone();
-        let Some(stream) = self.pairs.get_mut(sid).and_then(|p| p.stream.as_mut()) else {
+        let Some(Pair {
+            stream: Some(stream),
+            room,
+            ..
+        }) = self.pairs.get_mut(sid)
+        else {
             return;
         };
         if stream.allow(viewer, command) {
+            if matches!(command, Command::AvcStop { .. }) {
+                *room = None;
+            }
             if let Ok(text) = serde_json::to_string(command) {
                 self.send(&to, text, Some(sid.into()));
             }
         }
     }
 
-    pub fn frame(&mut self, link: &Link, bytes: Vec<u8>) -> bool {
+    #[cfg(test)]
+    fn frame(&mut self, link: &Link, bytes: Vec<u8>) -> bool {
+        self.enqueue(link, bytes, &mut None)
+    }
+
+    pub(super) fn enqueue(
+        &mut self,
+        link: &Link,
+        bytes: Vec<u8>,
+        wait: &mut Option<oneshot::Receiver<()>>,
+    ) -> bool {
         if !self.tick(link, false) {
             return false;
         }
@@ -654,7 +679,7 @@ impl Hub {
         // need FIFO delivery. Never let a slow receiver build a long queue.
         let append = matches!(video, Video::Avc { key: false });
         if append
-            && (pair.frames.len() >= 4
+            && (pair.frames.len() >= MAX_QUEUED_FRAMES
                 || pair.frames.iter().map(|(_, b)| b.len() - 36).sum::<usize>() + bytes.len()
                     > MAX_FRAME)
         {
@@ -678,8 +703,16 @@ impl Hub {
             pair.notices += usize::from(notify);
             if !append {
                 pair.frames.clear();
+                pair.room = None;
             }
             pair.frames.push_back((video, bytes));
+            // Only a successful P can fill the last slot. A timed-out
+            // writer won't wait again until a slot actually opens.
+            if pair.frames.len() == MAX_QUEUED_FRAMES {
+                let (ready, receiver) = oneshot::channel();
+                pair.room = Some(ready);
+                *wait = Some(receiver);
+            }
         }
         true
     }
