@@ -3,7 +3,9 @@
 > **状态** — CURRENT · v0.1.3 服务端与历史记录<br>
 > **对应代码** — `crates/`、`web/`、`deploy/`、`tools/`<br>
 > **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
-> **最后验证** — 2026-12-26（版本说明、发布步骤与问题排查）
+> **最后验证** — 2026-12-26（v0.1.3 正式附件、管理库升级演练与问题排查）
+
+本次发布的 [v0.1.3 正式版](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3) 对应桌面版 v0.1.3。升级前先阅读[本版说明](08-progress/08-release-013.md)和[管理库 296、297 升级演练](08-progress/05-current.md)。
 
 先读[安装与首次连接](02-getting-started/01-deploy.md)。运维从[备份恢复](05-maintenance/01-recovery.md)开始，评估能否替代现有系统请读[逐项验收](08-progress/01-acceptance.md)。
 

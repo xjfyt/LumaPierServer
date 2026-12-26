@@ -3,7 +3,7 @@
 > **状态** — CURRENT · beta.9 至 beta.10 的复验结果及后续主分支变化<br>
 > **对应代码** — 前十一章自 `e75ae37cde3931dbb58de14ae6186db59fb00150` 至构建提交 `3cbd4b8fa6222be963d353bfe570d9ff63ff0cf2`。后续改动见第十二章，路径均以服务端仓库根目录为准。<br>
 > **维护提示** — 合入后复核文件范围，按同一提交的测试、镜像和恢复记录更新证据。另发版本时单独编写发行说明。<br>
-> **最后验证** — 2026-12-26（Windows 桌面中转排队与全量工作区测试，历史验收按原日期）
+> **最后验证** — 2026-12-26（桌面中转回归、管理库升级和 v0.1.3 正式附件，历史验收按原日期）
 
 ## 一、如何判断是否需要复测
 
@@ -320,5 +320,20 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 | 站点进程与代理 | WSS 在线状态不跨进程同步，连接期间应维持同一 API 进程。按[代理说明](../03-config/02-proxy.md)核对能力头和升级请求，断线后复查授权、窗口状态与重连 |
 | 升级耗时 | 临时 PostgreSQL 小库无法预测现场索引耗时。升级前单独测量 `login_logs` 建索引和恢复时长，保留旧镜像与升级前备份 |
 | 端侧覆盖 | 协议脚本中的图像、按键和电源指令为合成消息。真实跨机性能和权限差异按[桌面问题记录](https://github.com/xjfyt/LumaPier/blob/204491bd97eea27b88f3acf38f017d10df231198/docs/08-progress/09-known-issues.md)分别核对 |
+
+### 9、v0.1.3 正式版发布核对
+
+[发行标签 v0.1.3](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3) 对应 [`40bffbf1c83f06cfd4d115849171d5a9972f60af`](https://github.com/xjfyt/LumaPierServer/commit/40bffbf1c83f06cfd4d115849171d5a9972f60af)。这个提交包含发布清单、验证工具和版本说明。包内 `REVISION`、应用镜像标签与运行时健康检查使用镜像构建提交 [`bcdb4c0982ceb0b87c42392ec568aa859397a2a5`](https://github.com/xjfyt/LumaPierServer/commit/bcdb4c0982ceb0b87c42392ec568aa859397a2a5)。
+
+| 核对项 | 结果 |
+| --- | --- |
+| [构建提交的工作区测试](https://github.com/xjfyt/LumaPierServer/actions/runs/51950425642) | Windows、Linux 各通过管理台 243 项，Rust 分别通过 527 和 530 项。各有 3 项依赖独立环境，未计作通过。Linux 另在一次性 PostgreSQL 实例运行接口联调 |
+| [两种架构的镜像与恢复](https://github.com/xjfyt/LumaPierServer/actions/runs/51950425578) | amd64 和 arm64 都通过原生部署与备份恢复。另验证多架构 OCI 索引。该索引只作为构建制品保留，不用于完整部署 |
+| [发行提交工作区检查](https://github.com/xjfyt/LumaPierServer/actions/runs/51952958871)和[主分支预检](https://github.com/xjfyt/LumaPierServer/actions/runs/51952958799) | Windows 和 Linux 工作区检查通过。主分支在 Linux amd64 上使用离线包中的服务程序和 PostgreSQL 17.10，分别对两个独立恢复副本执行下述迁移 |
+| [标签发布](https://github.com/xjfyt/LumaPierServer/actions/runs/51953804312) | 再次核对来源、归档和草稿。从公开发行页下载两份离线包、两份单包摘要、版本说明、构建信息和总清单共 7 个附件，复核文件名、大小、摘要、内层镜像、平台与提交 |
+
+1. 用已发布的 beta.11 离线包初始化管理库 296，登记合成账号和设备并登录。对恢复副本启动新版，核对 297 和 298 各有一条版本记录。重启后设备归属和登录记录未变，未自动建立设备偏好或桌面实例。
+2. 用最后一个管理库 297 版本创建 3 个用户、2 台已归属设备和 2 条不同版本的偏好。恢复再升级，对比原有记录并核对外键、唯一索引、登录索引以及再次启动的结果。
+3. 在独立空库完成桌面协议联调，另行备份和恢复 4 个桌面安装实例。重启后比较按行号排序的全部登记和偏好记录的摘要。演练使用合成数据，没有连接生产数据库、升级在用站点或测量现场停机时长。
 
 [返回文档中心](../README.md)
