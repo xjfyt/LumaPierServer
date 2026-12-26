@@ -7,7 +7,7 @@ import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import unquote, urlsplit
 
 spec = importlib.util.spec_from_file_location("release", Path(__file__).with_name("github-release.py"))
@@ -31,8 +31,6 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_manifest_and_notes(self):
         release.release_inputs(json.loads(release.MANIFEST.read_text(encoding="utf8")))
-        with self.assertRaises(SystemExit):
-            release.release_notes("v0.1.0")
         with TemporaryDirectory() as folder, patch.object(release, "NOTES", Path(folder) / "03-beta9.md"):
             note = "# v0.1.0-beta.10\n\n## 一、使用\n\n## 二、验证\n"
             with self.assertRaises(SystemExit):
@@ -43,6 +41,29 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 release.release_notes("v0.1.0-beta.10")
 
+    def test_stable_notes_require_a_unique_file_and_exact_heading(self):
+        with TemporaryDirectory() as folder, patch.object(release, "NOTES", Path(folder) / "04-beta9.md"):
+            note = Path(folder) / "08-release-013.md"
+            tag = "v0.1.3"
+            body = "\n\n## 一、使用\n\n## 二、验证\n\nv0.1.3\n"
+            with self.assertRaises(SystemExit):
+                release.release_notes(tag)
+            for wrong in ("v0.1.30", "v0.1.3-beta.1", "v0.1.2"):
+                note.write_text(f"# LumaPierServer {wrong}{body}", encoding="utf8")
+                with self.subTest(wrong=wrong), self.assertRaises(SystemExit):
+                    release.release_notes(tag)
+            valid = f"# LumaPierServer 服务端 {tag}{body}"
+            note.write_text(valid, encoding="utf8")
+            self.assertEqual(release.release_notes(tag), valid)
+            (Path(folder) / "09-release-013.md").write_text(valid, encoding="utf8")
+            with self.assertRaises(SystemExit):
+                release.release_notes(tag)
+
+    def test_unknown_suffix_is_never_a_stable_release(self):
+        for tag in ("0.1.3", "v0.1", "v0.1.03", "v0.1.3-rc.1", "v0.1.3-beta", "v0.1.3+build"):
+            with self.subTest(tag=tag), self.assertRaises(SystemExit):
+                release.is_beta(tag)
+
     def test_reject_other_artifact_source(self):
         name, digest = "LumaPier-test", "sha256:" + "1" * 64
         build = {"id": 7, "commit": "a" * 40, "artifacts": {name: digest}}
@@ -52,7 +73,8 @@ class ReleaseChecks(unittest.TestCase):
             release.fetch(None, build)
 
     def test_images_and_workspace_share_a_commit(self):
-        images = {"id": 7, "commit": "a" * 40, "artifacts": {}}
+        artifacts = {f"LumaPier-Server-linux-{arch}": "sha256:" + "1" * 64 for arch in ("amd64", "arm64")}
+        images = {"id": 7, "commit": "a" * 40, "artifacts": artifacts}
         checks = {"id": 8, "commit": "a" * 40}
         runs = {"images": images, "checks": checks}
         with patch.object(release.subprocess, "run"):
@@ -63,7 +85,95 @@ class ReleaseChecks(unittest.TestCase):
             for bad in ({"images": images}, {**runs, "checks": images}, {**runs, "full": checks}):
                 with self.assertRaises(SystemExit):
                     release.release_inputs({"version": "v0.1.0-beta.10", "runs": bad})
+            for bad in ({}, {**artifacts, "LumaPier-Server-OCI": "sha256:" + "2" * 64}):
+                with self.assertRaises(SystemExit):
+                    release.release_inputs({"version": "v0.1.3", "runs": {
+                        **runs, "images": {**images, "artifacts": bad}}})
+
+    def test_staging_preserves_checks_and_records_the_distribution(self):
+        for tag, kind in (("v0.1.3", "release"), ("v0.1.0-beta.11", "prerelease")):
+            with self.subTest(tag=tag), TemporaryDirectory() as folder:
+                work = Path(folder)
+                plan = json.loads(release.MANIFEST.read_text(encoding="utf8"))
+                plan["version"] = tag
+                runs = plan["runs"]
+                names = sorted(name + ext for name in runs["images"]["artifacts"]
+                               for ext in (".tar.gz", ".tar.gz.sha256"))
+                prefix = f"https://github.com/{release.REPO}/releases/download/{tag}/"
+                notes = "\n".join(f"[{name}]({prefix}{name})" for name in names + ["BUILDINFO.json", "SHA256SUMS"])
+
+                def package(source, output, inputs):
+                    for name in names:
+                        (output / name).write_bytes(b"sample")
+
+                with (patch.object(release, "os", environ={"GITHUB_SHA": "b" * 40}),
+                      patch.object(release, "release_notes", return_value=notes),
+                      patch.object(release, "run_info") as info,
+                      patch.object(release, "validate_sources") as validate,
+                      patch.object(release, "fetch") as fetch,
+                      patch.object(release, "package", side_effect=package)):
+                    release.stage(work, plan)
+                self.assertCountEqual(info.call_args_list, [call(k, v) for k, v in runs.items()])
+                validate.assert_called_once_with(runs)
+                fetch.assert_called_once_with(work / "artifacts", runs["images"])
+                output = work / "release"
+                build = json.loads((output / "BUILDINFO.json").read_text(encoding="utf8"))
+                self.assertEqual((build["version"], build["distribution"], build["assets"]), (tag, kind, names))
+                lines = (output / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+                self.assertEqual(len(lines), 6)
+                for line in lines:
+                    digest, name = line.split("  ", 1)
+                    self.assertEqual(digest, release.digest(output / name))
+
+    def test_verified_draft_is_published_once_with_matching_flags(self):
+        for tag, beta in (("v0.1.3", False), ("v0.1.0-beta.11", True)):
+            with self.subTest(tag=tag), TemporaryDirectory() as folder:
+                output = Path(folder)
+                notes = output / "RELEASE.zh-CN.md"
+                notes.write_bytes(b"notes")
+                row = {"name": notes.name, "state": "uploaded", "digest": "sha256:" + release.digest(notes),
+                       "size": notes.stat().st_size}
+                title = f"LumaPierServer {tag} · " + ("预发行版" if beta else "正式版")
+                draft = {"id": 1, "tag_name": tag, "prerelease": beta, "name": title, "body": "notes", "draft": True}
+                final = {**draft, "draft": False, "html_url": "sample"}
+                env = {"GITHUB_REF": "refs/tags/" + tag, "GITHUB_SHA": "c" * 40}
+                replies = [[], [draft], [], [row], final, [row], [final], [row], final, [row]]
+                with (patch.object(release, "os", environ=env),
+                      patch.object(release.time, "sleep"),
+                      patch.object(release, "api", side_effect=replies),
+                      patch.object(release.subprocess, "check_output",
+                                   side_effect=[env["GITHUB_SHA"], json.dumps(draft)]) as create,
+                      patch.object(release.subprocess, "run") as run):
+                    release.publish(output, tag)
+                    release.publish(output, tag)
+                request = json.loads(create.call_args.kwargs["input"])
+                self.assertEqual((request["draft"], request["prerelease"], request["make_latest"]),
+                                 (True, beta, "false"))
+                flags = ["--prerelease", "--latest=false"] if beta else ["--prerelease=false", "--latest"]
+                commands = [c.args[0] for c in run.call_args_list if c.args[0][0] == "gh"]
+                self.assertEqual(commands, [["gh", "release", "upload", tag, notes],
+                                            ["gh", "release", "edit", tag, "--draft=false", *flags]])
+
+    def test_conflicts_never_overwrite_a_draft(self):
+        tag = "v0.1.3"
+        env = {"GITHUB_REF": "refs/tags/" + tag}
+        draft = {"id": 2, "tag_name": tag, "prerelease": False, "name": f"LumaPierServer {tag} · 正式版",
+                 "body": "notes", "draft": True}
+        with TemporaryDirectory() as folder:
+            output = Path(folder)
+            notes = output / "RELEASE.zh-CN.md"
+            notes.write_bytes(b"notes")
+            changed = {"name": notes.name, "state": "uploaded", "size": 5, "digest": "sha256:" + "0" * 64}
+            for replies in ([[{**draft, "prerelease": True}]], [[{**draft, "body": "other"}]], [[draft], [changed]]):
+                with (patch.object(release, "os", environ=env),
+                      patch.object(release, "api", side_effect=replies),
+                      patch.object(release.subprocess, "run") as run,
+                      patch.object(release.subprocess, "check_output") as create):
+                    with self.assertRaises(SystemExit):
+                        release.publish(output, tag)
+                    create.assert_not_called()
+                    self.assertFalse(any(c.args[0][0] == "gh" for c in run.call_args_list))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)

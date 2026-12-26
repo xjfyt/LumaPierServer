@@ -1,4 +1,4 @@
-"""Verify pinned GitHub builds and stage a LumaPier beta. Publication requires a matching tag."""
+"""Verify pinned GitHub builds. Only a matching tag can publish a stable or beta release."""
 import hashlib
 import json
 import os
@@ -15,6 +15,7 @@ BRANCH = "main"
 WORKFLOWS = {"images": "lumapier-images.yml", "checks": "lumapier.yml"}
 MANIFEST = Path(".github/lumapier-release.json")
 BETA = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.([0-9]+)")
+STABLE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 NOTES = Path("docs/08-progress/04-beta9.md")
 TITLE = "LumaPierServer"
 
@@ -24,14 +25,25 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def is_beta(version):
+    if BETA.fullmatch(version):
+        return True
+    require(STABLE.fullmatch(version), "Expected a stable or beta version")
+    return False
+
+
 def release_notes(version):
-    match = BETA.fullmatch(version)
-    require(match, "Expected a beta version")
+    beta = is_beta(version)
+    suffix = "beta" + version.rsplit(".", 1)[1] if beta else "release-" + version[1:].replace(".", "")
     paths = [NOTES] if version == "v0.1.0-beta.9" else list(
-        NOTES.parent.glob(f"[0-9][0-9]-beta{match[1]}.md"))
+        NOTES.parent.glob(f"[0-9][0-9]-{suffix}.md"))
     require(len(paths) == 1 and paths[0].is_file() and not paths[0].is_symlink(),
-            "Expected exactly one release note for this beta")
+            "Expected exactly one release note for this version")
     notes = paths[0].read_text(encoding="utf8")
+    if not beta:
+        # The compact filename alone cannot distinguish e.g. 1.23.4 from 12.3.4.
+        heading = notes.partition("\n")[0]
+        require(heading.startswith("# ") and version in heading.split(), "Check the stable release heading")
     require(version in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
     return notes
 
@@ -111,6 +123,8 @@ def release_inputs(plan):
     for key, definition in runs.items():
         fields = {"id", "commit", "artifacts"} if key == "images" else {"id", "commit"}
         require(set(definition) == fields, f"Unexpected or missing fields for {key}")
+    require(set(runs["images"]["artifacts"]) == {"LumaPier-Server-linux-amd64", "LumaPier-Server-linux-arm64"},
+            "Expected precisely the two native deployment archives")
     return runs, notes
 
 
@@ -129,7 +143,8 @@ def stage(work, plan):
     files = sorted(p.name for p in output.iterdir())
     require(len(files) == 4, "Incorrect release asset count")
     build = {"repository": REPO, "version": plan["version"], "revision": os.environ["GITHUB_SHA"],
-             "distribution": "prerelease", "runs": runs, "assets": files}
+             "distribution": "prerelease" if is_beta(plan["version"]) else "release",
+             "runs": runs, "assets": files}
     (output / "BUILDINFO.json").write_text(json.dumps(build, indent=2, sort_keys=True) + "\n", encoding="utf8")
     prefix = f"https://github.com/{REPO}/releases/download/{plan['version']}/"
     links = set(re.findall(r"\]\(" + re.escape(prefix) + r"([^\s)]+)\)", notes))
@@ -141,12 +156,13 @@ def stage(work, plan):
 
 
 def publish(output, tag):
+    beta = is_beta(tag)
     require(os.environ["GITHUB_REF"] == "refs/tags/" + tag, "Only publish the reviewed tag")
     subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/" + BRANCH], check=True)
     subprocess.run(["sha256sum", "--strict", "--check", "SHA256SUMS"], cwd=output, check=True)
     files = {p.name: p for p in output.iterdir()}
     expected = {name: ("sha256:" + digest(p), p.stat().st_size) for name, p in files.items()}
-    title = f"{TITLE} {tag} · 预发行版"
+    title = f"{TITLE} {tag} · " + ("预发行版" if beta else "正式版")
     notes = files["RELEASE.zh-CN.md"]
     gh = ["gh", "release"]
 
@@ -158,12 +174,12 @@ def publish(output, tag):
         require(subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"],
                                         text=True).strip() == os.environ["GITHUB_SHA"], "Tag changed")
         request = {"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": title,
-                   "body": notes.read_text(encoding="utf8"), "draft": True, "prerelease": True,
+                   "body": notes.read_text(encoding="utf8"), "draft": True, "prerelease": beta,
                    "make_latest": "false"}
         draft = json.loads(subprocess.check_output(
             ["gh", "api", "--method", "POST", f"repos/{REPO}/releases", "--input", "-"],
             input=json.dumps(request).encode()))
-        require(draft["tag_name"] == tag and draft["draft"] and draft["prerelease"], "Unexpected draft")
+        require(draft["tag_name"] == tag and draft["draft"] and draft["prerelease"] is beta, "Unexpected draft")
         # GitHub may return the new draft before the list used by gh release upload can see it.
         for delay in (1, 2, 4, 8, 15):
             time.sleep(delay)
@@ -174,7 +190,7 @@ def publish(output, tag):
                 "New draft not visible yet or ID changed. Verify the existing draft before retrying.")
     require(len(existing) == 1, "Cannot identify the release")
     release = existing[0]
-    require(release["prerelease"] and release["name"] == title
+    require(release["prerelease"] is beta and release["name"] == title
             and release["body"].replace("\r\n", "\n").strip() == notes.read_text(encoding="utf8").strip(),
             "Release notes or type differ. Do not overwrite an existing release.")
 
@@ -193,9 +209,10 @@ def publish(output, tag):
         if missing:
             subprocess.run([*gh, "upload", tag, *missing], check=True)
         require(uploaded() == expected, "Incomplete draft")
-        subprocess.run([*gh, "edit", tag, "--draft=false", "--prerelease", "--latest=false"], check=True)
+        flags = ["--prerelease", "--latest=false"] if beta else ["--prerelease=false", "--latest"]
+        subprocess.run([*gh, "edit", tag, "--draft=false", *flags], check=True)
     final = api("/releases/tags/" + tag)
-    require(final["id"] == release["id"] and final["prerelease"] and not final["draft"]
+    require(final["id"] == release["id"] and final["prerelease"] is beta and not final["draft"]
             and uploaded() == expected, "Published version does not match draft")
     print(f"PASS  {final['html_url']} with all {len(expected)} verified attachments")
 
@@ -203,7 +220,7 @@ def publish(output, tag):
 def main():
     plan = json.loads(MANIFEST.read_text(encoding="utf8"))
     tag = plan["version"]
-    require(BETA.fullmatch(tag), "Expected a beta version")
+    is_beta(tag)
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] in ("refs/heads/" + BRANCH, "refs/tags/" + tag)
             and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"],

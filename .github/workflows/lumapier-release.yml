@@ -1,16 +1,18 @@
-name: LumaPierServer 预发行版
+name: LumaPierServer 版本发布
 
 on:
   push:
     branches: [main]
-    tags: ['v*.*.*-beta.*']
+    tags: ['v*.*.*-beta.*', 'v[0-9]+.[0-9]+.[0-9]+']
     paths:
       - .github/lumapier-release.json
       - .github/workflows/lumapier-release.yml
       - tools/github-release.py
       - tools/verify-release.py
       - tools/test_github_release.py
+      - tools/verify-desktop-upgrade.sh
       - docs/08-progress/*-beta*.md
+      - docs/08-progress/*-release-*.md
   workflow_dispatch:
 
 permissions:
@@ -18,14 +20,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: lumapier-beta-${{ github.ref }}
+  group: lumapier-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   verify:
     if: github.repository == 'xjfyt/LumaPierServer' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -33,21 +35,39 @@ jobs:
           persist-credentials: false
       - name: 离线回归发布规则
         run: python3 -B tools/test_github_release.py
+      - name: 核对升级演练脚本
+        run: bash -n tools/verify-desktop-upgrade.sh
       - name: 检查本次推送是否包含发布清单或版本说明
         id: inputs
         if: github.event_name == 'push'
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git diff --quiet "$BEFORE" HEAD -- .github/lumapier-release.json 'docs/08-progress/*-beta*.md'; then
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git diff --quiet "$BEFORE" HEAD -- \
+            .github/lumapier-release.json 'docs/08-progress/*-beta*.md' 'docs/08-progress/*-release-*.md'; then
             echo 'unchanged=true' >> "$GITHUB_OUTPUT"
             echo '本次仅验证发布脚本。发布清单与版本说明未变，未执行候选版本预检。' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: 在主分支预检来源、包结构和校验清单
+        id: stage
         if: steps.inputs.outputs.unchanged != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B tools/github-release.py stage
+        run: |
+          python3 -B tools/github-release.py stage
+          jq -er '"distribution=" + .distribution' "$RUNNER_TEMP/lumapier-release/release/BUILDINFO.json" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.stage.outputs.distribution == 'release'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.stage.outputs.distribution == 'release'
+        with:
+          version: 10.34.0
+      - name: 用正式包复核管理库升级、桌面协议和恢复
+        if: steps.stage.outputs.distribution == 'release'
+        run: bash tools/verify-desktop-upgrade.sh
 
   publish:
     if: github.repository == 'xjfyt/LumaPierServer' && startsWith(github.ref, 'refs/tags/v')
@@ -67,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/github-release.py stage
-      - name: 核对草稿的全部附件后发布预发行版
+      - name: 核对草稿的全部附件后按标签发布
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/github-release.py publish

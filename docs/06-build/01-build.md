@@ -1,9 +1,9 @@
 # 源码构建与 Windows 分发
 
-> **状态** — CURRENT · 0.1 试用版<br>
+> **状态** — CURRENT · 0.1 系列的构建与版本发布<br>
 > **对应代码** — [构建环境](../../Dockerfile)、[镜像打包](../../deploy/package.sh)、[镜像工作流](../../.github/workflows/lumapier-images.yml)、[启动器分发](../../deploy/install-client.sh)、[发布预检](../../tools/github-release.py)<br>
 > **维护提示** — 变更锁文件、运行依赖、信令版本、包格式、持续集成或发布条件时同步验证。<br>
-> **最后验证** — 2026-12-22（核对桌面联调入口，原部署验证为 2026-12-13）
+> **最后验证** — 2026-12-26（核对正式版、预发行版与升级演练入口）
 
 ## 一、开发构建
 
@@ -139,7 +139,7 @@ cargo test --locked -p rustdesk-console \
   services::audit_devices::tests::exact_device_ids_survive_case_insensitive_mariadb_collation -- --ignored --exact
 ```
 
-## 五、从验收批次创建预发行版
+## 五、从验收批次创建正式版或预发行版
 
 ### 1、固定同一提交的构建和检查记录
 
@@ -154,19 +154,34 @@ cargo test --locked -p rustdesk-console \
 
 ### 2、准备中文版本说明
 
-清单的 `version` 使用 `v主版本.次版本.补丁号-beta.N`，各段都填数字。后续版本在 `docs/08-progress/` 中新增一份 `两位序号-betaN.md`，例如 `v0.1.0-beta.10` 对应文件名末尾的 `-beta10.md`。同一 beta 序号只能匹配一份说明。保留历史文件，按[文档约定](../00-doc-rules.md)更新索引。正文须写明完整版本号，至少包含「一、」和「二、」两章。
+在 `docs/08-progress/` 中新增中文说明，按[文档约定](../00-doc-rules.md)更新索引。保留历史文件。同一标签应只匹配一份说明。正文须写明完整版本号，至少包含「一、」和「二、」两章。
+
+| 发行渠道 | 清单中的 `version` | 说明文件 |
+| --- | --- | --- |
+| 正式版 | 三段十进制数字，单个零以外不带前导零，如 `v0.1.3` | 两位序号加 `-release-013.md`。末尾数字取自去掉前缀和点的完整版本号。一级标题中须单独写出完整标签，以防紧凑文件名重名 |
+| 预发行版 | 如 `v0.1.0-beta.11` | 两位序号加 `-beta11.md`，沿用既有 beta 编号 |
 
 用 Markdown 直接链接 `https://github.com/xjfyt/LumaPierServer/releases/download/<版本>/<文件名>` 下的六个文件，包含两份部署包 `.tar.gz`、各自的 `.tar.gz.sha256`、`BUILDINFO.json` 和 `SHA256SUMS`。说明本身生成第七个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
 
 ### 3、先预检再发布
 
 1. 在仓库根目录执行 `python3 -B tools/test_github_release.py` 离线检查规则。仅修改发布工具、相关测试或[发布工作流](../../.github/workflows/lumapier-release.yml)时，主分支作业只做脚本回归，不重新下载历史制品。
-2. 将清单和对应说明一起推送到 `main`，或在该分支手动运行「LumaPierServer 预发行版」。确认 `stage` 步骤已执行并成功。预检检查构建来源、受检查路径的提交差异、两份未过期外层归档的大小和摘要、包内文件清单和内层摘要、应用及数据库镜像的标签和架构、应用提交号与说明链接。
-3. 仅在取得该版本发布授权、主分支预检成功后，给已检查的提交推送与 `version` 一致的标签。标签作业重跑回归和预检，通过 [GitHub CLI](https://cli.github.com/manual/gh_api) 调用[发布接口](https://docs.github.com/en/rest/releases/releases#create-a-release)创建草稿。待列表中同标签草稿与返回的编号相符，才上传并核对七份附件，最后标为预发行版，不设为最新稳定版。
-4. 再次核对公开页附件名、字节数和摘要。`BUILDINFO.json` 的 `revision` 记录发行提交，`runs.images.commit` 记录镜像构建提交。中断重跑时仅补传草稿缺失项。已有文件不一致或上传未完成时先核对草稿，不覆盖已有附件。
+2. 将清单和对应说明一起推送到 `main`，或在该分支手动运行「LumaPierServer 版本发布」。确认 `stage` 步骤实际执行，正式版还需确认下一节的升级演练通过。预检检查构建来源、受检查路径的提交差异、两份未过期外层归档的大小和摘要、包内文件清单和内层摘要、应用及数据库镜像的标签和架构、应用提交号与说明链接。
+3. 仅在取得该版本发布授权、主分支预检成功后，给已检查的提交推送与 `version` 一致的标签。标签作业重跑回归和预检，通过 [GitHub CLI](https://cli.github.com/manual/gh_api) 调用[发布接口](https://docs.github.com/en/rest/releases/releases#create-a-release)创建草稿。待列表中同标签草稿与返回的编号相符，才上传并核对七份附件，最后按清单版本发布。正式版标为最新版本，预发行版保留 beta 标记，不改变最新正式版。
+4. 再次核对公开页附件名、字节数和摘要。`BUILDINFO.json` 的 `revision` 记录发行提交，`runs.images.commit` 记录镜像构建提交，`distribution` 为 `release` 或 `prerelease`。中断重跑时仅补传草稿缺失项。已有文件不一致或上传未完成时先核对草稿，不覆盖已有附件。
 
 创建草稿后，列表可能暂时查不到它。脚本只提交一次创建请求，最多等待 30 秒再判断。若任务仍在此处停止，在 Releases 页面核对草稿标题、标签和提交，再进入对应的 Actions 运行记录选择「Re-run failed jobs」。不要为同一版本移动标签或手工新建第二份草稿。
 
-若制品已过期或运行代码有变化，重新构建和验收。分发页与原生客户端预发行版分别维护，版本标签相同，源码提交各自独立。
+若制品已过期或运行代码有变化，重新构建和验收。服务端与[桌面客户端](https://github.com/xjfyt/LumaPier/releases)分别核验。两者可使用相同标签，源码提交和附件摘要各自独立。
+
+### 4、在发布前复验管理库与桌面协议
+
+正式版主分支预检完成来源核验后，在同一台临时 Linux amd64 运行机执行[升级演练](../../tools/verify-desktop-upgrade.sh)。程序和 PostgreSQL 镜像来自已校验的离线包。接口仅在本机回环开放，使用一次性数据库和合成设备。标签任务不重复写测试库，发布前应核对同一发行提交的主分支演练记录。
+
+1. 从管理库 297 的[固定提交](https://github.com/xjfyt/LumaPierServer/commit/e21e2fa5f8240b174bc43edc91155b1d6de2ac90)构建控制台，用旧版设备目录测试生成账号、设备、归属、偏好和登录记录，停服后用 `pg_dump` 与 `pg_restore` 建立独立副本。
+2. 只在恢复副本上启动待发程序，核对管理库版本、原有记录、桌面设备表、外键和索引。再次启动，确认没有重复迁移或自动登记旧设备。
+3. 在另一空库运行[桌面接口联调](../10-developer-api/01-contract.md)，再恢复至独立库并核对四个安装实例的设备号、归属和偏好。未调用实际键鼠、电源或应用操作。完整容器组的备份、回退和信令身份由双架构镜像作业另行验证。
+
+演练覆盖小规模合成数据。正式站点仍要按自己的库规模、角色和停机窗口完成[备份与恢复](../05-maintenance/01-recovery.md)。变更管理库版本时同步更新脚本的前置版本、迁移结果及重启断言。
 
 [离线部署](../02-getting-started/02-offline.md) · [返回文档中心](../README.md)
