@@ -371,7 +371,7 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 - Rust 工作区 544 项通过，3 项外部条件测试依原配置忽略。管理台隔离副本冻结安装后 54 套、250 项测试通过，两种构建的 57 份产物均与仓库一致。
 - [隔离联调](../../tools/smoke_desktop.py)在本机临时 PostgreSQL、HTTPS/WSS 下通过 25 项业务检查，包含确认直连前的中转预览。另用实际 Dart 服务与模拟设备，验证竖屏副屏切换和控制输入恢复。Android 在第 30 秒同意，再经 6 秒模拟系统授权后可以正常接通。已销毁临时实例和测试账号，未验证系统原生弹窗或真实网络性能。
 
-## 十六、2026-12-29 服务端 v0.1.4 发布准备
+## 十六、2026-12-29 服务端 v0.1.4 正式发布
 
 [v0.1.4 说明](09-release-014.md)汇总第十三至十五章的管理台、网页连接、同账号手机与 Windows 会话改动。v0.1.3 和 v0.1.4 均使用管理库 298。先备份和升级站点，再切换兼容的客户端。升级时需保持同一 API 进程处理设备查询、邀请和会话。
 
@@ -381,6 +381,8 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 | 安装记录 | [桌面联调](../../tools/smoke_desktop.py)增加两份手机安装。原有[升级演练](../../tools/verify-desktop-upgrade.sh)只核对四台电脑，现同时检查三台 Windows、一台 macOS、一台 Android 和一台 iOS，保留两个账号、唯一编号及偏好版本检查 |
 | 数据与会话 | Windows 本机使用临时 PostgreSQL 17 空库和独立 HTTPS/WSS 回环，25 项联调检查通过。直接执行演练脚本的登记对账 SQL，六条记录与预期一致。测试实例和临时证书已销毁 |
 
-[工作区检查](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782908)与[双架构镜像](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782807)对应[构建提交](https://github.com/xjfyt/LumaPierServer/commit/7d3ae23f1e9ac1e1486d983956ae52935820183d)。离线包实际安装、数据库恢复和升级以[托管验收](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier-release.yml)的运行记录为准。本地检查未覆盖实体手机、无线链路性能和生产环境升级。
+[工作区检查](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782908)与[双架构镜像](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782807)对应[构建提交](https://github.com/xjfyt/LumaPierServer/commit/7d3ae23f1e9ac1e1486d983956ae52935820183d)。Windows 和 Linux 工作区、amd64 和 arm64 离线安装与恢复、双架构 OCI 索引均通过。另在本地运行网页测试 250 项与 Rust 测试 544 项通过，Rust 默认忽略 3 项。
+
+[发布清单提交](https://github.com/xjfyt/LumaPierServer/commit/6e91fc3a2e46cc7a0c484af541c493acb54b18d1)通过[正式包升级演练](https://github.com/xjfyt/LumaPierServer/actions/runs/52491482927)和[工作区复核](https://github.com/xjfyt/LumaPierServer/actions/runs/52491483017)。[标签发布任务](https://github.com/xjfyt/LumaPierServer/actions/runs/52492519675)核对草稿后公开 [v0.1.4](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.4)。回读确认正式标签、构建记录与 7 个附件的摘要一致，两个安装包均可通过总清单核对。尚未验证实体手机、无线链路性能和生产环境升级。
 
 [返回文档中心](../README.md)
