@@ -39,6 +39,7 @@ fn join(h: &mut Hub, id: &str, owner: i32, role: Role, mobile: MobileCaps) -> De
     let ready = device.recv();
     assert_eq!(ready["id"], id);
     assert_eq!(ready["android_host"] == true, mobile.android_host);
+    assert_eq!(ready["android_authorizing"] == true, mobile.android_host);
     assert_eq!(
         ready["viewer"] == true,
         role.mobile() && !mobile.android_host
@@ -268,6 +269,73 @@ fn android_waiter_cannot_originate_tasks_and_must_accept_every_invitation() {
         phone.send(&mut h, json!({"type":"end","sid":sid}));
         assert_eq!(pc.recv()["reason"], "declined");
         assert_eq!(phone.recv()["reason"], "declined");
+    }
+}
+
+#[test]
+fn android_system_confirmation_has_one_separate_window_but_no_grant() {
+    let mut h = Hub::default();
+    let mut pc = join(&mut h, DESK, 1, Role::Windows, CONTROL);
+    let mut phone = join(&mut h, PHONE, 1, Role::Android, HOST);
+    let sid = request(&mut h, &mut pc, &mut phone, false, false)["sid"].clone();
+    let id = sid.as_str().unwrap();
+    let authorizing = json!({"type":"authorizing","sid":sid});
+    pc.send(&mut h, authorizing.clone());
+    phone.send(&mut h, json!({"type":"authorizing","sid":"old"}));
+    assert!(pc.1.is_empty() && phone.1.is_empty());
+    h.pairs.get_mut(id).unwrap().consent =
+        Consent::Offered(Instant::now() - Duration::from_secs(30));
+    phone.send(&mut h, authorizing.clone());
+    let ack = h.take(&phone.0, phone.1.try_recv().unwrap());
+    assert_eq!(ack, Some(Message::Text(authorizing.to_string())));
+    pc.send(&mut h, input(&sid));
+    assert!(h.frame(&phone.0, frame(&sid)));
+    assert!(pc.1.is_empty() && phone.1.is_empty());
+    h.pairs.get_mut(id).unwrap().consent =
+        Consent::Authorizing(Instant::now() - Duration::from_secs(40));
+    phone.send(&mut h, authorizing.clone());
+    assert!(phone.1.is_empty());
+    phone.send(&mut h, json!({"type":"accept","sid":sid}));
+    assert_eq!(pc.recv()["type"], "started");
+    assert_eq!(phone.recv()["type"], "started");
+    phone.send(&mut h, authorizing);
+    assert!(phone.1.is_empty());
+}
+
+#[test]
+fn expired_or_cancelled_authorization_cannot_be_extended_or_accepted() {
+    for reason in ["offer", "expiry", "cancel", "closed"] {
+        let mut h = Hub::default();
+        let mut pc = join(&mut h, DESK, 1, Role::Windows, CONTROL);
+        let mut phone = join(&mut h, PHONE, 1, Role::Android, HOST);
+        let sid = request(&mut h, &mut pc, &mut phone, true, false)["sid"].clone();
+        let id = sid.as_str().unwrap();
+        let authorizing = json!({"type":"authorizing","sid":sid});
+        if reason == "offer" {
+            h.pairs.get_mut(id).unwrap().consent = Consent::Offered(Instant::now() - OFFER);
+        }
+        phone.send(&mut h, authorizing.clone());
+        if reason != "offer" {
+            match reason {
+                "expiry" => {
+                    h.pairs.get_mut(id).unwrap().consent =
+                        Consent::Authorizing(Instant::now() - Duration::from_secs(45));
+                    assert!(h.tick(&pc.0, true));
+                }
+                "cancel" => pc.send(&mut h, json!({"type":"end","sid":sid})),
+                _ => h.leave(&pc.0),
+            }
+            assert!(h.take(&phone.0, phone.1.try_recv().unwrap()).is_none());
+        }
+        phone.send(&mut h, authorizing);
+        phone.send(&mut h, json!({"type":"accept","sid":sid}));
+        let expected = if matches!(reason, "offer" | "expiry") {
+            "timeout"
+        } else {
+            "closed"
+        };
+        assert_eq!(phone.recv()["reason"], expected);
+        assert!(phone.1.is_empty() && h.pairs.is_empty());
     }
 }
 

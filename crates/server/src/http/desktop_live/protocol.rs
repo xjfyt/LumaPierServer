@@ -78,6 +78,9 @@ pub(super) enum Command {
         #[serde(default)]
         display: bool,
     },
+    Authorizing {
+        sid: String,
+    },
     Accept {
         sid: String,
     },

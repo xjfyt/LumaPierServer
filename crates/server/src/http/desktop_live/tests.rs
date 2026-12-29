@@ -205,7 +205,8 @@ fn late_accept_busy_denial_offline_and_self_are_closed() {
     let mut c = Desk::join(&mut h, "1000000003", 2);
     c.send(&mut h, json!({"type":"call","id":b.0.id,"watch":false}));
     assert_eq!(c.recv()["reason"], "busy");
-    h.pairs.get_mut(sid.as_str().unwrap()).unwrap().offered -= OFFER;
+    h.pairs.get_mut(sid.as_str().unwrap()).unwrap().consent =
+        Consent::Offered(Instant::now() - OFFER);
     b.send(&mut h, json!({"type":"accept","sid":sid}));
     assert_eq!(a.recv()["reason"], "timeout");
     assert_eq!(b.recv()["reason"], "timeout");

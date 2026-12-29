@@ -195,6 +195,8 @@ class Desktop:
         if self.mobile:
             if "android_host" not in flags:
                 flags["viewer"] = True
+            else:
+                flags["android_authorizing"] = True
             check(ready == {"type": "ready", "id": self.id, **flags}, "Mobile role or features mismatch")
             return
         check(all(ready.get(key) is flags.get(key) for key in MOBILE_FEATURES), "Windows mobile features mismatch")
@@ -496,6 +498,13 @@ def check_mobile_session(viewer, host, mode, *, decline=False):
         end(host, viewer, sid, "declined")
         check_watch_counts(viewer.qa, 0, 0)
         return
+    if host.mobile and control:
+        # The OS permission dialog gets its own window, but only accept grants access.
+        host.send("authorizing", sid=sid)
+        host.expect("authorizing", sid=sid)
+        host.send("authorizing", sid=sid)
+        host.barrier()
+        check_watch_counts(viewer.qa, 0, 1)
     host.send("accept", sid=sid)
     if control:
         flags["control"] = True
@@ -512,6 +521,9 @@ def check_mobile_session(viewer, host, mode, *, decline=False):
         candidate = dict(CANDIDATE, nonce=base64.b64encode(secrets.token_bytes(32)).decode("ascii"))
         windows.send("mobile_lan", sid=sid, **candidate)
         phone.expect("mobile_lan", sid=sid, **candidate)
+        if viewer.mobile:
+            # An accepted Windows host may relay a preview before LAN confirmation.
+            frame(viewer, host, sid)
         phone.send("mobile_connected", sid=sid)
         windows.expect("mobile_connected", sid=sid)
         if mode == "display":
@@ -544,6 +556,12 @@ def check_mobile_links(android, ios, windows, other):
         windows.open(stack, modern=True, features=MOBILE_FEATURES)
         android.open(stack, modern=True, features=MOBILE_FEATURES)
         ios.open(stack, modern=True, features=("mobile_control", "display"))
+        directory = android.directory()
+        check(directory[windows.id]["capabilities"] == {
+            "watch": True, "mobile_control": True, "display": True, "busy": False,
+        }, "Missing online Windows capabilities")
+        check("capabilities" not in directory[other.id] and
+              "capabilities" not in windows.directory()[windows.id], "Unexpected capabilities")
         check_mobile_session(android, windows, "control", decline=True)
         check_mobile_session(ios, windows, "display", decline=True)
         check_mobile_session(ios, windows, "display")
@@ -553,8 +571,12 @@ def check_mobile_links(android, ios, windows, other):
         # An upgraded phone can still watch a Windows peer that only knows v2.
         other.open(stack, modern=True)
         sid = android.call(other, watch=True)
+        check(ios.directory()[other.id]["capabilities"] == {
+            "watch": True, "mobile_control": False, "display": False, "busy": True,
+        }, "Incorrect pending watch-only capabilities")
         accept(android, other, sid)
         end(android, other, sid)
+        check(not ios.directory()[other.id]["capabilities"]["busy"], "Stale busy state")
     wait_offline(windows)
     print("PASS  Windows consent and decline, Android input and text, iOS display and watch, legacy v2", flush=True)
     print("PASS  Android second display 1080p LAN profile and 720p relay fallback", flush=True)
@@ -602,6 +624,9 @@ def check_mobile_viewers(qa, owner, windows, legacy, mac):
         android.open(stack, modern=True)
         ios.open(stack, modern=True)
         check(all(row["online"] for row in android.directory().values()), "Windows desktops not online")
+        check(ios.directory()[legacy.id]["capabilities"] == {
+            "watch": False, "mobile_control": False, "display": False, "busy": False,
+        }, "Legacy v1 desktop advertised mobile support")
         check_watch_counts(qa, 0, 0)
         ios.call(legacy, watch=True, failure="unavailable")
         legacy.barrier()

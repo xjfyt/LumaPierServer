@@ -87,8 +87,8 @@ fn hub() -> MutexGuard<'static, Hub> {
     })
 }
 
-pub(crate) fn online(id: &str) -> bool {
-    hub().online(id)
+pub(super) fn presence(id: &str, owner: i32) -> Option<desktop_devices::MobileAvailability> {
+    hub().presence(id, owner)
 }
 
 pub(super) fn overview() -> Option<crate::services::overview::DesktopOverview> {
@@ -155,7 +155,7 @@ async fn connect(
         extensions,
     );
     let Some((link, outbound)) = joined else {
-        return if online(&id) {
+        return if hub().online(&id) {
             StatusCode::CONFLICT.into_response()
         } else {
             StatusCode::SERVICE_UNAVAILABLE.into_response()

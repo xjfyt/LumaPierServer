@@ -5,7 +5,7 @@
 > **维护提示** — 增删模块、改变默认部署和更新验收结论时同步调整索引。<br>
 > **最后验证** — 2026-12-29（本地开发版移动远控、无线副屏与管理台，已发布附件未变）
 
-**本地开发版**　站点协商手机与 Windows 的观看、操作、Android 接听和只读无线副屏。设备直连后仍由站点维护会话和撤销。管理台单列新版桌面实时统计，旧设备心跳和审计沿用原有口径。参阅[接口和兼容约定](10-developer-api/01-contract.md)、[管理台说明](04-modules/01-console.md)与[隔离验证记录](08-progress/05-current.md)。
+**本地开发版**　手机目录显示同账号 Windows 电脑支持的模式与占用状态。Android 接听可在确认邀请后单独计时等待系统授权。设备直连后仍由站点维护会话和撤销。管理台单列新版桌面实时统计，旧设备心跳和审计沿用原有口径。参阅[接口和兼容约定](10-developer-api/01-contract.md)、[管理台说明](04-modules/01-console.md)与[隔离验证记录](08-progress/05-current.md)。
 
 本次发布的 [v0.1.3 正式版](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3) 对应桌面版 v0.1.3。升级前先阅读[本版说明](08-progress/08-release-013.md)和[管理库 296、297 升级演练](08-progress/05-current.md)。
 

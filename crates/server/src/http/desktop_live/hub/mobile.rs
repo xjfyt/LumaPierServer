@@ -36,7 +36,9 @@ impl MobileCaps {
         match cmd {
             Command::Ping | Command::End { .. } | Command::Relay { .. } => true,
             Command::MobileConnected { .. } => self.lan,
-            Command::Accept { .. } | Command::Echo { .. } => self.android_host,
+            Command::Authorizing { .. } | Command::Accept { .. } | Command::Echo { .. } => {
+                self.android_host
+            }
             Command::Call { .. } | Command::Profile { .. } => !self.android_host,
             Command::Input { .. } | Command::Text { .. } => self.control && !self.android_host,
             _ => false,
@@ -70,6 +72,7 @@ pub(super) enum Channel {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::http::desktop_live) enum Guard {
     Always,
+    Authorizing,
     BeforeDirect,
     Candidate,
     Connected,
@@ -226,6 +229,31 @@ impl Channel {
 }
 
 impl Hub {
+    // tick() already expired late offers. Only the invited Android socket
+    // can switch once to the OS dialog timer. Legacy hosts accept directly.
+    pub(super) fn android_authorizing(&mut self, link: &Link, sid: String) {
+        let Some(pair) = self.pairs.get_mut(&sid) else {
+            return;
+        };
+        if !link.mobile.android_host
+            || pair.host != link.id
+            || !matches!(pair.consent, Consent::Offered(_))
+        {
+            return;
+        }
+        if !self.peers.get(&pair.viewer).is_some_and(Peer::available) {
+            self.end(&sid, "closed");
+            return;
+        }
+        pair.consent = Consent::Authorizing(Instant::now());
+        self.send_guarded(
+            &link.id,
+            json!({"type":"authorizing","sid":sid}).to_string(),
+            Some(sid),
+            Guard::Authorizing,
+        );
+    }
+
     // Called after authenticating both peers and checking an accepted SID.
     pub(super) fn mobile_signal(&mut self, sid: &str, viewer: bool, to: &str, cmd: &Command) {
         let Some(pair) = self.pairs.get_mut(sid) else {

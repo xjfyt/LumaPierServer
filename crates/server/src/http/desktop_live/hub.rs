@@ -2,6 +2,7 @@
 //! Mutations are synchronous; no network operation ever holds the registry lock.
 use super::protocol::{key, valid_candidate, Command, Video, VideoMode};
 use super::Role;
+use crate::services::desktop_devices::MobileAvailability;
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -29,6 +30,7 @@ const QUEUE: usize = 128;
 const MAX_QUEUED_FRAMES: usize = 4;
 const HEARTBEAT: Duration = Duration::from_secs(16);
 const OFFER: Duration = Duration::from_secs(35);
+const ANDROID_AUTHORIZATION: Duration = Duration::from_secs(45);
 const CALL_INTERVAL: Duration = Duration::from_secs(2);
 const AUTH_TTL: Duration = Duration::from_secs(10);
 pub(super) const MAX_FRAME: usize = 36 + 1024 * 1024;
@@ -100,13 +102,29 @@ impl Peer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consent {
+    Offered(Instant),
+    Authorizing(Instant),
+    Accepted,
+}
+
+impl Consent {
+    fn expired(self) -> bool {
+        match self {
+            Self::Offered(at) => at.elapsed() >= OFFER,
+            Self::Authorizing(at) => at.elapsed() >= ANDROID_AUTHORIZATION,
+            Self::Accepted => false,
+        }
+    }
+}
+
 struct Pair {
     viewer: String,
     host: String,
     watch: bool,
     channel: Channel,
-    offered: Instant,
-    accepted: bool,
+    consent: Consent,
     stream: Option<Stream>,
     frames: std::collections::VecDeque<(Video, Vec<u8>)>,
     notices: usize,
@@ -276,6 +294,20 @@ impl Hub {
         self.peers.get(id).is_some_and(Peer::available)
     }
 
+    pub fn presence(&self, id: &str, owner: i32) -> Option<MobileAvailability> {
+        let peer = self.peers.get(id)?;
+        if peer.owner != owner || !peer.available() {
+            return None;
+        }
+        let watch = peer.role == Role::Windows && peer.v2;
+        Some(MobileAvailability {
+            watch,
+            mobile_control: watch && peer.extensions.mobile.control,
+            display: watch && peer.extensions.mobile.display,
+            busy: peer.sid.is_some(),
+        })
+    }
+
     pub fn join(
         &mut self,
         identity: Identity,
@@ -336,7 +368,7 @@ impl Hub {
             },
         );
         let mut ready = if caps.android_host {
-            json!({"type":"ready","id":id,"android_host":true})
+            json!({"type":"ready","id":id,"android_host":true,"android_authorizing":true})
         } else if mobile {
             json!({"type":"ready","id":id,"viewer":true})
         } else if v2 && catalog {
@@ -441,11 +473,7 @@ impl Hub {
             if self.tasks.get(&sid).is_some_and(tasks::Task::expired) {
                 self.end_task(&sid, "timeout");
             }
-            if self
-                .pairs
-                .get(&sid)
-                .is_some_and(|p| !p.accepted && p.offered.elapsed() >= OFFER)
-            {
+            if self.pairs.get(&sid).is_some_and(|p| p.consent.expired()) {
                 self.end(&sid, "timeout");
             }
         }
@@ -464,7 +492,17 @@ impl Hub {
                 guard,
             } => {
                 if let Some(sid) = active {
-                    if let Some(pair) = self.active(&sid) {
+                    if guard == Guard::Authorizing {
+                        // A cancelled invitation must not open a late OS permission dialog.
+                        let pair = self.pairs.get(&sid)?;
+                        if pair.host != link.id
+                            || !matches!(pair.consent, Consent::Authorizing(_))
+                            || pair.consent.expired()
+                            || !self.online(&pair.viewer)
+                        {
+                            return None;
+                        }
+                    } else if let Some(pair) = self.active(&sid) {
                         if !pair.channel.current(guard) {
                             return None;
                         }
@@ -492,9 +530,9 @@ impl Hub {
     }
 
     fn active(&self, sid: &str) -> Option<&Pair> {
-        self.pairs
-            .get(sid)
-            .filter(|p| p.accepted && self.online(&p.viewer) && self.online(&p.host))
+        self.pairs.get(sid).filter(|p| {
+            p.consent == Consent::Accepted && self.online(&p.viewer) && self.online(&p.host)
+        })
     }
 
     fn call(&mut self, from: &str, id: &str, watch: bool, display: bool) {
@@ -573,8 +611,7 @@ impl Hub {
                 host: id.into(),
                 watch,
                 channel,
-                offered: Instant::now(),
-                accepted: false,
+                consent: Consent::Offered(Instant::now()),
                 stream,
                 frames: Default::default(),
                 notices: 0,
@@ -606,14 +643,15 @@ impl Hub {
                 self.notify(from, json!({"type":"pong"}));
             }
             Command::Call { id, watch, display } => self.call(from, &id, watch, display),
+            Command::Authorizing { sid } => self.android_authorizing(link, sid),
             Command::Accept { sid } => {
                 let Some(pair) = self.pairs.get_mut(&sid) else {
                     return true;
                 };
-                if pair.host != *from || pair.accepted {
+                if pair.host != *from || pair.consent == Consent::Accepted {
                     return true;
                 }
-                pair.accepted = true;
+                pair.consent = Consent::Accepted;
                 let channel = pair.channel;
                 let mut started = json!({"type":"started","sid":sid});
                 if channel.mobile() && !pair.watch {
@@ -661,7 +699,7 @@ impl Hub {
             Command::End { sid } => {
                 if let Some(pair) = self.pairs.get(&sid) {
                     if pair.host == *from || pair.viewer == *from {
-                        let reason = if pair.host == *from && !pair.accepted {
+                        let reason = if pair.host == *from && pair.consent != Consent::Accepted {
                             "declined"
                         } else {
                             "closed"

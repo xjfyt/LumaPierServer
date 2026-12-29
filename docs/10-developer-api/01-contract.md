@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-29（桌面设备 7 项、登录设备 4 项、实时通道 56 项 Rust 测试通过，含总览、双向移动会话、直连信令、回退及副屏画质。历史验收按原日期）
+> **最后验证** — 2026-12-29（实时通道 58 项 Rust 测试通过，含手机授权计时、目录兼容、直连信令、回退及副屏画质。历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -320,7 +320,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 | --- | --- |
 | 登录 | `POST /api/login` 使用 `type=account`、账号密码、`id=lumapier-viewer:<显示名>`、独立的按站点保存的规范小写 UUID v4（`uuid`）和 `deviceInfo`。其中 `type=client`，`os` 为 `Android` 或 `iOS`。显示名非空、最长 96 字节。按站点要求完成验证，后续使用同一 Bearer 会话，不调用 `remember` |
 | 登记 | `POST /api/desktop/register` 提交 `{}`。重复登记保留十位字符串 `id`，不能把同一安装标识在电脑与手机之间转换 |
-| 目录 | `GET /api/desktop/devices` 返回本人 Windows 电脑，沿用第 1 小节的行格式。`local_id` 应匹配移动端登记编号，`data` 中不含手机自身。电脑目录不显示手机。移动端不能写偏好 |
+| 目录 | `GET /api/desktop/devices` 返回本人 Windows 电脑，沿用第 1 小节的行格式。在线电脑可附带 `capabilities`。`local_id` 应匹配移动端登记编号，`data` 中不含手机自身。电脑目录不显示手机。移动端不能写偏好 |
 | 上线 | `GET /api/desktop/live` 采用同源 WSS，双方均带唯一的 `X-LumaPier-Desktop: 2`。核对 `ready.id` 并保持第 2 小节的心跳。手机发起方须见 `viewer=true`，Android 接听方须见 `android_host=true` 且无 `viewer`。角色或所需能力缺失时停止。登记返回 403 或 404 时核对身份及站点版本 |
 | 退出 | `end` 结束邀请或会话。断线、收到 `ended` 或撤销生效时须停止采集与输入，关闭直连，清空画面和解码队列。手机可通过 `POST /api/logout` 退出登录，桌面端可[查看并撤销手机登录](../03-config/03-sign-in.md)。手机不能查询或撤销其他登录 |
 
@@ -334,9 +334,15 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 | Windows 连接 Android | 手机切换到前台接听，关闭发起连接后用原编号单独上线，声明 `X-LumaPier-Android-Host: 1`，不得同时声明控制或副屏。Windows 声明 `X-LumaPier-Mobile-Control: 1`，输入该手机编号并指定 `watch=true` 观看或 `watch=false` 控制。Android 逐次确认并取得所需系统授权后才可接受。iOS 和发起模式的手机不能接听 |
 | 优先局域网 | 两端声明 `X-LumaPier-Mobile-LAN: 1`，对应 `mobile_lan=true`，适用于上述两种方向。保持 WSS 在线，未协商时服务器向 Windows 发送 `relay` |
 
+**连接前的能力提示**　[手机目录](../../crates/server/src/services/desktop_devices.rs)仅对同账号在线电脑返回 `capabilities`。四个布尔字段 `watch`、`mobile_control`、`display`、`busy` 分别表示支持手机观看、支持操作、支持副屏协议和连接被占用。前者要求 v2，操作和副屏还需对应的扩展声明。副屏的实际可用性由 Windows 在授权时核验。等待确认的邀请也占用连接。旧站点缺少整个字段时按未知处理，仍以实时协商为准。离线、撤销或登录变化后需重新获取目录。
+
 **邀请与确认**　`offer` 使用 `watch` 标明请求，`started` 只在获准控制时给出 `control=true`。双方核对 `sid`、`v=2`、`same=true` 和模式。新版移动会话还在 `offer` 与 `started` 标明 `mobile=true`，仅在生效时附加 `display=true`、`mobile_lan=true`。控制、副屏和接听必须核对这些标记，普通观看允许旧版消息。跨账号、不支持的平台或模式均返回 `ended` 和 `unavailable`，不会静默改成观看或共享主屏。
 
+**Android 系统授权**　新版站点仅在 Android 接听连接的 `ready` 中声明 `android_authorizing=true`。手机用户在邀请的 35 秒内点同意后，手机发送 `{"type":"authorizing","sid":"…"}`。站点核验当前被邀手机、会话和期限，首次确认时改用 45 秒的系统授权时限，并只向该手机原样应答。手机收到对应应答后再申请系统权限。重复请求不能续期。双方继续心跳，用户取消、过期或断开后停止。只有手机完成系统确认并发送 `accept`、双方收到 `started` 后才能共享。旧手机直接发 `accept`，旧站点未声明此能力时手机跳过新信令，均沿用 35 秒总时限。
+
 **局域网切换**　`started.mobile_lan=true` 后，Windows 在 WSS 发送一次 `mobile_lan`，携带 `sid`、`cert`、`addrs` 和 `nonce`。临时证书为 Base64 编码的 DER，编码后不超过 900 字节。只接受 1 至 4 个不重复的私有 IPv4 地址与端口组合，端口至少 1024。一次性握手值为 32 个随机字节的标准 Base64。整条消息仍限 1280 字节。不得记录正文或发送私钥。
+
+手机发起请求且 Windows 已同意时，协商期间允许通过 WSS 转发所选屏幕的完整 JPEG 预览。新版手机仅展示预览，等待切换完成和新画面就绪再开放已授权的操作。副屏始终只读。
 
 手机核对本机路由和本次证书，通过端间 TLS 握手后在 WSS 发送 `mobile_connected`。服务器通知 Windows 并暂停 WSS 画面及 `input` 转发。任一端发 `relay` 后以 WSS 中转，丢弃旧路由中待转发的画面与输入，本次会话不再重试直连。候选交换、确认、心跳、画质和文本提交仍经可信站点。站点能读取过站消息，直连不取消授权复查。
 

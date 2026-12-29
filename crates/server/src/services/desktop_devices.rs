@@ -6,7 +6,7 @@ use sea_orm::{
     sea_query::Expr, ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait,
     QueryFilter, QueryOrder, QuerySelect, Set, SqlErr,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -187,11 +187,20 @@ fn preference(row: &device::Model) -> Value {
     json!({"id":row.code, "alias":row.alias, "favorite":row.favorite, "version":row.version})
 }
 
+// A snapshot of the active socket, not a grant or a list of attached screens.
+#[derive(Serialize)]
+pub(crate) struct MobileAvailability {
+    pub watch: bool,
+    pub mobile_control: bool,
+    pub display: bool,
+    pub busy: bool,
+}
+
 pub(crate) async fn list(
     db: &DatabaseConnection,
     account: &user::Model,
     token: &user_token::Model,
-    online: fn(&str) -> bool,
+    presence: fn(&str, i32) -> Option<MobileAvailability>,
 ) -> Result<Value, Error> {
     let local = current(db, account, token).await?;
     // Android can only opt in to receiving an invitation by ID while waiting.
@@ -210,12 +219,19 @@ pub(crate) async fn list(
     let data: Vec<_> = rows
         .iter()
         .map(|row| {
-            json!({
+            let availability = presence(&row.code, account.id);
+            let mut item = json!({
                 "id":row.code,"row_id":row.row_id,"status":1,"owned":true,
-                "owner_guid":account.id.to_string(),"online":online(&row.code),
+                "owner_guid":account.id.to_string(),"online":availability.is_some(),
                 "info":{"device_name":row.name,"os":row.platform},
                 "preference":preference(row)
-            })
+            });
+            if local.role.mobile() {
+                if let Some(caps) = availability {
+                    item["capabilities"] = json!(caps);
+                }
+            }
+            item
         })
         .collect();
     Ok(json!({"code":0,"local_id":local.id,"scope":"owned","total":data.len(),"data":data}))

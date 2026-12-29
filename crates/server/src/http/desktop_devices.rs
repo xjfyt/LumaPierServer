@@ -97,7 +97,7 @@ async fn list(
     State(state): State<AppState>,
     Desktop(account, token): Desktop,
 ) -> Result<Json<Value>, Response> {
-    devices::list(&state.db, &account, &token, super::desktop_live::online)
+    devices::list(&state.db, &account, &token, super::desktop_live::presence)
         .await
         .map(Json)
         .map_err(failure)
