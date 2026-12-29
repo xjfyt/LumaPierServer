@@ -1,4 +1,4 @@
-"""Exercise simulated desktops and mobile viewers on disposable PostgreSQL.
+"""Exercise simulated desktops and mobile clients on disposable PostgreSQL.
 
 Install the smoke_console.py dependencies plus websockets>=15. Forward the API
 to a private loopback port, run once, then discard the test database.
@@ -49,6 +49,8 @@ DEVICES = "/api/desktop/devices"
 PREFERENCE = "/api/desktop/preference"
 PROFILE = {"height": 1080, "quality": 72, "fps": 30, "auto": True}
 MOBILE_PROFILE = {"height": 720, "quality": 70, "fps": 20, "auto": True}
+DISPLAY_PROFILE = {"height": 1080, "quality": 80, "fps": 15, "auto": True}
+MOBILE_FEATURES = ("mobile_control", "display", "mobile_lan")
 FILE_BYTES = b"LumaPier" * 8192 + b"\n"
 FILE_META = {"name": "示例.txt", "size": len(FILE_BYTES), "sha256": hashlib.sha256(FILE_BYTES).hexdigest()}
 # Synthetic one-pixel PNG, no application or OS inventory is inspected.
@@ -118,6 +120,7 @@ class Desktop:
     def __init__(self, qa, account, platform, name, installation=None, *, persist=False, mobile=False):
         self.qa = qa
         self.mobile = mobile
+        self.features = ()
         self.installation = installation or str(uuid.uuid4())
         self.name, self.platform = name, platform
         prefix = "lumapier-viewer:" if mobile else "lumapier-desktop:"
@@ -167,6 +170,8 @@ class Desktop:
             headers["X-LumaPier-AVC-Recovery"] = "1"
         if self.atlas:
             headers["X-LumaPier-Atlas"] = "1"
+        for feature in self.features:
+            headers["X-LumaPier-" + feature.replace("_", "-")] = "1"
         return connect(
             url, additional_headers=headers,
             ssl=ssl.create_default_context(cafile=self.qa.http.verify) if url.startswith("wss:") else None,
@@ -174,7 +179,7 @@ class Desktop:
         )
 
     def open(self, stack, *, modern=False, catalog=False, regions=False, atlas=False,
-             tailnet=False, feedback=False, avc=False):
+             tailnet=False, feedback=False, avc=False, features=()):
         self.modern = modern
         self.catalog = catalog
         self.regions = regions
@@ -182,13 +187,17 @@ class Desktop:
         self.tailnet = tailnet
         self.avc = avc
         self.feedback = feedback
+        self.features = features
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
+        flags = dict.fromkeys(self.features, True)
         if self.mobile:
-            check(ready == {"type": "ready", "id": self.id, "viewer": True},
-                  "Expected a view-only mobile connection")
+            if "android_host" not in flags:
+                flags["viewer"] = True
+            check(ready == {"type": "ready", "id": self.id, **flags}, "Mobile role or features mismatch")
             return
+        check(all(ready.get(key) is flags.get(key) for key in MOBILE_FEATURES), "Windows mobile features mismatch")
         check(ready.get("tools", False) is modern, "Desktop tool capability mismatch")
         check(ready.get("catalog", False) is (modern and catalog), "Catalog capability mismatch")
 
@@ -224,14 +233,18 @@ class Desktop:
         host.expect("catalog_offer", peer=self.id, rid=rid)
         return rid
 
-    def call(self, host, *, watch=False, same=True, failure=None):
-        self.invite("call", id=host.id, watch=watch)
+    def call(self, host, *, watch=False, same=True, failure=None, mobile_flags=None):
+        fields = {"display": True} if mobile_flags and mobile_flags.get("display") else {}
+        self.invite("call", id=host.id, watch=watch, **fields)
         if failure:
             self.expect("ended", reason=failure)
             return
         sid = self.expect("waiting")["sid"]
         check(str(uuid.UUID(sid)) == sid, "Expected a fresh session ID")
-        host.expect("offer", sid=sid, id=self.id, name=self.name, same=same, watch=watch)
+        expected = dict(sid=sid, id=self.id, name=self.name, same=same, watch=watch)
+        offer = host.expect("offer", **expected)
+        if self.mobile or host.mobile:
+            check(offer == {"type": "offer", **expected, **(mobile_flags or {})}, "Incorrect mobile offer")
         return sid
 
 
@@ -276,6 +289,12 @@ def accept(viewer, host, sid, *, same=True):
             check(msg.get("feedback") is (True if viewer.feedback and host.feedback else None),
                   "Receive feedback negotiation mismatch")
             check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
+            if viewer.mobile:
+                # Only Windows understands the role marker in a mixed-version watch.
+                expected = {"type": "started", "sid": sid, "v": 2, "same": same}
+                if device is host and "mobile_control" in host.features:
+                    expected["mobile"] = True
+                check(msg == expected, "Unexpected mobile extensions in legacy watch")
         else:
             check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
     if viewer.mobile:
@@ -457,10 +476,105 @@ def wait_offline(*accounts):
         time.sleep(.05)
 
 
-def check_watch_counts(qa, active, slots):
+def check_watch_counts(qa, active, slots, *, controls=0):
     live = qa.admin("overview")["desktop_live"]
-    check(live["active_sessions"] == live["watch_sessions"] == active and live["used_slots"] == slots,
-          "Dashboard watch counts or occupied slots out of sync")
+    check(live["active_sessions"] == active and live["watch_sessions"] == active - controls
+          and live["used_slots"] == slots, "Dashboard session counts or occupied slots out of sync")
+
+
+def check_mobile_session(viewer, host, mode, *, decline=False):
+    phone, windows = (viewer, host) if viewer.mobile else (host, viewer)
+    lan = "mobile_lan" in viewer.features and "mobile_lan" in host.features
+    flags = {"mobile": True}
+    if mode == "display":
+        flags["display"] = True
+    if lan:
+        flags["mobile_lan"] = True
+    control = mode == "control"
+    sid = viewer.call(host, watch=not control, mobile_flags=flags)
+    if decline:
+        end(host, viewer, sid, "declined")
+        check_watch_counts(viewer.qa, 0, 0)
+        return
+    host.send("accept", sid=sid)
+    if control:
+        flags["control"] = True
+    for device in (viewer, host):
+        started = device.expect("started", sid=sid)
+        check(started == {"type": "started", "sid": sid, "same": True, "v": 2, **flags},
+              "Incorrect mobile mode or transport negotiation")
+    check_watch_counts(viewer.qa, 1, 1, controls=int(control))
+
+    if lan:
+        # Signal only. No client resolves or connects to the synthetic endpoint.
+        viewer.send("profile", sid=sid, **MOBILE_PROFILE)
+        host.expect("profile", sid=sid, **MOBILE_PROFILE)
+        candidate = dict(CANDIDATE, nonce=base64.b64encode(secrets.token_bytes(32)).decode("ascii"))
+        windows.send("mobile_lan", sid=sid, **candidate)
+        phone.expect("mobile_lan", sid=sid, **candidate)
+        phone.send("mobile_connected", sid=sid)
+        windows.expect("mobile_connected", sid=sid)
+        if mode == "display":
+            viewer.send("profile", sid=sid, mbps=0, **DISPLAY_PROFILE)
+            host.expect("profile", sid=sid, **DISPLAY_PROFILE)
+        if control and viewer.mobile:
+            # Committed text stays on WSS while frames and pointer events use LAN.
+            viewer.send("text", sid=sid, text="直连")
+            host.expect("text", sid=sid, text="直连")
+        viewer.send("relay", sid=sid)
+        host.expect("relay", sid=sid)
+    else:
+        windows.expect("relay", sid=sid)
+    viewer.send("profile", sid=sid, **MOBILE_PROFILE)
+    host.expect("profile", sid=sid, **MOBILE_PROFILE)
+    frame(viewer, host, sid)
+    if control:
+        for event in (MOVE, {"kind": "release"}):
+            viewer.send("input", sid=sid, event=event)
+            host.expect("input", sid=sid, event=event)
+        if viewer.mobile:
+            viewer.send("text", sid=sid, text="你好")
+            host.expect("text", sid=sid, text="你好")
+    end(viewer, host, sid)
+    check_watch_counts(viewer.qa, 0, 0)
+
+
+def check_mobile_links(android, ios, windows, other):
+    with ExitStack() as stack:
+        windows.open(stack, modern=True, features=MOBILE_FEATURES)
+        android.open(stack, modern=True, features=MOBILE_FEATURES)
+        ios.open(stack, modern=True, features=("mobile_control", "display"))
+        check_mobile_session(android, windows, "control", decline=True)
+        check_mobile_session(ios, windows, "display", decline=True)
+        check_mobile_session(ios, windows, "display")
+        check_mobile_session(android, windows, "control")
+        check_mobile_session(ios, windows, "watch")
+        check_mobile_session(android, windows, "display")
+        # An upgraded phone can still watch a Windows peer that only knows v2.
+        other.open(stack, modern=True)
+        sid = android.call(other, watch=True)
+        accept(android, other, sid)
+        end(android, other, sid)
+    wait_offline(windows)
+    print("PASS  Windows consent and decline, Android input and text, iOS display and watch, legacy v2", flush=True)
+    print("PASS  Android second display 1080p LAN profile and 720p relay fallback", flush=True)
+
+    # Android explicitly switches to a foreground host connection on the same installation.
+    with ExitStack() as stack:
+        android.open(stack, modern=True, features=("android_host", "mobile_lan"))
+        ios.open(stack, modern=True)
+        windows.open(stack, modern=True, features=MOBILE_FEATURES)
+        other.open(stack, modern=True, features=("mobile_control",))
+        check(android.id not in windows.directory(), "Android host listed as a desktop target")
+        check_mobile_session(windows, android, "control", decline=True)
+        check_mobile_session(other, android, "watch")
+        # A legacy viewer gets its original response, even with upgraded Windows.
+        sid = ios.call(windows, watch=True, mobile_flags={"mobile": True})
+        accept(ios, windows, sid)
+        end(ios, windows, sid)
+        check_mobile_session(windows, android, "control")
+    wait_offline(windows)
+    print("PASS  Android consent and decline, Windows watch and control, two-way LAN signaling and fallback", flush=True)
 
 
 def check_mobile_viewers(qa, owner, windows, legacy, mac):
@@ -477,8 +591,10 @@ def check_mobile_viewers(qa, owner, windows, legacy, mac):
                   and not row["current"] for row in sessions) == 1, "Missing mobile sign-in")
     check(set(windows.directory()) == {windows.id, legacy.id, mac.id},
           "Mobile viewer unexpectedly listed as a desktop target")
-    print("PASS  Android and iOS sign-ins, Windows-only directory and temporary read-only access", flush=True)
+    print("PASS  Android and iOS temporary sign-ins and read-only Windows directory", flush=True)
+    check_mobile_links(android, ios, windows, legacy)
 
+    # Previous clients only declare v2, without any mobile control or display headers.
     with ExitStack() as stack:
         windows.open(stack, modern=True, catalog=True, regions=True, atlas=True,
                      tailnet=True, feedback=True, avc=True)
