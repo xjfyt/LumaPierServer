@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-29（桌面设备 7 项、登录设备 4 项、实时通道 48 项 Rust 测试通过，含总览与移动观看。历史验收按原日期）
+> **最后验证** — 2026-12-29（桌面设备 7 项、登录设备 4 项、实时通道 56 项 Rust 测试通过，含总览、双向移动会话、直连信令、回退及副屏画质。历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -21,7 +21,7 @@
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
 | `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
 | `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
-| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话。主分支另支持移动端发起观看，见第六节 |
+| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话。主分支另支持同账号手机与 Windows 的会话，见第六节 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
@@ -203,7 +203,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 ### 1、身份与目录
 
-本节前四小节说明电脑之间的连接。主分支新增的移动观看端只使用下文第 5 小节列出的能力。
+本节前四小节说明电脑之间的连接。主分支新增的手机观看、控制、接听和副屏仅适用第 5 小节列出的能力。
 
 使用[原生登录](../03-config/03-sign-in.md)返回的会话，只传一个 `Authorization: Bearer <登录令牌>`。不接受 `api-token`。登录时提供 `id=lumapier-desktop:<设备名>`、按站点持久化的随机 UUID v4 和 `deviceInfo.os`（Windows、macOS 或 Linux）。服务端复核当前账号、登录令牌及对应的原生登录记录。密码和 SSO 登录走同一登记路径。
 
@@ -312,21 +312,37 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 2. 接收端用 `file_ack` 携带 `sid` 和 `offset`，表示累计接收字节数。服务端核对进度、转发确认。接收端校验文件摘要并保存成功后才确认最后一块。最终确认后双方收到 `file_ended`，原因为 `completed`。
 3. 双方可发送带任务 `sid` 的 `file_end` 或 `power_end`。终态为 `file_ended` 或 `power_ended`，`reason` 区分 `completed`、`failed`、`closed`、`declined`、`timeout` 和 `invalid`。未建立任务时仅发起方收到不带 `sid` 的终态，原因可能是 `busy`、`unavailable` 或 `invalid`。
 
-### 5、同账号手机观看 Windows
+### 5、同账号手机与 Windows 连接
 
-本节仅适用于主分支服务端和配套移动客户端。先升级服务端。旧版 Android、iOS 客户端与浏览器不会自动得到新通道的访问资格。新增角色约束作用于桌面目录、登录设备管理和实时通道，登录沿用站点原生账号规则。
+先升级服务端，再升级配套的 Windows 和移动客户端。本节仅适用于新版服务端。原有 Android、iOS 登录及浏览器不会自动得到新通道的访问资格。移动安装仍使用原来的观看身份登记，新增能力只对明确声明该能力的本次连接有效。
 
 | 步骤 | 请求和结果 |
 | --- | --- |
 | 登录 | `POST /api/login` 使用 `type=account`、账号密码、`id=lumapier-viewer:<显示名>`、独立的按站点保存的规范小写 UUID v4（`uuid`）和 `deviceInfo`。其中 `type=client`，`os` 为 `Android` 或 `iOS`。显示名非空、最长 96 字节。按站点要求完成验证，后续使用同一 Bearer 会话，不调用 `remember` |
-| 登记 | `POST /api/desktop/register` 提交 `{}`。十位字符串 `id` 用于发起邀请。重复登记保留编号，不能把同一安装标识在电脑与移动观看角色之间转换 |
+| 登记 | `POST /api/desktop/register` 提交 `{}`。重复登记保留十位字符串 `id`，不能把同一安装标识在电脑与手机之间转换 |
 | 目录 | `GET /api/desktop/devices` 返回本人 Windows 电脑，沿用第 1 小节的行格式。`local_id` 应匹配移动端登记编号，`data` 中不含手机自身。电脑目录不显示手机。移动端不能写偏好 |
-| 上线 | `GET /api/desktop/live` 采用同源 WSS，须带唯一的 `X-LumaPier-Desktop: 2`。收到 `ready` 时核对 `viewer=true` 和本机编号，保持第 2 小节的心跳。缺少观看标记时停止连接。登记返回 403 或 404 时核对身份及站点版本 |
-| 邀请 | `call` 须带目标编号与 `watch=true`。只接受同账号且在线的 Windows v2 目标。只支持 v1、其他账号、其他平台或请求控制时返回 `ended`，原因 `unavailable`。目标端仍须按本机确认策略发送 `accept` |
-| 接收画面 | 核对 `started` 的 `sid`、`v=2` 和 `same=true`。服务端随即通知电脑 `relay`，只转发当前会话的 36 字节编号和完整 JPEG。移动端可发送 `profile`，仅支持高度上限 540 或 720、每秒 5 至 30 帧、质量 30 至 95、自动带宽。首帧可能早于画质请求到达 |
-| 退出 | `end` 结束邀请或观看。断线、收到 `ended` 或撤销生效时须清空画面和待解码数据。手机可通过 `POST /api/logout` 退出登录，桌面端可[查看并撤销手机登录](../03-config/03-sign-in.md)。移动观看身份不能查询或撤销其他登录 |
+| 上线 | `GET /api/desktop/live` 采用同源 WSS，双方均带唯一的 `X-LumaPier-Desktop: 2`。核对 `ready.id` 并保持第 2 小节的心跳。手机发起方须见 `viewer=true`，Android 接听方须见 `android_host=true` 且无 `viewer`。角色或所需能力缺失时停止。登记返回 403 或 404 时核对身份及站点版本 |
+| 退出 | `end` 结束邀请或会话。断线、收到 `ended` 或撤销生效时须停止采集与输入，关闭直连，清空画面和解码队列。手机可通过 `POST /api/logout` 退出登录，桌面端可[查看并撤销手机登录](../03-config/03-sign-in.md)。手机不能查询或撤销其他登录 |
 
-即使声明了扩展，服务端也不为移动观看交换直连候选、传输区域帧或 H.264。手机不能接听、发送输入、传输文件、请求电源操作或启动应用。相关行为见[目录测试](../../crates/server/src/http/desktop_devices/tests.rs)和[实时会话测试](../../crates/server/src/http/desktop_live/mobile_tests.rs)。
+**能力与方向**　升级时每个可选头只发一次，值为 `1`。`ready` 返回本连接已启用的能力，只表示本站支持该模式。邀请仍须目标在线、同账号、支持对应模式并发回 `accept`。
+
+| 请求 | 声明与权限 |
+| --- | --- |
+| 手机观看 Windows | `call` 提交目标 `id` 与 `watch=true`，无需下列扩展。可与旧版 v2 观看端或 Windows 互通。旧端只接收其原有字段，新 Windows 仍能识别旧手机的观看邀请 |
+| 手机控制 Windows | 两端声明 `X-LumaPier-Mobile-Control: 1`，对应 `mobile_control=true`。手机发送 `watch=false`，Windows 须逐次确认 |
+| 手机作为副屏 | 两端声明 `X-LumaPier-Display: 1`，对应 `display=true`。手机发送 `watch=true` 和 `display=true`。由 Windows 用户确认并选择独立扩展屏。不可控制，也不回退到主屏 |
+| Windows 连接 Android | 手机切换到前台接听，关闭发起连接后用原编号单独上线，声明 `X-LumaPier-Android-Host: 1`，不得同时声明控制或副屏。Windows 声明 `X-LumaPier-Mobile-Control: 1`，输入该手机编号并指定 `watch=true` 观看或 `watch=false` 控制。Android 逐次确认并取得所需系统授权后才可接受。iOS 和发起模式的手机不能接听 |
+| 优先局域网 | 两端声明 `X-LumaPier-Mobile-LAN: 1`，对应 `mobile_lan=true`，适用于上述两种方向。保持 WSS 在线，未协商时服务器向 Windows 发送 `relay` |
+
+**邀请与确认**　`offer` 使用 `watch` 标明请求，`started` 只在获准控制时给出 `control=true`。双方核对 `sid`、`v=2`、`same=true` 和模式。新版移动会话还在 `offer` 与 `started` 标明 `mobile=true`，仅在生效时附加 `display=true`、`mobile_lan=true`。控制、副屏和接听必须核对这些标记，普通观看允许旧版消息。跨账号、不支持的平台或模式均返回 `ended` 和 `unavailable`，不会静默改成观看或共享主屏。
+
+**局域网切换**　`started.mobile_lan=true` 后，Windows 在 WSS 发送一次 `mobile_lan`，携带 `sid`、`cert`、`addrs` 和 `nonce`。临时证书为 Base64 编码的 DER，编码后不超过 900 字节。只接受 1 至 4 个不重复的私有 IPv4 地址与端口组合，端口至少 1024。一次性握手值为 32 个随机字节的标准 Base64。整条消息仍限 1280 字节。不得记录正文或发送私钥。
+
+手机核对本机路由和本次证书，通过端间 TLS 握手后在 WSS 发送 `mobile_connected`。服务器通知 Windows 并暂停 WSS 画面及 `input` 转发。任一端发 `relay` 后以 WSS 中转，丢弃旧路由中待转发的画面与输入，本次会话不再重试直连。候选交换、确认、心跳、画质和文本提交仍经可信站点。站点能读取过站消息，直连不取消授权复查。
+
+**媒体和输入**　WSS 帧为 36 字节会话编号和最多 1 MiB 的完整 JPEG，首帧可能早于画质请求到达。手机发起的 `profile` 默认限高度 540 或 720、每秒 5 至 30 帧、质量 30 至 95、`mbps=0`（可省略）。仅已直连的副屏另可请求高度 900 或 1080、每秒 5 至 20 帧，仍使用自动带宽。回退时丢弃在途的高分辨率请求，手机重发 720 档。Windows 连接 Android 时使用第 3 小节的基础画质范围和自动带宽，Android 可按本机能力下调。
+
+仅已接受的控制会话允许发起方发送合法 `input`。手机控制 Windows 时另可通过 WSS 提交 `{"type":"text","sid":"…","text":"你好"}`，每秒最多 8 次，每次 1 至 256 个 UTF-8 字节，禁止控制字符和双向文本控制符。不传剪贴板。移动会话不协商电脑间 QUIC、Tailscale、区域帧或 H.264，不提供文件、电源、应用目录和启动操作。详见[移动协商](../../crates/server/src/http/desktop_live/hub/mobile.rs)、[旧版观看测试](../../crates/server/src/http/desktop_live/mobile_tests.rs)和[双向会话测试](../../crates/server/src/http/desktop_live/mobile_session_tests.rs)。
 
 ### 6、独立空库联调
 
@@ -339,6 +355,6 @@ LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empt
 
 [联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号混合候选、Tailscale 保留地址拒绝、主控接收反馈、回退通知、区域帧和拼图协商、垂直滚动复用、手动带宽配置、确认方向和旧底图编号丢弃。H.264 使用模拟封装，核对协商、连续转发、主控回退、迟到帧丢弃及 JPEG 恢复，不验证真实视频解码。工具检查使用合成应用目录、内存文件和模拟启动、电源消息，不操作本机桌面。画面、输入和直连候选也使用合成数据。真实 QUIC、另存为、应用启动和系统电源窗口需在测试机单独验证。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
 
-移动观看部分使用模拟 Android、iOS 和 Windows 客户端，核对目录、拒绝、撤销、JPEG 中转及管理台计数。通过带有 `127.0.0.1` 证书 SAN 的隔离回环代理时，可加 `--tls-ca <测试根证书路径>` 验证 HTTPS 和 WSS。协议联调不覆盖手机解码、系统权限或后台行为。
+移动部分使用模拟 Android、iOS 和 Windows 客户端，核对目录、新旧版本交叉观看、双向控制的同意与拒绝、中文文本、副屏、撤销、JPEG 中转及管理台计数。两个连接方向都用合成候选检查局域网信令和回退。副屏在模拟直连后请求 1080p、每秒 15 帧，回到 WSS 后请求 720p、每秒 20 帧。通过带有 `127.0.0.1` 证书 SAN 的隔离回环代理时，可加 `--tls-ca <测试根证书路径>` 验证 HTTPS 和 WSS。协议联调不覆盖真实端间 TLS、扩展屏采集、手机解码、系统权限或后台行为。
 
 [返回文档中心](../README.md)

@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 单机反向代理样例<br>
 > **对应代码** — [Nginx 配置样例](../../deploy/nginx.conf.example)、`deploy/compose.yaml`、`crates/server/src/http/static_files.rs`、`crates/server/src/http/observability.rs`、`tools/verify-proxy.py`<br>
 > **维护提示** — 更改域名、证书、受信网络、Web 客户端资源或端口后，重做页面、API 与三个 WebSocket 入口的验证。<br>
-> **最后验证** — 2026-12-26 核对桌面协议源码。2026-12-21 在 Windows、Nginx 1.31.11 与合成后端核对三条升级路由。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
+> **最后验证** — 2026-12-29 核对移动协议请求头。2026-12-21 在 Windows、Nginx 1.31.11 与合成后端核对三条升级路由。2026-12-13 在 Linux、Nginx 1.30.5、独立 PostgreSQL 测试实例与临时本机证书下验证代理
 
 ## 一、适用条件
 
@@ -63,6 +63,8 @@ curl -fsS http://127.0.0.1:21114/health
 ```
 
 以上命令假定 Nginx 正在运行且采用系统默认配置路径。使用服务管理器时按实际站点生效方式重载。请单独核对代理的上传体积和超时设置是否适合录像与文件场景。
+
+主分支的[移动会话](../10-developer-api/01-contract.md)还会按需发送 `X-LumaPier-Mobile-Control`、`X-LumaPier-Android-Host`、`X-LumaPier-Display` 和 `X-LumaPier-Mobile-Lan`。仅透传客户端实际发送的头。缺少相应声明时，控制、接听或副屏请求不能建立，局域网直连不可用时仍可使用站点中转。
 
 ## 四、验收与回退
 
