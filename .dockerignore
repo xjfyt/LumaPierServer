@@ -9,6 +9,7 @@ docs/*
 !docs/self-signed-client.en.md
 !docs/self-signed-client.zh-CN.md
 
+/.local-archive
 /release-packages
 /deploy
 /web/node_modules
