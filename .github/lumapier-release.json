@@ -1,17 +1,17 @@
 {
-  "version": "v0.1.3",
+  "version": "v0.1.4",
   "runs": {
     "images": {
-      "id": 51950425578,
-      "commit": "bcdb4c0982ceb0b87c42392ec568aa859397a2a5",
+      "id": 52487782807,
+      "commit": "7d3ae23f1e9ac1e1486d983956ae52935820183d",
       "artifacts": {
-        "LumaPier-Server-linux-amd64": "sha256:d4994b5834273d5d04e0870729df92bf79a9fbd200ec45094cecc0402acb2bb8",
-        "LumaPier-Server-linux-arm64": "sha256:65e9c824c57e6049c55c637ae02b1475dc65654e2dc6793afbdd5a9d4d08dc3f"
+        "LumaPier-Server-linux-amd64": "sha256:f8ff16fb489d4ab4dccbd7913c140dc017dd52868fd8955db2af6c3e45e5d16c",
+        "LumaPier-Server-linux-arm64": "sha256:0ee7d2b24737bbb0c3d971f6c53597b55fb1aca3d97a6c6c262bd337cae91d76"
       }
     },
     "checks": {
-      "id": 51950425642,
-      "commit": "bcdb4c0982ceb0b87c42392ec568aa859397a2a5"
+      "id": 52487782908,
+      "commit": "7d3ae23f1e9ac1e1486d983956ae52935820183d"
     }
   }
 }

@@ -21,7 +21,7 @@
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
 | `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
 | `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
-| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话。主分支另支持同账号手机与 Windows 的会话，见第六节 |
+| `/api/desktop/` | 桌面版 v0.1.2 至 v0.1.4 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话。v0.1.4 另支持同账号手机与 Windows 的会话，见第六节 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
@@ -154,7 +154,7 @@
 
 总览 `activity` 以 `/api/admin/config/admin` 的 `audit_timezone` 划分自然日，部署默认上海，无效或缺失时区按 UTC。按日期升序返回截至查询时点的连续 7 或 30 天，包含今天，无事件的日期补零。每行含 `day`、`sessions`、`controllers`、`devices` 和 `logins`。旧服务可能始终返回 7 天，调用方需核对实际日期与长度。统计与导出规则见[管理台说明](../04-modules/01-console.md)。
 
-主分支的 `GET /api/admin/overview` 向完整管理员返回 `data.desktop_live`，只读[当前 API 进程的桌面通道计数](../../crates/server/src/http/desktop_live/hub/overview.rs)。它与既有 `totals`、`activity` 独立，切换 `days` 不改变统计范围。旧站点可能缺少此字段，暂时无法读取时返回 `null`。两种情况都不能按零处理。
+v0.1.4 的 `GET /api/admin/overview` 向完整管理员返回 `data.desktop_live`，只读[当前 API 进程的桌面通道计数](../../crates/server/src/http/desktop_live/hub/overview.rs)。它与既有 `totals`、`activity` 独立，切换 `days` 不改变统计范围。旧站点可能缺少此字段，暂时无法读取时返回 `null`。两种情况都不能按零处理。
 
 | 字段 | 统计口径 |
 | --- | --- |
@@ -203,7 +203,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 ### 1、身份与目录
 
-本节前四小节说明电脑之间的连接。主分支新增的手机观看、控制、接听和副屏仅适用第 5 小节列出的能力。
+本节前四小节说明电脑之间的连接。v0.1.4 新增的手机观看、控制、接听和副屏仅适用第 5 小节列出的能力。
 
 使用[原生登录](../03-config/03-sign-in.md)返回的会话，只传一个 `Authorization: Bearer <登录令牌>`。不接受 `api-token`。登录时提供 `id=lumapier-desktop:<设备名>`、按站点持久化的随机 UUID v4 和 `deviceInfo.os`（Windows、macOS 或 Linux）。服务端复核当前账号、登录令牌及对应的原生登录记录。密码和 SSO 登录走同一登记路径。
 
@@ -248,7 +248,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 | `lan` | 仅同账号，每端各发一次。`cert` 为 Base64 编码的会话公钥证书，编码后最多 900 字节。`addrs` 含 1 至 4 个不重复的 IPv4 地址和端口组合，默认仅接收私有 IPv4 地址，协商成功后可混入下述 Tailscale 地址，端口至少为 1024。仅发送公有信息，禁止传送私钥 |
 | `relay` | 同账号任一端通知对方回退到 WSS 中转。服务器仅转发首次通知，此会话不再交换直连候选 |
 
-以上消息均带当前 `sid`。同账号客户端只尝试对方公布且经本地路由检查的候选。v0.1.2 仅使用同一私有 IPv4 子网。v0.1.3 优先同子网，另支持[受限的跨子网候选](../03-config/01-network.md)与独立协商的 Tailscale 路径。主控先连接，被控端在未选定连接时可从公布的端口反向发起握手。两个方向都核对本次会话的证书和地址端口，最终只确认一条 QUIC 流。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
+以上消息均带当前 `sid`。同账号客户端只尝试对方公布且经本地路由检查的候选。v0.1.2 仅使用同一私有 IPv4 子网。v0.1.3 和 v0.1.4 优先同子网，另支持[受限的跨子网候选](../03-config/01-network.md)与独立协商的 Tailscale 路径。主控先连接，被控端在未选定连接时可从公布的端口反向发起握手。两个方向都核对本次会话的证书和地址端口，最终只确认一条 QUIC 流。跨账号始终由站点中转。直连仍需 WSS 保持在线和复查授权。应区分两类中断，端间 UDP 不可用可回退中转，WSS 断开则终止会话。
 
 **可选 Tailscale 候选**　同账号两端均在 v2 升级时发送唯一的 `X-LumaPier-Tailnet: 1`，接受邀请后 `started` 才包含 `tailnet=true`。双方可在同一条 `lan` 消息中混合局域网地址和 `100.64.0.0/10` 内的候选，总数仍不超过 4。排除首尾地址及 [Tailscale 保留地址](https://tailscale.com/docs/reference/reserved-ip-addresses)中的 `100.100.0.0/24`、`100.100.100.0/24`、`100.115.92.0/23` 和 `100.101.102.103`。候选中存在不允许的地址时，整条消息不转发。服务端只核对账号和消息范围，客户端仍需核对本地接口和路由。Tailscale 底层可能使用中继，服务端无法据此判定物理路径。
 
@@ -314,7 +314,7 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 
 ### 5、同账号手机与 Windows 连接
 
-先升级服务端，再升级配套的 Windows 和移动客户端。本节仅适用于新版服务端。原有 Android、iOS 登录及浏览器不会自动得到新通道的访问资格。移动安装仍使用原来的观看身份登记，新增能力只对明确声明该能力的本次连接有效。
+先升级服务端，再升级配套的 Windows 和移动客户端。本节从服务端 v0.1.4 起适用。原有 Android、iOS 登录及浏览器不会自动得到新通道的访问资格。移动安装仍使用原来的观看身份登记，新增能力只对明确声明该能力的本次连接有效。
 
 | 步骤 | 请求和结果 |
 | --- | --- |

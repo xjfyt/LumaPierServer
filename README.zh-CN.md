@@ -4,7 +4,7 @@
 
 ## 一、下载与首次部署
 
-LumaPierServer 将身份、设备、连接授权、策略、通讯录和审计放在同一管理台。从 [v0.1.3 发行页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)选择 Linux amd64 或 arm64，按[离线部署手册](docs/02-getting-started/02-offline.md)核验包和摘要。先阅读[版本说明](docs/08-progress/08-release-013.md)。从 beta.11 升级时需先在隔离环境演练管理库 296 至 298 的升级和恢复。首次部署按下列顺序操作。
+LumaPierServer 将身份、设备、连接授权、策略、通讯录和审计放在同一管理台。从 [v0.1.4 发行页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.4)选择 Linux amd64 或 arm64，按[离线部署手册](docs/02-getting-started/02-offline.md)核验包和摘要。先阅读[版本说明](docs/08-progress/09-release-014.md)。从 v0.1.3 升级沿用管理库 298。请先结束会话并备份，先升服务端，再升级客户端。从 beta.11 升级时需先在隔离环境演练管理库 296 至 298 的升级和恢复。首次部署按下列顺序操作。
 
 1. 参照[安装与首次连接](docs/02-getting-started/01-deploy.md)准备镜像、PostgreSQL 和信令组件。
 2. 设置[服务地址和 WebSocket](docs/03-config/01-network.md)，打开 `/_admin/`，创建管理员。beta.10 新站默认可选二次验证，beta.9 的首次登录仍按该版提示绑定验证器。

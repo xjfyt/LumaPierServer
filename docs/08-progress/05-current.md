@@ -3,7 +3,7 @@
 > **状态** — CURRENT · beta.9 至 beta.10 的复验结果及后续主分支变化<br>
 > **对应代码** — 前十一章自 `e75ae37cde3931dbb58de14ae6186db59fb00150` 至构建提交 `3cbd4b8fa6222be963d353bfe570d9ff63ff0cf2`。后续改动见第十二至十五章，路径均以服务端仓库根目录为准。<br>
 > **维护提示** — 合入后复核文件范围，按同一提交的测试、镜像和恢复记录更新证据。另发版本时单独编写发行说明。<br>
-> **最后验证** — 2026-12-29（开发版双向远控、副屏与兼容回归，历史验收按原日期）
+> **最后验证** — 2026-12-29（v0.1.4 本地隔离验证及发布输入，历史验收按原日期）
 
 ## 一、如何判断是否需要复测
 
@@ -370,5 +370,17 @@ Node.js 24 的 17 项测试通过。[Chromium 复验](../../tools/console-smoke/
 - [实时通道](../../crates/server/src/http/desktop_live/hub.rs)与[手机会话](../../crates/server/src/http/desktop_live/hub/mobile.rs)增加一次系统授权等待阶段。复查同意、重复请求、撤销、断开、超时和迟到应答，等待期间不转发画面。旧版直接接受流程保留。
 - Rust 工作区 544 项通过，3 项外部条件测试依原配置忽略。管理台隔离副本冻结安装后 54 套、250 项测试通过，两种构建的 57 份产物均与仓库一致。
 - [隔离联调](../../tools/smoke_desktop.py)在本机临时 PostgreSQL、HTTPS/WSS 下通过 25 项业务检查，包含确认直连前的中转预览。另用实际 Dart 服务与模拟设备，验证竖屏副屏切换和控制输入恢复。Android 在第 30 秒同意，再经 6 秒模拟系统授权后可以正常接通。已销毁临时实例和测试账号，未验证系统原生弹窗或真实网络性能。
+
+## 十六、2026-12-29 服务端 v0.1.4 发布准备
+
+[v0.1.4 说明](09-release-014.md)汇总第十三至十五章的管理台、网页连接、同账号手机与 Windows 会话改动。v0.1.3 和 v0.1.4 均使用管理库 298。先备份和升级站点，再切换兼容的客户端。升级时需保持同一 API 进程处理设备查询、邀请和会话。
+
+| 复核项 | 本地结果 |
+|---|---|
+| 离线包文档 | 网络和代理说明新增的两个链接曾指向包外接口文件。改为指向发行标签下的接口手册后，`python -B tools/test_github_release.py` 9 项通过 |
+| 安装记录 | [桌面联调](../../tools/smoke_desktop.py)增加两份手机安装。原有[升级演练](../../tools/verify-desktop-upgrade.sh)只核对四台电脑，现同时检查三台 Windows、一台 macOS、一台 Android 和一台 iOS，保留两个账号、唯一编号及偏好版本检查 |
+| 数据与会话 | Windows 本机使用临时 PostgreSQL 17 空库和独立 HTTPS/WSS 回环，25 项联调检查通过。直接执行演练脚本的登记对账 SQL，六条记录与预期一致。测试实例和临时证书已销毁 |
+
+[工作区检查](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782908)与[双架构镜像](https://github.com/xjfyt/LumaPierServer/actions/runs/52487782807)对应[构建提交](https://github.com/xjfyt/LumaPierServer/commit/7d3ae23f1e9ac1e1486d983956ae52935820183d)。离线包实际安装、数据库恢复和升级以[托管验收](https://github.com/xjfyt/LumaPierServer/actions/workflows/lumapier-release.yml)的运行记录为准。本地检查未覆盖实体手机、无线链路性能和生产环境升级。
 
 [返回文档中心](../README.md)
