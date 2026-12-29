@@ -136,6 +136,15 @@ describe("web connection entry", () => {
     expect(await currentAccount()).toEqual(account);
   });
 
+  it("only shows presence supplied as an explicit boolean by the directory", async () => {
+    localStorage.setItem(clientSession, session);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      total: 4, data: [{ id: "a", online: true }, { id: "b", online: false }, { id: "c" }, { id: "d", online: "false" }],
+    }));
+    const { devices } = await directory(1);
+    expect(devices.map((device) => device.online)).toEqual([true, false, undefined, undefined]);
+  });
+
   it("cancels obsolete directory requests and lets a new page load normally", async () => {
     localStorage.setItem(clientSession, session);
     vi.mocked(fetch).mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {

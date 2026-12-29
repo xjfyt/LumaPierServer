@@ -1,9 +1,10 @@
 import type { ConsoleLaunch } from "./handoff";
 
 export type Account = { guid: string; name: string; display_name?: string };
-export type Device = { id: string; name: string; platform: string; time?: number };
+export type Device = { id: string; name: string; platform: string; time?: number; online?: boolean };
 type Peer = {
   id: string;
+  online?: boolean;
   note?: string;
   info?: { device_name?: string; os?: string };
   preference?: { alias?: string };
@@ -214,6 +215,7 @@ export async function directory(page: number, signal?: AbortSignal): Promise<{ d
   if (!Array.isArray(result.data) || !Number.isSafeInteger(result.total)) throw new ClientError(500);
   const devices = result.data.map((row: Peer) => ({
     id: row.id, name: row.preference?.alias || row.note || row.info?.device_name || "", platform: row.info?.os || "",
+    ...(typeof row.online === "boolean" ? { online: row.online } : {}),
   }));
   return { devices, total: result.total };
 }

@@ -12,6 +12,7 @@ import {
 } from "./client";
 import { isFresh, takeConsoleLaunch, type ConsoleLaunch } from "./handoff";
 import { language, messages, type Language, type Messages } from "./messages";
+import { DeviceTile } from "./DeviceTile";
 import "./style.css";
 
 function Dialog({ text, watching, onLogin, close }: {
@@ -271,21 +272,26 @@ function App({ launch, entry }: { launch?: ConsoleLaunch; entry: { kind: Connect
     </div></header>
     <main>
       <section className="hero" aria-labelledby="connect-title">
-        <h1 id="connect-title">{watching ? text.watchTitle : text.title}</h1>
-        <p id="mode-hint" role="status">{watching ? text.watchHint : text.hint}</p>
-        {lockedWatch ? <div className="watch-badge"><Eye aria-hidden/>{text.watch}</div> :
-          <div className="modes" role="group" aria-label={text.mode}>
-            <button disabled={checking} aria-pressed={!watching} onClick={() => selectMode(false)}>
-              <Desktop aria-hidden/>{text.control}
-            </button>
-            <button disabled={checking} aria-pressed={watching} onClick={() => selectMode(true)}>
-              <Eye aria-hidden/>{text.watch}
-            </button>
-          </div>}
+        <div className="mode-bar">
+          <div>
+            <h1 id="connect-title">{watching ? text.watchTitle : text.title}</h1>
+            <p id="mode-hint" role="status">{watching ? text.watchHint : text.hint}</p>
+          </div>
+          {lockedWatch ? <div className="watch-badge"><Eye aria-hidden/>{text.watch}</div> :
+            <div className="modes" role="group" aria-label={text.mode}>
+              <button disabled={checking} aria-pressed={!watching} onClick={() => selectMode(false)}>
+                <Desktop aria-hidden/>{text.control}
+              </button>
+              <button disabled={checking} aria-pressed={watching} onClick={() => selectMode(true)}>
+                <Eye aria-hidden/>{text.watch}
+              </button>
+            </div>}
+        </div>
+        <label className="id-label" htmlFor="remote-id">{text.id}</label>
         <form className="connect" onSubmit={(event) => { event.preventDefault(); connect(id); }}>
           <div className="id-input">
             <Desktop weight="duotone"/>
-            <input ref={input} readOnly={checking && !!launch} aria-label={text.id} autoComplete="off" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" spellCheck={false}
+            <input id="remote-id" ref={input} readOnly={checking && !!launch} autoComplete="off" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" spellCheck={false}
               placeholder={text.placeholder} aria-invalid={invalid} aria-describedby={invalid ? "invalid-id" : undefined}
               onChange={(event) => editId(event.target.value)} value={id} />
             {id && <button className="icon" type="button" aria-label={text.clear} onClick={() => {
@@ -319,7 +325,7 @@ function App({ launch, entry }: { launch?: ConsoleLaunch; entry: { kind: Connect
           </div>
         </div>
         {busy || libraryError || !account || !devices.length ?
-          <div className="empty" role="status">
+          <div className={busy || libraryError || account ? "empty" : "empty welcome"} role="status">
             {recent ? <MonitorArrowUp weight="duotone"/> : <Devices weight="duotone"/>}
             <strong>{busy ? text.wait : libraryError ? text[libraryError] : !account ? text.loggedOut : recent ? text.noRecent : text.noDevices}</strong>
             {!busy && (libraryError ?
@@ -328,12 +334,8 @@ function App({ launch, entry }: { launch?: ConsoleLaunch; entry: { kind: Connect
               {!account && <button className="text" onClick={() => setDialog("login")}>{text.account}<ArrowRight/></button>}</>)}
           </div> :
           <div className={list ? "devices rows" : "devices"}>
-            {devices.map((device) => <button key={device.id} className="device" onClick={() => connect(device.id)}
-              aria-describedby={watching ? "mode-hint" : undefined}>
-              <Desktop weight="duotone"/><span><strong>{device.name || formatId(device.id)}</strong>
-                <small>{[device.name ? formatId(device.id) : "", device.platform].filter(Boolean).join(" · ")}</small></span>
-              {watching ? <Eye aria-label={text.watch}/> : <ArrowRight />}
-            </button>)}
+            {devices.map((device) => <DeviceTile key={device.id} device={device}
+              recent={recent} watching={watching} text={text} connect={connect} />)}
           </div>}
         {account && recent && !busy && !!devices.length &&
           <button className="text forget" onClick={forgetRecent}>{text.clearRecent}</button>}
