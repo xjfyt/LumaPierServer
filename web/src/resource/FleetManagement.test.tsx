@@ -41,8 +41,10 @@ it("presets clear exact matches and competing filters but preserve sort directio
   const html = renderToStaticMarkup(<FleetManagement filters={{ ...sort, owner_id: "0" }} apply={vi.fn()} />);
   expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
   expect(html.replace(/<[^>]+>/g, "")).toContain("全部设备144online79offline—noHeartbeat—未绑定账号0");
+  expect(html).toMatch(/<option value="unassigned_devices" selected="">未绑定账号 · 0<\/option>/);
   const combined = renderToStaticMarkup(<FleetManagement filters={draft} apply={vi.fn()} />);
   expect(combined).not.toContain('aria-pressed="true"');
+  expect(combined).toContain('<option value="" disabled="" selected="">filters</option>');
 });
 
 it("sorts recent heartbeats first and IDs ascending without losing filters", () => {

@@ -1,0 +1,101 @@
+.peer-overlay {
+  background: light-dark(rgb(17 23 35 / 34%), rgb(0 0 0 / 56%));
+}
+
+.peer-inspector {
+  background: var(--console-canvas);
+  box-shadow: var(--shadow-dialog);
+}
+
+.peer-inspector-body {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.peer-inspector-body > :is(section, .peer-summary, .divide-y) {
+  border-radius: var(--console-radius);
+  border: 1px solid var(--console-edge);
+  background: var(--console-panel);
+}
+
+.peer-inspector-body > :is(section, .peer-summary) {
+  padding: 1rem;
+}
+
+.peer-summary-status > button {
+  margin-inline-start: auto;
+}
+
+.peer-inspector-body :is(.peer-quick-actions, .peer-summary-status) button {
+  border-radius: var(--control-radius);
+  justify-content: center;
+}
+
+.peer-summary:has(.peer-audit) {
+  padding-bottom: 0;
+}
+
+.peer-audit {
+  border-top: 1px solid var(--console-divider);
+}
+
+.peer-audit summary {
+  min-height: 44px;
+  list-style: none;
+}
+
+.peer-audit summary::-webkit-details-marker {
+  display: none;
+}
+
+.peer-audit summary:hover {
+  color: var(--text-color-kumo-link);
+}
+
+.peer-audit[open] summary svg {
+  rotate: 180deg;
+}
+
+.peer-audit nav {
+  padding-bottom: .5rem;
+}
+
+@media (max-width: 639px) {
+  .peer-inspector-body > :is(section, .peer-summary) {
+    padding-inline: .75rem;
+  }
+
+  .peer-summary-status .peer-heartbeat {
+    order: 1;
+    width: 100%;
+  }
+
+  .peer-inspector-body .peer-quick-actions button {
+    min-width: 0;
+    flex: 1 1 6rem;
+    height: auto;
+    padding-block: .5rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-keyboard]) .peer-inspector {
+    transition: translate var(--console-open), opacity var(--console-open);
+  }
+
+  :root:not([data-keyboard]) .peer-overlay {
+    transition: opacity var(--console-open);
+  }
+
+  @starting-style {
+    :root:not([data-keyboard]) .peer-inspector {
+      translate: 1.25rem 0;
+      opacity: 0;
+    }
+
+    :root:not([data-keyboard]) .peer-overlay {
+      opacity: 0;
+    }
+  }
+}

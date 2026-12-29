@@ -49,7 +49,7 @@ export function InventoryCards({ rows, zone, filter, checkbox, actions }: {
                 <p className="mt-0.5 truncate text-xs text-kumo-subtle" title={system}>{system}</p>
               </div>
               <div className="inventory-status">
-                <span data-presence={presence}>{t(presence)}</span>
+                <span className="device-presence" data-presence={presence}>{t(presence)}</span>
                 {row.status !== 1 && <span className="text-kumo-danger">{t("disabled")}</span>}
               </div>
             </div>

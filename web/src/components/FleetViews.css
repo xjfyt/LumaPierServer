@@ -2,6 +2,42 @@
   container: fleet / inline-size;
 }
 
+.fleet-switch {
+  background: var(--console-edge);
+  border-radius: var(--control-radius);
+}
+
+.fleet-switch button {
+  color: var(--text-color-kumo-subtle);
+  border-radius: 7px;
+}
+
+.fleet-switch button[aria-pressed="true"] {
+  color: var(--text-color-kumo-default);
+  background: var(--console-panel);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+  font-weight: 600;
+}
+
+.inventory-presets button {
+  border-radius: var(--control-radius);
+}
+
+.inventory-presets button[aria-pressed="true"] {
+  background: var(--console-accent);
+  border-color: color-mix(in srgb, var(--console-nav-marker) 50%, var(--console-edge));
+  color: var(--text-color-kumo-link);
+}
+
+.inventory-presets button strong {
+  font-size: var(--text-xs);
+  color: var(--text-color-kumo-subtle);
+}
+
+.inventory-presets button[aria-pressed="true"] strong {
+  color: inherit;
+}
+
 /* Keep the inspection label readable, particularly in a narrow workspace. */
 @media (min-width: 640px) {
   [data-fleet-filter] {
@@ -21,6 +57,92 @@
 @media (max-width: 639px) {
   [data-fleet-filter="inspection"] {
     flex-basis: 100%;
+  }
+
+  [data-inventory] > header {
+    row-gap: .25rem;
+    margin-bottom: .5rem;
+  }
+
+  .inventory-query {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: .5rem;
+  }
+
+  .inventory-preset-select, .inventory-query .admin-filter-panel {
+    margin: 0;
+    padding: 0 .625rem;
+    border: 1px solid var(--console-edge);
+    border-radius: var(--control-radius);
+    font-size: var(--text-sm);
+    min-width: 0;
+    color: var(--text-color-kumo-default);
+  }
+
+  .inventory-query .admin-filter-panel > button {
+    gap: .375rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+
+  .inventory-query .admin-filter-panel > button svg {
+    flex: none;
+  }
+
+  .inventory-query:has(.admin-filter-panel > button[aria-expanded="true"]) {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: .5rem;
+  }
+
+  .inventory-query .admin-filter-panel :is(input, select) {
+    font-size: 1rem;
+  }
+
+  [data-inventory] .group-selection {
+    min-height: 44px;
+    margin-bottom: 0;
+  }
+
+  [data-inventory] .group-selection label {
+    align-items: center;
+    padding-block: .75rem;
+  }
+
+  [data-inventory] .group-selection > button {
+    flex: 1 1 7rem;
+    min-width: 0;
+    height: auto;
+    min-height: 44px;
+    justify-content: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-inventory] .group-selection[data-selected="false"] > :is([role="status"], button[data-kumo-component="Button"]) {
+    display: none;
+  }
+
+  [data-inventory] .group-selection[data-selected="true"] {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin-block: .5rem;
+    padding: .5rem .625rem;
+    border: 1px solid var(--console-edge);
+    border-radius: var(--console-radius);
+    background: var(--console-panel);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .admin-workspace:has([data-inventory] .group-selection[data-selected="true"]) {
+    scroll-padding-top: 10rem;
+  }
+
+  @media (max-height: 520px) {
+    [data-inventory] .group-selection[data-selected="true"] {
+      position: static;
+    }
   }
 }
 
@@ -74,18 +196,6 @@
     height: auto;
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-
-  .inventory-presets {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding: 3px;
-    scroll-snap-type: x proximity;
-  }
-
-  .inventory-presets button {
-    flex: none;
-    scroll-snap-align: start;
   }
 
   [data-inventory] .group-selection {

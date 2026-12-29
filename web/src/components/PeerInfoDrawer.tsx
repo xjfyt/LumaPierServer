@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useKumoToastManager } from "@cloudflare/kumo/components/toast";
 import { copyToClipboard } from "../lib/clipboard";
-import { CopySimple, X } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, CopySimple, X } from "@phosphor-icons/react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Table } from "@cloudflare/kumo/components/table";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
@@ -22,6 +22,7 @@ import { DeviceWakeAction } from "./DeviceWakeControl";
 import { PeerQuickActions } from "./PeerQuickActions";
 import { ConnectionPreview } from "../features/roles/ConnectionPreview";
 import { fleetLabels } from "../resource/fleetLabels";
+import "./PeerInfoDrawer.css";
 
 const ACTIVE_CONNECTION_PAGE_SIZE = 50;
 
@@ -93,21 +94,8 @@ function DetailItem({
 
 function StatusPill({ presence }: { presence: DevicePresence }) {
   const { t } = useTranslation();
-  const online = presence === "online";
   return (
-    <span
-      className={`inline-flex min-h-7 items-center gap-2 rounded-md border px-2.5 text-xs font-medium ${
-        online
-          ? "border-kumo-success/25 bg-kumo-success-tint/60 text-kumo-success"
-          : "border-kumo-line bg-kumo-base text-kumo-subtle"
-      }`}
-    >
-      <span
-        className={`inline-flex size-2.5 rounded-full ${
-          online ? "bg-kumo-success" : "bg-kumo-subtle/60"
-        }`}
-        aria-hidden="true"
-      />
+    <span className="device-presence" data-presence={presence}>
       {t(presence)}
     </span>
   );
@@ -152,6 +140,7 @@ export function PeerInfoDrawer({
         <span className={compact ? "min-w-0 whitespace-normal break-all text-left font-mono tabular-nums" : "font-mono tabular-nums"}>
           {peerId || "—"}
         </span>
+        {compact && <CaretRight size={13} aria-hidden className="shrink-0" />}
       </Tooltip>
 
       {open && createPortal(
@@ -224,9 +213,9 @@ export function PeerPanel({ row, scope, onClose }: {
   return (
     <div className="fixed inset-0 z-50">
       <button type="button" tabIndex={-1} aria-label={t("close")}
-        className="absolute inset-0 bg-black/35" onClick={onClose} />
+        className="peer-overlay absolute inset-0" onClick={onClose} />
       <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-kumo-line bg-kumo-elevated text-kumo-default shadow-xl outline-none">
+        className="peer-inspector absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-kumo-line text-kumo-default outline-none">
         <header className="flex shrink-0 items-center gap-3 border-b border-kumo-line bg-kumo-base px-4 py-3 sm:px-5">
           <DeviceSystemIcon os={row.os} tile />
           <div className="min-w-0 flex-1">
@@ -248,23 +237,30 @@ export function PeerPanel({ row, scope, onClose }: {
           </Button>
         </header>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 [scrollbar-gutter:stable] sm:p-5">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
+        <div className="peer-inspector-body min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-5 sm:[scrollbar-gutter:stable]">
+          <div className="peer-summary space-y-3">
+            <div className="peer-summary-status flex flex-wrap items-center gap-2">
               <StatusPill presence={presence} />
               {(row.status === 1 || row.status === 2) && (
-                <span className={`rounded-md border border-kumo-line px-2.5 py-1 text-xs font-medium ${row.status === 1 ? "text-kumo-default" : "text-kumo-danger"}`}>
+                <span className={`rounded-full bg-kumo-elevated px-2.5 py-1 text-xs font-medium ${row.status === 1 ? "text-kumo-subtle" : "text-kumo-danger"}`}>
                   {t(row.status === 1 ? "enabled" : "disabled")}
                 </span>
               )}
-              {heartbeat && <span className="text-xs tabular-nums text-kumo-subtle">{t("lastHeartbeatAt")} · {heartbeat}</span>}
+              {heartbeat && <span className="peer-heartbeat text-xs tabular-nums text-kumo-subtle">{t("lastHeartbeatAt")} · {heartbeat}</span>}
               {admin && enrolled && (
                 <DeviceWakeAction peerId={peerId} rowId={rowId} lastHeartbeat={numberValue(row.last_online_time)}
                   isAdmin={admin} open={wakeOpen} onOpenChange={setWakeOpen} />
               )}
             </div>
             {scope && (scope === "my" || admin) && <PeerQuickActions row={row} scope={scope} details />}
-            {admin && peerId && <AuditLinks peerId={peerId} />}
+            {admin && peerId && (
+              <details className="peer-audit">
+                <summary className="flex cursor-pointer items-center justify-between text-sm font-medium">
+                  {t("auditRecords")}<CaretDown size={15} aria-hidden />
+                </summary>
+                <AuditLinks peerId={peerId} />
+              </details>
+            )}
           </div>
 
           <section className="rounded-xl border border-kumo-line bg-kumo-base p-3">

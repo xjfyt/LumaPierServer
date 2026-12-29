@@ -67,7 +67,7 @@ it("loads only one bounded summary, displays the newest records in console time 
   for (const text of [
     'role="dialog"', "Manager · #9", "Finance", "OS login", "online", "disabled", "connect admin",
     "wake device", "deviceActivityFrom mobile", "2026-12-19 05:00:00", "deviceActivityTimeout",
-    "auditEndUnknown", "2+", 'aria-expanded="false"', "deviceShowTimeline",
+    "auditEndUnknown", "2+", 'aria-expanded="false"', "deviceShowTimeline", "auditRecords",
   ]) expect(html).toContain(text);
   expect(html).not.toMatch(/older|preview body|>cpu<|>memory</);
   for (const [path, field] of [
@@ -82,7 +82,7 @@ it.each([
   state.admin = admin;
   const html = panel(scope);
   expect(state.query).not.toHaveBeenCalled();
-  expect(html).not.toMatch(/Manager|deviceActivity|wake device|connect admin|connectionGrantPreview|audit_conn|effectiveStrategy/);
+  expect(html).not.toMatch(/Manager|deviceActivity|wake device|connect admin|connectionGrantPreview|audit_conn|auditRecords|effectiveStrategy/);
   if (scope === "my") expect(html).toContain("connect my");
   else expect(html).not.toMatch(/OS login|private-uuid|10\.0\.0\.1|connect my/);
 });

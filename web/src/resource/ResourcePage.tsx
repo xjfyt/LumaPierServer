@@ -308,9 +308,17 @@ export function ResourcePage({
   const filterInventory = (name: string, value: string) => applyInventory(editFilter(draft, name, value));
   const columns = managed ? inventoryColumns(i18n.language, t, displayTimeZone, filterInventory)
     : cfg.columns.map((column) => ({ ...column, label: t(column.label) }));
-  const switchView = (mode: FleetMode) => {
-    if (mode === "wall" || mode === "watch") move?.clearSelection();
-    layout?.remember(mode);
+  const [pendingView, setPendingView] = useState<{ mode: FleetMode; filters?: Record<string, string> }>();
+  const switchView = (mode: FleetMode, savedFilters?: Record<string, string>, confirmed = false) => {
+    if (savedFilters || mode === "wall" || mode === "watch") {
+      if (move?.selectedCount && !confirmed) {
+        setPendingView({ mode, filters: savedFilters });
+        return;
+      }
+      move?.clearSelection();
+    }
+    if (savedFilters) applyInventory(savedFilters);
+    else layout?.remember(mode);
     setDeviceView(mode);
   };
   const total = data?.total ?? 0;
@@ -419,11 +427,7 @@ export function ResourcePage({
             )}
             {fleetKey && (
               <FleetViews key={fleetKey} storageKey={fleetKey} mode={deviceView} managed={managed} filters={draft} fields={definitions}
-                apply={(view) => {
-                  move?.clearSelection();
-                  applyInventory(view.filters);
-                  setDeviceView(view.mode);
-                }} />
+                apply={(view) => switchView(view.mode, view.filters)} />
             )}
             {cfg.name === "my_peer" && <PreferenceImportButton />}
             <Button variant="secondary" disabled={isFetching || emptyWatch || invalidOwner || draft !== filters} aria-busy={isFetching}
@@ -439,12 +443,14 @@ export function ResourcePage({
 
       {groupPresence && <DeviceGroupToolbar value={draft.name ?? ""} change={(name) => setFilter("name", name)}
         pending={isFetching || draft !== filters} refresh={() => void refetch()} asOf={data?.as_of} zone={displayTimeZone} />}
-      {managed && !showWall && <FleetManagement filters={draft} apply={applyInventory} />}
-      {definitions.length > 0 && (
-        <ResourceFilters key={appliedView} definitions={definitions} filters={draft} setFilter={setFilter}
-          clearFilters={clearFilters} timeZone={auditTimeZone} setAuditRange={setAuditRange}
-          showDeviceGroups={managed} />
-      )}
+      <div className={managed && !showWall ? "inventory-query" : "contents"}>
+        {managed && !showWall && <FleetManagement filters={draft} apply={(next) => applyInventory(next, false)} />}
+        {definitions.length > 0 && (
+          <ResourceFilters key={appliedView} definitions={definitions} filters={draft} setFilter={setFilter}
+            clearFilters={clearFilters} timeZone={auditTimeZone} setAuditRange={setAuditRange}
+            showDeviceGroups={managed} />
+        )}
+      </div>
       {cfg.csvFilename && (
         <AuditExport key={JSON.stringify([page, pageSize, filters])} api={cfg.api} filename={cfg.csvFilename}
           rows={rows} page={page} idField={idField} refresh={() => void refetch()} params={activeFilters}
@@ -685,6 +691,18 @@ export function ResourcePage({
         </>
       )}
 
+      {pendingView && <ConfirmDialog
+        open destructive={false}
+        title={t("roleClearSelection")}
+        description={fleetLabels(i18n.language).discard(move?.selectedCount ?? 0)}
+        confirmLabel={t("roleClearSelection")}
+        cancelLabel={t("cancel")}
+        onOpenChange={(open) => { if (!open) setPendingView(undefined); }}
+        onConfirm={() => {
+          switchView(pendingView.mode, pendingView.filters, true);
+          setPendingView(undefined);
+        }}
+      />}
       <ConfirmDialog
         open={deleteTarget !== null}
         title={t("confirmDeleteTitle")}

@@ -1,6 +1,6 @@
 .inventory-cards {
   display: grid;
-  gap: 1rem;
+  gap: .75rem;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
 }
 
@@ -9,7 +9,7 @@
   display: flex;
   flex-direction: column;
   padding: 1rem 1rem .75rem;
-  border-radius: .875rem;
+  border-radius: var(--console-radius);
   border: 1px solid var(--console-edge);
   box-shadow: var(--shadow-panel);
   background: var(--console-panel);
@@ -33,35 +33,6 @@
   font-size: var(--text-xs);
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.inventory-status [data-presence] {
-  background: var(--console-mute);
-  color: var(--text-color-kumo-subtle);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 20px;
-}
-
-.inventory-status [data-presence]::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  border-radius: 50%;
-}
-
-.inventory-status [data-presence="online"] {
-  color: light-dark(#05775f, #60dfbb);
-  background: light-dark(#e3f8f1, #153d39);
-}
-
-.inventory-status [data-presence="noHeartbeat"] {
-  color: light-dark(#955300, #ffd185);
-  background: light-dark(#fff4df, #47311e);
 }
 
 .inventory-meta {
@@ -100,6 +71,7 @@
 .inventory-actions button {
   min-height: 2rem;
   min-width: 2rem;
+  border-radius: var(--control-radius);
 }
 
 .inventory-actions .peer-quick-actions {
@@ -108,15 +80,18 @@
 }
 
 .inventory-actions .peer-quick-actions > button:first-child:not(:disabled) {
-  color: var(--text-color-kumo-brand);
+  /* Kumo's secondary variant reads this token even on hover. */
+  --text-color-kumo-default: var(--text-color-kumo-link);
   background: var(--console-accent);
   border-color: transparent;
   box-shadow: none;
 }
 
-.inventory-actions .peer-quick-actions > button:first-child:not(:disabled):hover {
-  color: white;
-  background: var(--color-kumo-brand);
+@media (hover: hover) {
+  .inventory-actions .peer-quick-actions > button:first-child:not(:disabled):hover {
+    --text-color-kumo-default: white;
+    background: var(--color-kumo-brand);
+  }
 }
 
 @container device (width < 21rem) {
@@ -142,9 +117,46 @@
   }
 }
 
-@media (pointer: coarse) {
-  .inventory-actions button, .inventory-meta button {
+@media (pointer: coarse), (max-width: 639px) {
+  .inventory-actions button:not([role="checkbox"]), .inventory-meta button {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .inventory-actions [role="checkbox"] {
+    position: relative;
+    margin-inline: .625rem;
+  }
+
+  .inventory-actions [role="checkbox"]::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 639px) {
+  .inventory-device {
+    padding: .875rem .875rem .625rem;
+  }
+
+  .inventory-meta > div + div {
+    border-top: 1px solid var(--console-divider);
+  }
+
+  .inventory-meta > div {
+    min-height: 2.375rem;
+  }
+
+  .inventory-actions .peer-quick-actions {
+    flex: 1 1 7rem;
+  }
+
+  .inventory-actions .peer-quick-actions > button:first-child {
+    flex: 1;
+    justify-content: center;
   }
 }

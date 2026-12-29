@@ -67,23 +67,37 @@ export function FleetManagement({ filters, apply }: { filters: Filters; apply: (
     { label: t("fleetInspectionUngrouped"), key: "ungrouped_devices", preset: { inspection: "ungrouped" }, icon: FolderDashed },
     { label: t("fleetInspectionDisabled"), key: "disabled_devices", preset: { inspection: "disabled" }, icon: Prohibit },
   ];
+  const options = choices.map((choice) => {
+    const next = fleetPreset(filters, choice.preset);
+    const active = Object.keys(filters).length === Object.keys(next).length &&
+      Object.entries(next).every(([name, value]) => filters[name] === value);
+    return { ...choice, next, active, count: totals?.[choice.key]?.toLocaleString(i18n.language) ?? "—" };
+  });
   return (
-    <div role="group" aria-label={labels.presets} className="inventory-presets mb-3 flex flex-wrap gap-1.5">
-      {choices.map(({ label, key, preset, icon: Icon, color }) => {
-        const next = fleetPreset(filters, preset);
-        const active = Object.keys(filters).length === Object.keys(next).length &&
-          Object.entries(next).every(([name, value]) => filters[name] === value);
-        return (
+    <>
+      <div role="group" aria-label={labels.presets} className="inventory-presets mb-3 hidden flex-wrap gap-2 sm:flex">
+        {options.map(({ label, key, icon: Icon, color, active, count, next }) => (
           <button type="button" key={key} aria-pressed={active} title={labels.presets}
             onClick={() => apply(next)}
-            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-kumo-line bg-kumo-base px-3 text-sm hover:bg-kumo-tint aria-pressed:border-kumo-brand aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand max-sm:min-h-11">
+            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-kumo-line bg-kumo-base px-3 text-sm hover:bg-kumo-tint aria-pressed:border-kumo-brand aria-pressed:bg-kumo-tint aria-pressed:text-kumo-brand">
             {Icon ? <Icon size={16} aria-hidden /> : <span aria-hidden className="size-2 rounded-full" style={{ background: color }} />}
             {label}
-            <strong className="font-semibold tabular-nums">{totals?.[key]?.toLocaleString(i18n.language) ?? "—"}</strong>
+            <strong className="font-semibold tabular-nums">{count}</strong>
           </button>
-        );
-      })}
-    </div>
+        ))}
+      </div>
+      <select className="inventory-preset-select min-h-11 min-w-0 bg-kumo-base sm:hidden"
+        aria-label={labels.presets} value={options.find(({ active }) => active)?.key ?? ""}
+        onChange={(event) => {
+          const choice = options.find(({ key }) => key === event.target.value);
+          if (choice) apply(choice.next);
+        }}>
+        <option value="" disabled>{t("filters")}</option>
+        {options.map(({ label, key, count }) => (
+          <option key={key} value={key}>{label} · {count}</option>
+        ))}
+      </select>
+    </>
   );
 }
 

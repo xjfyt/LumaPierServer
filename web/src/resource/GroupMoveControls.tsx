@@ -30,9 +30,10 @@ export function useGroupMove(resource: string, rows: Record<string, unknown>[], 
   };
 
   return {
+    selectedCount: selected.length,
     clearSelection: () => close(true),
     controls: (
-      <div className="group-selection mb-3 flex flex-wrap items-center gap-3">
+      <div className="group-selection mb-3 flex flex-wrap items-center gap-3" data-selected={selected.length > 0}>
         <Checkbox checked={eligible.length > 0 && !remaining} label={t("moveSelectPage")}
           disabled={disabled || !eligible.length || pageExceedsLimit}
           onCheckedChange={(checked) => change(eligible, checked)} />
