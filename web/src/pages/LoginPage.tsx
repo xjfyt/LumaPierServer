@@ -4,13 +4,13 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Checkbox } from "@cloudflare/kumo/components/checkbox";
 import { Input } from "@cloudflare/kumo/components/input";
-import { ArrowRight, LockKey, User } from "@phosphor-icons/react";
 import { InlineMessage } from "../components/InlineMessage";
 import { LanguageSelect } from "../components/LanguageSelect";
 import { destinationAfterLogin } from "../lib/access";
 import { AppTitle, useAppBranding } from "../lib/adminTitle";
 import { apiGet, apiPost, ApiError } from "../lib/api";
 import { clearOidcCode, getOidcCode, setOidcCode, setToken } from "../lib/auth";
+import "./LoginPage.css";
 
 interface Captcha {
   id: string;
@@ -464,38 +464,28 @@ export function LoginPage() {
     ? t("initialSetupSubtitle")
     : resetStep !== "idle"
       ? t("passwordResetSubtitle")
-      : null;
+      : challenge
+        ? null
+        : t("loginSubtitle");
+  const signingIn = !setupMode && resetStep === "idle" && !challenge;
 
   return (
-    <div className="login-canvas relative min-h-full overflow-auto px-4 py-6 text-kumo-default sm:px-6 lg:px-8">
+    <>
       <AppTitle pageTitle={formTitle} />
-      <div className="relative mx-auto grid min-h-[calc(100dvh-3rem)] w-full max-w-lg items-center lg:max-w-[58rem]">
-        <div className="auth-panel grid overflow-hidden rounded-2xl border border-kumo-line bg-kumo-base lg:grid-cols-[minmax(0,0.95fr)_minmax(24rem,1.05fr)]">
-          <section className="login-brand lumapier-login relative isolate grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 overflow-hidden p-6 sm:p-8 lg:flex lg:flex-col lg:items-start lg:p-12 lg:pb-[15.5rem]">
-            <img src={largeLogoUrl} alt="" className="size-10 object-contain lg:size-14" />
-            <h1 className="max-w-full break-words text-xl font-semibold leading-tight lg:mt-6 lg:text-4xl">
-              {appTitle}
-            </h1>
-            <p className="col-span-2 mt-3 max-w-md text-sm leading-6 text-blue-100 lg:text-[15px]">
-              {t("loginSubtitle")}
-            </p>
-          </section>
-
-          <form
-            onSubmit={submitActiveForm}
-            className="auth-form min-w-0 p-6 sm:p-8 lg:p-12"
-          >
-            <div className="mb-6">
-              <div className="flex flex-wrap items-center justify-between gap-x-3">
-                <h2 className="text-2xl font-semibold">{formTitle}</h2>
-                <LanguageSelect />
-              </div>
-              {formSubtitle && <p className="mt-2 text-sm text-kumo-subtle">{formSubtitle}</p>}
+      <main className="console-signin">
+        <section className="signin-card" data-setup={setupMode}>
+          <header className="mb-4">
+            <div className="flex items-center justify-between gap-3">
+              <img src={largeLogoUrl} alt={signingIn ? "" : appTitle} className="size-11 object-contain" />
+              <LanguageSelect />
             </div>
-
-            <div className="space-y-4">
+            <h1 className="mt-3 text-xl font-semibold">{signingIn ? appTitle : formTitle}</h1>
+            {formSubtitle && <p className="mt-1 text-sm text-kumo-subtle">{formSubtitle}</p>}
+          </header>
+          <form onSubmit={submitActiveForm} aria-label={formTitle} aria-busy={!setupChecked || loading}>
+            <div className="signin-fields">
               {!setupChecked && (
-                <p className="rounded-md border border-kumo-line bg-kumo-elevated px-3 py-2 text-sm text-kumo-subtle">
+                <p role="status" className="rounded-md border border-kumo-line bg-kumo-elevated px-3 py-2 text-sm text-kumo-subtle">
                   {t("setupChecking")}
                 </p>
               )}
@@ -802,43 +792,37 @@ export function LoginPage() {
                   </Button>
                 </>
               )}
-              {setupChecked && !setupMode && resetStep === "idle" && !challenge && !options.disable_pwd && (
+              {setupChecked && signingIn && !options.disable_pwd && (
                 <>
                   <label className="block">
                     <span className="mb-1.5 block text-sm font-medium">
                       {t("username")}
                     </span>
-                    <span className="relative block">
-                      <User size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle" aria-hidden />
-                      <Input
-                        aria-label={t("username")}
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        autoComplete="username"
-                        autoFocus
-                        className="w-full pl-10"
-                      />
-                    </span>
+                    <Input
+                      aria-label={t("username")}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                      autoFocus
+                      className="w-full"
+                    />
                   </label>
                   <label className="block">
                     <span className="mb-1.5 block text-sm font-medium">
                       {t("password")}
                     </span>
-                    <span className="relative block">
-                      <LockKey size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle" aria-hidden />
-                      <Input
-                        aria-label={t("password")}
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        autoComplete="current-password"
-                        className="w-full pl-10"
-                      />
-                    </span>
+                    <Input
+                      aria-label={t("password")}
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      className="w-full"
+                    />
                   </label>
                 </>
               )}
-              {setupChecked && !setupMode && resetStep === "idle" && !challenge && !options.disable_pwd && captchaInfo && (
+              {setupChecked && signingIn && !options.disable_pwd && captchaInfo && (
                 <label className="block">
                   <span className="mb-1.5 block text-sm font-medium">
                     {t("captcha")}
@@ -854,56 +838,50 @@ export function LoginPage() {
                       type="button"
                       aria-label={t("refreshCaptcha")}
                       onClick={() => void loadCaptcha()}
-                      className="flex h-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-kumo-line bg-kumo-base transition hover:bg-kumo-tint focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand"
+                      className="flex h-11 max-w-1/2 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-kumo-line bg-kumo-base hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand"
                     >
                       <img
                         src={captchaInfo.b64}
                         alt={t("captcha")}
-                        className="h-full"
+                        className="h-full object-contain"
                       />
                     </button>
                   </div>
                 </label>
               )}
-              {setupChecked && !setupMode && resetStep === "idle" && !challenge && !options.disable_pwd && window.isSecureContext && (
+              {setupChecked && signingIn && !options.disable_pwd && window.isSecureContext && (
                 <Checkbox label={t("useVerificationCode")} checked={useVerificationCode}
                   onCheckedChange={setUseVerificationCode} disabled={loading} />
               )}
-              {setupChecked && !setupMode && resetStep === "idle" && !challenge && (
+              {setupChecked && signingIn && (
                 <>
                   {message && (
                     <InlineMessage tone="success">{message}</InlineMessage>
                   )}
                   {error && <InlineMessage tone="error">{error}</InlineMessage>}
                   {!options.disable_pwd && (
-                    <>
-                      <Button
-                        variant="primary" type="submit"
-                        className="w-full justify-center"
-                        disabled={loading}
-                        loading={loading}
-                      >
-                        {t("login")}
-                        <ArrowRight size={17} aria-hidden />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="w-full justify-center text-kumo-link"
-                        disabled={loading}
-                        onClick={startPasswordReset}
-                      >
-                        {t("forgotPassword")}
-                      </Button>
-                    </>
-                  )}
-                  {options.register && (
-                    <Link
-                      to="/register"
-                      className="block rounded-lg px-3 py-2 text-center text-sm transition hover:bg-kumo-tint/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand"
+                    <Button
+                      variant="primary" type="submit"
+                      className="w-full justify-center"
+                      disabled={loading}
+                      loading={loading}
                     >
-                      {t("register")}
-                    </Link>
+                      {t("login")}
+                    </Button>
+                  )}
+                  {(!options.disable_pwd || options.register) && (
+                    <div className="signin-links">
+                      {!options.disable_pwd && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={startPasswordReset}
+                        >
+                          {t("forgotPassword")}
+                        </button>
+                      )}
+                      {options.register && <Link to="/register">{t("register")}</Link>}
+                    </div>
                   )}
                   {options.ops.length > 0 && !options.disable_pwd && (
                     <div className="flex items-center gap-2 text-xs text-kumo-subtle">
@@ -922,15 +900,15 @@ export function LoginPage() {
                       loading={loading}
                       onClick={() => void startOidc(op)}
                     >
-                      {op}
+                      <span className="min-w-0">{op}</span>
                     </Button>
                   ))}
                 </>
               )}
             </div>
           </form>
-        </div>
-      </div>
-    </div>
+        </section>
+      </main>
+    </>
   );
 }

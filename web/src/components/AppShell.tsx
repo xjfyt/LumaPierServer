@@ -493,7 +493,7 @@ export function AppShell({
             ? "min(280px, calc(100vw - 48px))"
             : navCompact
               ? 64
-              : 224,
+              : 220,
         }}
         aria-label={isMobile && mobileNavOpen ? t("mainNavigation") : undefined}
         aria-modal={isMobile && mobileNavOpen ? true : undefined}
@@ -502,7 +502,7 @@ export function AppShell({
       >
         <div
           className={cn(
-            "console-brand flex h-16 shrink-0 items-center gap-2.5 px-4 text-base font-semibold",
+            "console-brand flex shrink-0 items-center gap-2.5 px-4 text-base font-semibold",
             navCompact && "justify-center px-0",
           )}
         >
@@ -619,7 +619,7 @@ export function AppShell({
         className="flex min-w-0 flex-1 flex-col"
         inert={isMobile && mobileNavOpen}
       >
-        <header className="console-topbar flex h-14 shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
+        <header className="console-topbar flex shrink-0 items-center justify-between gap-1 px-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-1 sm:gap-3">
           <Button
             ref={mobileNavToggleRef}

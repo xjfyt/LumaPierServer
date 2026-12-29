@@ -1,0 +1,99 @@
+.console-signin {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  padding: 1.5rem 1rem;
+  color: var(--text-color-kumo-default);
+  background: var(--console-canvas);
+}
+
+.signin-card {
+  width: min(100%, 23.75rem);
+  padding: clamp(1.25rem, 6.5vw, 1.75rem);
+  border: 1px solid var(--console-edge);
+  border-radius: 1.25rem;
+  background: var(--console-panel);
+  box-shadow: var(--shadow-panel);
+  overflow-wrap: anywhere;
+}
+
+.signin-card[data-setup="true"] {
+  width: min(100%, 32rem);
+}
+
+.signin-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .875rem;
+}
+
+.signin-fields label.block > span:first-child {
+  color: var(--text-color-kumo-subtle);
+  font-size: .8125rem;
+}
+
+.signin-fields :is(input:not([type="checkbox"]), [data-kumo-component="Button"]) {
+  min-height: 2.75rem;
+  border-radius: var(--control-radius);
+  font-size: .9375rem;
+}
+
+.signin-fields [data-kumo-component="Button"] {
+  height: auto;
+  padding-block: .5rem;
+  white-space: normal;
+}
+
+.signin-fields input:not([type="checkbox"]):focus-visible {
+  box-shadow: none;
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: -1px;
+}
+
+.signin-fields button:focus-visible {
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: 2px;
+}
+
+.signin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  justify-content: space-between;
+  margin-block: -.375rem;
+  color: var(--text-color-kumo-link);
+  font-size: var(--text-sm);
+}
+
+.signin-links :is(button, a) {
+  display: inline-flex;
+  min-height: 2rem;
+  align-items: center;
+  border-radius: .25rem;
+  cursor: pointer;
+}
+
+.signin-links :is(button:enabled, a):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.signin-links button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+@media (max-width: 639px), (pointer: coarse) {
+  .signin-card input:not([type="checkbox"]), .signin-card select {
+    font-size: 1rem;
+  }
+
+  .signin-fields label:has([data-kumo-component="Checkbox"]) {
+    padding-block: .75rem;
+  }
+
+  .signin-links :is(button, a), .signin-card select {
+    min-height: 2.75rem;
+  }
+}

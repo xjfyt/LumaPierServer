@@ -13,6 +13,7 @@ import { useViewEntrance } from "../lib/useViewEntrance";
 import { ActivityTrend, type DailyActivity } from "../components/ActivityTrend";
 import { ClientBundleDownloads } from "../components/ClientBundleDownloads";
 import { ConnectionAuditDuration } from "../components/ConnectionAuditDetails";
+import { DesktopOverview, type DesktopSnapshot } from "../components/DesktopOverview";
 import { DeviceSystemIcon } from "../components/DeviceSummary";
 import { resourceFormDialogPanelClass } from "../components/DialogLayout";
 import { FleetChecks, FleetPresence, type FleetTotals } from "../components/FleetOverview";
@@ -32,6 +33,7 @@ import "./OverviewPage.css";
 
 interface Overview {
   activity?: DailyActivity[];
+  desktop_live?: DesktopSnapshot | null;
   generated_at: string;
   version: string;
   start_time: string;
@@ -89,7 +91,7 @@ export function OverviewPage() {
   });
 
   const data = overview.data ?? cache.getQueryData<Overview>(["overview", session, range === 7 ? 30 : 7]);
-  const firstDevice = data?.totals.devices === 0;
+  const firstDevice = data?.totals.devices === 0 && !data.desktop_live?.online_devices;
   const deployment = useQuery({
     queryKey: ["welcome-configuration", session],
     queryFn: ({ signal }) => apiGet<ClientConfiguration>("/api/admin/config/deployment", undefined, signal),
@@ -170,6 +172,7 @@ export function OverviewPage() {
         </section>
       )}
       <OverviewMetrics data={data} auditTimeZone={auditTimeZone} />
+      <DesktopOverview snapshot={data.desktop_live} />
       <ManagementShortcuts />
       <div className="ops-columns">
         <div className="ops-stack ops-feed">
