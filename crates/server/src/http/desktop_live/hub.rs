@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 #[path = "catalog.rs"]
 mod catalog;
+mod mobile;
+use mobile::{Channel, Guard};
 mod overview;
 #[path = "tasks.rs"]
 mod tasks;
@@ -42,23 +44,35 @@ pub(super) struct Identity {
 pub(super) struct Link {
     pub id: String,
     generation: Uuid,
+    pub role: Role,
+    mobile: MobileCaps,
 }
 
 pub(super) enum Packet {
     Control {
         text: String,
         active: Option<String>,
+        guard: Guard,
     },
-    FrameReady(String),
+    FrameReady(String, Guard),
     FileReady(String),
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Extensions {
+    pub mobile: MobileCaps,
     pub avc: bool,
     pub avc_recovery: bool,
     pub tailnet: bool,
     pub feedback: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct MobileCaps {
+    pub control: bool,
+    pub android_host: bool,
+    pub display: bool,
+    pub lan: bool,
 }
 
 struct Peer {
@@ -90,7 +104,7 @@ struct Pair {
     viewer: String,
     host: String,
     watch: bool,
-    mobile_viewer: bool,
+    channel: Channel,
     offered: Instant,
     accepted: bool,
     stream: Option<Stream>,
@@ -152,6 +166,7 @@ struct Stream {
     acknowledged: Option<std::num::NonZeroU32>,
     frame_acks: Rate,
     profiles: Rate,
+    text: Rate,
     probes: Rate,
     echoes: Rate,
     catalog: bool,
@@ -276,11 +291,13 @@ impl Hub {
             role,
             ..
         } = identity;
-        let mobile = role == Role::MobileViewer;
-        if mobile && !v2 {
+        let mobile = role.mobile();
+        let caps = extensions.mobile;
+        if !caps.valid_for(role, v2) {
             return None;
         }
-        // Capability headers cannot expand a mobile viewer's role.
+        // Mobile links use complete JPEG only, even if a client advertises
+        // an unrelated desktop video codec or tool extension.
         let catalog = !mobile && catalog;
         if self.online(&id) || (self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&id)) {
             return None;
@@ -293,7 +310,10 @@ impl Hub {
             Peer {
                 role,
                 extensions: if mobile {
-                    Extensions::default()
+                    Extensions {
+                        mobile: caps,
+                        ..Default::default()
+                    }
                 } else {
                     extensions
                 },
@@ -315,7 +335,9 @@ impl Hub {
                 last_call: None,
             },
         );
-        let ready = if mobile {
+        let mut ready = if caps.android_host {
+            json!({"type":"ready","id":id,"android_host":true})
+        } else if mobile {
             json!({"type":"ready","id":id,"viewer":true})
         } else if v2 && catalog {
             json!({"type":"ready","id":id,"tools":true,"catalog":true})
@@ -324,8 +346,17 @@ impl Hub {
         } else {
             json!({"type":"ready","id":id})
         };
+        caps.advertise(&mut ready, role);
         self.notify(&id, ready);
-        Some((Link { id, generation }, receiver))
+        Some((
+            Link {
+                id,
+                generation,
+                role,
+                mobile: caps,
+            },
+            receiver,
+        ))
     }
 
     pub fn leave(&mut self, link: &Link) {
@@ -359,13 +390,21 @@ impl Hub {
     }
 
     fn send(&mut self, id: &str, text: String, active: Option<String>) {
+        self.send_guarded(id, text, active, Guard::Always)
+    }
+
+    fn send_guarded(&mut self, id: &str, text: String, active: Option<String>, guard: Guard) {
         let Some(peer) = self.peers.get(id) else {
             return;
         };
         // Never silently lose a key-up or a consent control message.
         if peer
             .sender
-            .try_send(Packet::Control { text, active })
+            .try_send(Packet::Control {
+                text,
+                active,
+                guard,
+            })
             .is_err()
         {
             self.remove(id);
@@ -419,19 +458,25 @@ impl Hub {
             return None;
         }
         match packet {
-            Packet::Control { text, active } => {
+            Packet::Control {
+                text,
+                active,
+                guard,
+            } => {
                 if let Some(sid) = active {
-                    if self.active(&sid).is_none()
-                        && !self.task_live(&sid)
-                        && !self.catalog_live(&sid)
-                    {
+                    if let Some(pair) = self.active(&sid) {
+                        if !pair.channel.current(guard) {
+                            return None;
+                        }
+                    } else if !self.task_live(&sid) && !self.catalog_live(&sid) {
                         return None;
                     }
                 }
                 Some(Message::Text(text))
             }
-            Packet::FrameReady(sid) => {
-                self.active(&sid).filter(|p| p.viewer == link.id)?;
+            Packet::FrameReady(sid, guard) => {
+                self.active(&sid)
+                    .filter(|p| p.viewer == link.id && p.channel.current(guard))?;
                 let pair = self.pairs.get_mut(&sid)?;
                 pair.notices = pair.notices.saturating_sub(1);
                 let (video, bytes) = pair.frames.pop_front()?;
@@ -452,7 +497,7 @@ impl Hub {
             .filter(|p| p.accepted && self.online(&p.viewer) && self.online(&p.host))
     }
 
-    fn call(&mut self, from: &str, id: &str, watch: bool) {
+    fn call(&mut self, from: &str, id: &str, watch: bool, display: bool) {
         let Some(caller) = self.peers.get_mut(from) else {
             return;
         };
@@ -471,7 +516,7 @@ impl Hub {
         }
         caller.last_call = Some(Instant::now());
         let owner = caller.owner;
-        let mobile_viewer = caller.role == Role::MobileViewer;
+        let viewer_role = caller.role;
         let viewer_v2 = caller.v2;
         let caller_catalog = caller.catalog;
         let caller_video = caller.video;
@@ -480,19 +525,28 @@ impl Hub {
         let Some(host) = self
             .peers
             .get_mut(id)
-            .filter(|p| id != from && p.available() && p.role != Role::MobileViewer)
-            .filter(|p| {
-                !mobile_viewer || (watch && p.v2 && p.owner == owner && p.role == Role::Windows)
-            })
+            .filter(|p| id != from && p.available())
         else {
             self.notify(from, json!({"type":"ended","reason":"unavailable"}));
             return;
         };
         let same = host.owner == owner;
+        let Some(channel) = Channel::negotiate(
+            viewer_role,
+            extensions.mobile,
+            host,
+            same && viewer_v2 && host.v2,
+            watch,
+            display,
+        ) else {
+            self.notify(from, json!({"type":"ended","reason":"unavailable"}));
+            return;
+        };
         let avc = extensions.avc && host.extensions.avc;
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
-            relayed: mobile_viewer,
+            // Mobile signaling never uses desktop QUIC candidates.
+            relayed: channel.mobile(),
             catalog: caller_catalog && host.catalog,
             video: caller_video.min(host.video),
             tailnet: same && extensions.tailnet && host.extensions.tailnet,
@@ -518,7 +572,7 @@ impl Hub {
                 viewer: from.into(),
                 host: id.into(),
                 watch,
-                mobile_viewer,
+                channel,
                 offered: Instant::now(),
                 accepted: false,
                 stream,
@@ -529,10 +583,10 @@ impl Hub {
         );
         self.notify(from, json!({"type":"waiting","sid":sid}));
         if self.pairs.contains_key(&sid) {
-            self.notify(
-                id,
-                json!({"type":"offer","sid":sid,"id":from,"name":name,"same":same,"watch":watch}),
-            );
+            let mut offer =
+                json!({"type":"offer","sid":sid,"id":from,"name":name,"same":same,"watch":watch});
+            channel.describe(&mut offer, false);
+            self.notify(id, offer);
         }
     }
 
@@ -541,24 +595,7 @@ impl Hub {
             return false;
         }
         let from = &link.id;
-        if self
-            .peers
-            .get(from)
-            .is_some_and(|p| p.role == Role::MobileViewer)
-            && !matches!(
-                &command,
-                Command::Ping
-                    | Command::Call { .. }
-                    | Command::End { .. }
-                    | Command::Relay { .. }
-                    | Command::Profile {
-                        height: 540 | 720,
-                        fps: 5..=30,
-                        mbps: 0,
-                        ..
-                    }
-            )
-        {
+        if link.role.mobile() && !link.mobile.allows(&command) {
             return true;
         }
         match command {
@@ -568,7 +605,7 @@ impl Hub {
                 }
                 self.notify(from, json!({"type":"pong"}));
             }
-            Command::Call { id, watch } => self.call(from, &id, watch),
+            Command::Call { id, watch, display } => self.call(from, &id, watch, display),
             Command::Accept { sid } => {
                 let Some(pair) = self.pairs.get_mut(&sid) else {
                     return true;
@@ -577,9 +614,12 @@ impl Hub {
                     return true;
                 }
                 pair.accepted = true;
-                let mobile_viewer = pair.mobile_viewer;
-                let viewer = pair.viewer.clone();
+                let channel = pair.channel;
                 let mut started = json!({"type":"started","sid":sid});
+                if channel.mobile() && !pair.watch {
+                    started["control"] = json!(true);
+                }
+                let viewer = pair.viewer.clone();
                 if let Some(stream) = &pair.stream {
                     started["v"] = json!(2);
                     started["same"] = json!(stream.same);
@@ -606,14 +646,13 @@ impl Hub {
                     self.end(&sid, "closed");
                     return true;
                 }
-                for to in [&viewer, from] {
-                    self.send(to, started.to_string(), Some(sid.clone()));
-                }
-                if mobile_viewer {
-                    // Same-account desktop hosts normally probe LAN. Stop
-                    // probing without ever exchanging mobile candidates.
+                channel.describe(&mut started, true);
+                self.send(&viewer, started.to_string(), Some(sid.clone()));
+                channel.describe(&mut started, false);
+                self.send(from, started.to_string(), Some(sid.clone()));
+                if let Some(windows) = channel.relay_notice(&viewer, from) {
                     self.send(
-                        from,
+                        windows,
                         json!({"type":"relay","sid":sid}).to_string(),
                         Some(sid),
                     );
@@ -636,12 +675,18 @@ impl Hub {
                     return true;
                 };
                 if pair.viewer == *from && !pair.watch && event.valid() {
+                    let Some(guard) = pair.channel.relay_guard() else {
+                        return true;
+                    };
                     let host = pair.host.clone();
                     let text = json!({"type":"input","sid":sid,"event":event}).to_string();
-                    self.send(&host, text, Some(sid));
+                    self.send_guarded(&host, text, Some(sid), guard);
                 }
             }
             Command::Profile { ref sid, .. }
+            | Command::Text { ref sid, .. }
+            | Command::MobileLan { ref sid, .. }
+            | Command::MobileConnected { ref sid }
             | Command::App { ref sid, .. }
             | Command::AppResult { ref sid, .. }
             | Command::FrameAck { ref sid, .. }
@@ -684,6 +729,21 @@ impl Hub {
             return;
         }
         let to = if viewer { &pair.host } else { &pair.viewer }.clone();
+        if pair.channel.mobile()
+            && matches!(
+                command,
+                Command::MobileLan { .. }
+                    | Command::MobileConnected { .. }
+                    | Command::Relay { .. }
+                    | Command::Text { .. }
+            )
+        {
+            self.mobile_signal(sid, viewer, &to, command);
+            return;
+        }
+        let Some(guard) = pair.channel.profile_guard(command) else {
+            return;
+        };
         let Some(Pair {
             stream: Some(stream),
             room,
@@ -697,7 +757,7 @@ impl Hub {
                 *room = None;
             }
             if let Ok(text) = serde_json::to_string(command) {
-                self.send(&to, text, Some(sid.into()));
+                self.send_guarded(&to, text, Some(sid.into()), guard);
             }
         }
     }
@@ -713,15 +773,13 @@ impl Hub {
         bytes: Vec<u8>,
         wait: &mut Option<oneshot::Receiver<()>>,
     ) -> bool {
-        if !self.tick(link, false)
-            || self
-                .peers
-                .get(&link.id)
-                .is_some_and(|p| p.role == Role::MobileViewer)
-        {
+        if !self.tick(link, false) || (link.role.mobile() && !link.mobile.android_host) {
             return false;
         }
         if bytes.starts_with(b"LPF1") {
+            if link.role.mobile() {
+                return false;
+            }
             self.chunk(link, bytes);
             return true;
         }
@@ -735,6 +793,9 @@ impl Hub {
             return false;
         };
         let Some(pair) = self.active(sid).filter(|pair| pair.host == link.id) else {
+            return true;
+        };
+        let Some(guard) = pair.channel.relay_guard() else {
             return true;
         };
         if !pair.accepts(&video) {
@@ -760,7 +821,7 @@ impl Hub {
             };
             if viewer
                 .sender
-                .try_send(Packet::FrameReady(sid.into()))
+                .try_send(Packet::FrameReady(sid.into(), guard))
                 .is_err()
             {
                 return true;

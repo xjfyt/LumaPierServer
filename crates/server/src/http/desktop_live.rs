@@ -53,6 +53,12 @@ fn transport_extensions(headers: &HeaderMap) -> hub::Extensions {
         avc,
         avc_recovery: avc && supports_extension(headers, "x-lumapier-avc-recovery"),
         feedback: supports_extension(headers, "x-lumapier-feedback"),
+        mobile: hub::MobileCaps {
+            control: supports_extension(headers, "x-lumapier-mobile-control"),
+            android_host: supports_extension(headers, "x-lumapier-android-host"),
+            display: supports_extension(headers, "x-lumapier-display"),
+            lan: supports_extension(headers, "x-lumapier-mobile-lan"),
+        },
     }
 }
 
@@ -132,7 +138,10 @@ async fn connect(
         Err(status) => return status.into_response(),
     };
     let v2 = supports_v2(&headers);
-    if identity.role == Role::MobileViewer && !v2 {
+    let extensions = transport_extensions(&headers);
+    if !extensions.mobile.valid_for(identity.role, v2)
+        || (headers.contains_key("x-lumapier-android-host") && !extensions.mobile.android_host)
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     // Reserve atomically before upgrading. A competing process cannot replace
@@ -143,7 +152,7 @@ async fn connect(
         v2,
         supports_catalog(&headers),
         video_mode(&headers),
-        transport_extensions(&headers),
+        extensions,
     );
     let Some((link, outbound)) = joined else {
         return if online(&id) {
@@ -189,7 +198,10 @@ async fn serve(
     let (tx, rx) = socket.split();
     transport::run(link, tx, rx, outbound, RECHECK, || async {
         authenticate(&db, &token).await.is_ok_and(|current| {
-            current.owner == owner && current.session == session && current.id == link.id
+            current.owner == owner
+                && current.session == session
+                && current.id == link.id
+                && current.role == link.role
         })
     })
     .await;

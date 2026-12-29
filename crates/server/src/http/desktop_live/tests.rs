@@ -6,6 +6,8 @@ mod atlas_tests;
 mod avc_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
+#[path = "mobile_session_tests.rs"]
+mod mobile_session_tests;
 #[path = "mobile_tests.rs"]
 mod mobile_tests;
 #[path = "overview_tests.rs"]

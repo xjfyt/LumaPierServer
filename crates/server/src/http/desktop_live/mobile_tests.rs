@@ -6,7 +6,7 @@ fn mobile_identity() -> Identity {
         name: "Phone".into(),
         owner: 1,
         session: 1,
-        role: Role::MobileViewer,
+        role: Role::Android,
     }
 }
 
@@ -15,6 +15,7 @@ const ALL: Extensions = Extensions {
     avc_recovery: true,
     tailnet: true,
     feedback: true,
+    mobile: MobileCaps::NONE,
 };
 
 fn phone(h: &mut Hub) -> Desk {

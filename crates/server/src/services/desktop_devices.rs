@@ -17,7 +17,8 @@ pub(super) const VIEWER_PREFIX: &str = "lumapier-viewer:";
 pub(crate) enum Role {
     Windows,
     OtherDesktop,
-    MobileViewer,
+    Android,
+    Ios,
 }
 
 impl Role {
@@ -25,9 +26,14 @@ impl Role {
         match os {
             "Windows" => Ok(Self::Windows),
             "macOS" | "Linux" => Ok(Self::OtherDesktop),
-            "Android" | "iOS" => Ok(Self::MobileViewer),
+            "Android" => Ok(Self::Android),
+            "iOS" => Ok(Self::Ios),
             _ => Err(Error::Forbidden),
         }
+    }
+
+    pub(crate) fn mobile(self) -> bool {
+        matches!(self, Self::Android | Self::Ios)
     }
 }
 
@@ -100,7 +106,7 @@ pub(super) async fn identity(
         .ok_or(Error::Forbidden)?;
     // Only an explicitly marked mobile installation may be a viewer.
     let role = Role::for_platform(&platform)?;
-    if viewer != (role == Role::MobileViewer) {
+    if viewer != role.mobile() {
         return Err(Error::Forbidden);
     }
     Ok((name.trim().to_owned(), platform, role))
@@ -139,9 +145,7 @@ pub(crate) async fn register(
     // handle a generated code already taken by a different installation.
     for _ in 0..8 {
         if let Some(row) = installation(token).one(db).await? {
-            if (role == Role::MobileViewer)
-                != (Role::for_platform(&row.platform)? == Role::MobileViewer)
-            {
+            if role.mobile() != Role::for_platform(&row.platform)?.mobile() {
                 return Err(Error::Forbidden);
             }
             if row.name != name || row.platform != platform {
@@ -190,8 +194,9 @@ pub(crate) async fn list(
     online: fn(&str) -> bool,
 ) -> Result<Value, Error> {
     let local = current(db, account, token).await?;
-    // Viewer registrations are stable caller IDs, never directory targets.
-    let targets = if local.role == Role::MobileViewer {
+    // Android can only opt in to receiving an invitation by ID while waiting.
+    // A mobile registration alone never adds a target to a directory.
+    let targets = if local.role.mobile() {
         device::Column::Platform.eq("Windows")
     } else {
         device::Column::Platform.is_in(DESKTOP_OS)
@@ -232,7 +237,7 @@ pub(crate) async fn save(
     change: Change,
 ) -> Result<Value, Error> {
     use device::Column as C;
-    if current(db, account, token).await?.role == Role::MobileViewer {
+    if current(db, account, token).await?.role.mobile() {
         return Err(Error::Forbidden);
     }
     if change.alias.is_none() && change.favorite.is_none() || change.expected_version < 0 {

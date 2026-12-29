@@ -75,6 +75,8 @@ pub(super) enum Command {
     Call {
         id: String,
         watch: bool,
+        #[serde(default)]
+        display: bool,
     },
     Accept {
         sid: String,
@@ -85,6 +87,10 @@ pub(super) enum Command {
     Input {
         sid: String,
         event: Input,
+    },
+    Text {
+        sid: String,
+        text: String,
     },
     Profile {
         sid: String,
@@ -124,6 +130,15 @@ pub(super) enum Command {
         sid: String,
         cert: String,
         addrs: Vec<String>,
+    },
+    MobileLan {
+        sid: String,
+        cert: String,
+        addrs: Vec<String>,
+        nonce: String,
+    },
+    MobileConnected {
+        sid: String,
     },
     Relay {
         sid: String,
