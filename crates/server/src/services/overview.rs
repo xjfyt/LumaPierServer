@@ -35,10 +35,21 @@ pub struct Overview {
     pub start_time: String,
     pub uptime_seconds: i64,
     pub totals: OverviewTotals,
+    pub desktop_live: Option<DesktopOverview>,
     pub platforms: Vec<NameCount>,
     pub activity: Vec<activity::DailyActivity>,
     pub recent_logins: Vec<LoginSummary>,
     pub recent_connections: Vec<ConnectionSummary>,
+}
+
+/// Process-local desktop protocol counters. The managed hbbs fleet is counted separately.
+#[derive(Debug, Clone, Serialize)]
+pub struct DesktopOverview {
+    pub online_devices: usize,
+    pub active_sessions: usize,
+    pub watch_sessions: usize,
+    pub used_slots: usize,
+    pub slot_limit: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,6 +192,7 @@ pub async fn load(
     version: &str,
     start_time: &str,
     period: ActivityPeriod,
+    desktop_live: Option<DesktopOverview>,
 ) -> Result<Overview, sea_orm::DbErr> {
     let now = Utc::now();
     let fleet = fleet_summary(db, now.timestamp()).await?;
@@ -192,6 +204,7 @@ pub async fn load(
         version: version.to_string(),
         start_time: start_time.to_string(),
         uptime_seconds: uptime_seconds(start_time),
+        desktop_live,
         totals: OverviewTotals {
             users: user::Entity::find().count(db).await?,
             admins: user::Entity::find()

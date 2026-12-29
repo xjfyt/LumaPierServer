@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 主分支实现，已发布包的支持范围见对应版本说明<br>
 > **对应代码** — [登录入口](../../crates/server/src/http/oauth.rs)、[提供商与身份绑定](../../crates/server/src/services/oauth.rs)、[会话校验](../../crates/server/src/services/user.rs)、[个人中心](../../web/src/pages/MyProfilePage.tsx)<br>
 > **维护提示** — 更换公网域名、身份源、登录策略或客户端登录接口时复核回调与授权条件。<br>
-> **最后验证** — 2026-12-26（核对源码，实际身份源和客户端组合需单独联调）
+> **最后验证** — 2026-12-29（核对移动观看登录与撤销源码，实际身份源和客户端组合需单独联调）
 
 ## 一、选择登录方式
 
@@ -80,7 +80,11 @@ services:
 | [登录设备接口](../../crates/server/src/http/login_devices.rs) | 使用方式 |
 | --- | --- |
 | `GET /api/login-devices` | 使用当前桌面会话的 Bearer 令牌。返回 `data` 和是否截断的 `truncated`。每条含会话编号 `session_id`、`name`、`platform`、`current` 以及 UTC 秒数 `created_at`、`expires_at`。 |
-| `POST /api/login-devices/{session_id}/revoke` | 无需请求体。仅退出本人另一条桌面会话。成功返回 `{"revoked":true}`。退出当前会话用 `/api/logout`。 |
+| `POST /api/login-devices/{session_id}/revoke` | 无需请求体。可退出本人另一条桌面或移动观看会话。成功返回 `{"revoked":true}`。退出当前会话用 `/api/logout`。 |
+
+主分支支持在桌面端查看和撤销本账号的[移动观看登录](../10-developer-api/01-contract.md)。如手机遗失，核对系统、名称和登录时间后撤销对应记录。手机可能有多条有效登录，撤销其中一条只影响该次登录。查看手机登录并不会让电脑获得连接手机的权限。
+
+移动观看使用独立安装标识和原生登录，沿用站点的二步验证和原登录有效期。移动观看端不能管理其他登录，也不能申请下述 30 天桌面专用会话。关闭观看画面只结束当次观看，结束登录须另行退出。
 
 ### 2、保持登录和续期
 

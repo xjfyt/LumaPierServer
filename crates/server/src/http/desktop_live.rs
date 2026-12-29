@@ -6,7 +6,10 @@ mod transport;
 
 use super::{middleware::RustClientUser, response};
 use crate::{
-    services::{desktop_devices, desktop_sessions},
+    services::{
+        desktop_devices::{self, Role},
+        desktop_sessions,
+    },
     state::AppState,
 };
 use axum::{
@@ -82,6 +85,10 @@ pub(crate) fn online(id: &str) -> bool {
     hub().online(id)
 }
 
+pub(super) fn overview() -> Option<crate::services::overview::DesktopOverview> {
+    HUB.lock().ok().map(|hub| hub.overview())
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/desktop/live", get(connect))
 }
@@ -95,17 +102,14 @@ async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<Identity, 
     if account.must_change_password {
         return Err(StatusCode::FORBIDDEN);
     }
-    let id = desktop_devices::current(db, &account, &login)
+    let local = desktop_devices::current(db, &account, &login)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
-    let name = login
-        .device_id
-        .strip_prefix("lumapier-desktop:")
-        .ok_or(StatusCode::FORBIDDEN)?;
     Ok(Identity {
-        id,
+        id: local.id,
         owner: account.id,
-        name: name.to_string(),
+        name: local.name,
+        role: local.role,
         session: login.id,
     })
 }
@@ -127,12 +131,16 @@ async fn connect(
         Ok(_) => return response::unauthorized(),
         Err(status) => return status.into_response(),
     };
+    let v2 = supports_v2(&headers);
+    if identity.role == Role::MobileViewer && !v2 {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // Reserve atomically before upgrading. A competing process cannot replace
     // a live desktop. Dropping a failed upgrade also drops the reservation.
     let (owner, session, id) = (identity.owner, identity.session, identity.id.clone());
     let joined = hub().join(
         identity,
-        supports_v2(&headers),
+        v2,
         supports_catalog(&headers),
         video_mode(&headers),
         transport_extensions(&headers),

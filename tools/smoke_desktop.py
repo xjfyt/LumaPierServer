@@ -1,9 +1,12 @@
-"""Exercise four simulated desktops on an empty, disposable PostgreSQL installation.
+"""Exercise simulated desktops and mobile viewers on disposable PostgreSQL.
 
 Install the smoke_console.py dependencies plus websockets>=15. Forward the API
 to a private loopback port, run once, then discard the test database.
 
 LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empty-qa-port 35114
+
+For HTTPS and WSS, forward through a local TLS proxy with a certificate for
+127.0.0.1 and add --tls-ca /path/to/isolated-qa-ca.pem.
 
 The loopback clients exchange synthetic frames and in-memory bytes only. App
 and power events never invoke OS actions. No LAN candidate is contacted.
@@ -16,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import struct
 import time
 import uuid
@@ -44,6 +48,7 @@ REGISTER = "/api/desktop/register"
 DEVICES = "/api/desktop/devices"
 PREFERENCE = "/api/desktop/preference"
 PROFILE = {"height": 1080, "quality": 72, "fps": 30, "auto": True}
+MOBILE_PROFILE = {"height": 720, "quality": 70, "fps": 20, "auto": True}
 FILE_BYTES = b"LumaPier" * 8192 + b"\n"
 FILE_META = {"name": "示例.txt", "size": len(FILE_BYTES), "sha256": hashlib.sha256(FILE_BYTES).hexdigest()}
 # Synthetic one-pixel PNG, no application or OS inventory is inspected.
@@ -110,12 +115,14 @@ def check_temporary_logins(qa, account):
 
 
 class Desktop:
-    def __init__(self, qa, account, platform, name, installation=None, *, persist=False):
+    def __init__(self, qa, account, platform, name, installation=None, *, persist=False, mobile=False):
         self.qa = qa
+        self.mobile = mobile
         self.installation = installation or str(uuid.uuid4())
         self.name, self.platform = name, platform
+        prefix = "lumapier-viewer:" if mobile else "lumapier-desktop:"
         login = qa.request("/api/login", dict(
-            account, type="account", id="lumapier-desktop:" + name, uuid=self.installation,
+            account, type="account", id=prefix + name, uuid=self.installation,
             deviceInfo={"type": "client", "os": platform, "name": name},
         ))
         check(login.get("access_token"), "Desktop login failed")
@@ -162,6 +169,7 @@ class Desktop:
             headers["X-LumaPier-Atlas"] = "1"
         return connect(
             url, additional_headers=headers,
+            ssl=ssl.create_default_context(cafile=self.qa.http.verify) if url.startswith("wss:") else None,
             proxy=None, compression=None, open_timeout=5, close_timeout=2,
         )
 
@@ -177,6 +185,10 @@ class Desktop:
         self.ws = stack.enter_context(self.socket())
         self.next_call = self.next_catalog = 0
         ready = self.expect("ready", id=self.id)
+        if self.mobile:
+            check(ready == {"type": "ready", "id": self.id, "viewer": True},
+                  "Expected a view-only mobile connection")
+            return
         check(ready.get("tools", False) is modern, "Desktop tool capability mismatch")
         check(ready.get("catalog", False) is (modern and catalog), "Catalog capability mismatch")
 
@@ -266,6 +278,11 @@ def accept(viewer, host, sid, *, same=True):
             check(msg.get("v") == 2 and msg.get("same") is same, "Missing v2 capability or scope")
         else:
             check(set(msg) == {"type", "sid"}, "Unexpected extension in a legacy call")
+    if viewer.mobile:
+        # The server directs Windows to use the relay before the first frame.
+        host.expect("relay", sid=sid)
+        viewer.send("profile", sid=sid, **MOBILE_PROFILE)
+        host.expect("profile", sid=sid, **MOBILE_PROFILE)
     frame(viewer, host, sid)
 
 
@@ -438,6 +455,71 @@ def wait_offline(*accounts):
     while any(row["online"] for account in accounts for row in account.directory().values()):
         check(time.monotonic() < deadline, "Closed desktop socket still online")
         time.sleep(.05)
+
+
+def check_watch_counts(qa, active, slots):
+    live = qa.admin("overview")["desktop_live"]
+    check(live["active_sessions"] == live["watch_sessions"] == active and live["used_slots"] == slots,
+          "Dashboard watch counts or occupied slots out of sync")
+
+
+def check_mobile_viewers(qa, owner, windows, legacy, mac):
+    android = Desktop(qa, owner, "Android", "Android", mobile=True)
+    ios = Desktop(qa, owner, "iOS", "iOS", mobile=True)
+    sessions = request(qa, "/api/login-devices", windows.token)["data"]
+    for mobile in (android, ios):
+        request(qa, REMEMBER, mobile.token, {}, status=403)
+        request(qa, PREFERENCE, mobile.token, {"id": windows.id, "expected_version": 0,
+                                               "favorite": True}, status=403)
+        check(set(mobile.directory()) == {windows.id, legacy.id},
+              "Viewer should see only Windows installations of its own account")
+        check(sum(row["platform"] == mobile.platform and row["name"] == mobile.name
+                  and not row["current"] for row in sessions) == 1, "Missing mobile sign-in")
+    check(set(windows.directory()) == {windows.id, legacy.id, mac.id},
+          "Mobile viewer unexpectedly listed as a desktop target")
+    print("PASS  Android and iOS sign-ins, Windows-only directory and temporary read-only access", flush=True)
+
+    with ExitStack() as stack:
+        windows.open(stack, modern=True, catalog=True, regions=True, atlas=True,
+                     tailnet=True, feedback=True, avc=True)
+        legacy.open(stack)
+        android.open(stack, modern=True)
+        ios.open(stack, modern=True)
+        check(all(row["online"] for row in android.directory().values()), "Windows desktops not online")
+        check_watch_counts(qa, 0, 0)
+        ios.call(legacy, watch=True, failure="unavailable")
+        legacy.barrier()
+        cancelled = android.call(windows, watch=True)
+        check_watch_counts(qa, 0, 1)
+        end(android, windows, cancelled)
+        check_watch_counts(qa, 0, 0)
+
+        watching = android.call(windows, watch=True)
+        accept(android, windows, watching)
+        check_watch_counts(qa, 1, 1)
+        android.barrier()
+        windows.barrier()
+        end(android, windows, watching)
+        check_watch_counts(qa, 0, 0)
+        print("PASS  Android watch, cancellation, Windows relay, JPEG, 720p profile and dashboard counts", flush=True)
+
+        interrupted = ios.call(windows, watch=True)
+        accept(ios, windows, interrupted)
+        ios.ws.close()
+        windows.expect("ended", sid=interrupted, reason="closed")
+        check_watch_counts(qa, 0, 0)
+        qa.request("/api/logout", {}, bearer=ios.token)
+        expect_unauthorized(qa, ios.token)
+
+        resumed = android.call(windows, watch=True)
+        accept(android, windows, resumed)
+        session = next(row["session_id"] for row in sessions if row["platform"] == "Android")
+        request(qa, f"/api/login-devices/{session}/revoke", windows.token, {})
+        windows.expect("ended", sid=resumed, reason="closed")
+        request(qa, DEVICES, android.token, status=401)
+        check_watch_counts(qa, 0, 0)
+    wait_offline(windows)
+    print("PASS  v1 refusal, iOS disconnect and logout, Windows revocation during Android watch", flush=True)
 
 
 def check_catalog(first, second, mac, visitor):
@@ -695,6 +777,7 @@ def verify(qa):
     visitor = Desktop(qa, guest, "Windows", "office", first.installation, persist=True)
     print("PASS  Windows and macOS remembered logins, rotation, expiration and scope", flush=True)
     check_directory(qa, owner_id, [first, second, mac], visitor)
+    check_mobile_viewers(qa, owner, first, second, mac)
     check_legacy(mac, first)
     check_catalog(first, second, mac, visitor)
     check_links(qa, first, second, mac, visitor)
@@ -710,10 +793,14 @@ def verify(qa):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--empty-qa-port", type=int, required=True)
+    parser.add_argument("--tls-ca", help="Verify the loopback HTTPS/WSS proxy with this QA CA file")
     args = parser.parse_args()
     if os.environ.get("LUMAPIER_DESKTOP_QA") != "isolated-postgresql":
         parser.error("Requires LUMAPIER_DESKTOP_QA=isolated-postgresql")
     qa = Console(args.empty_qa_port)
+    if args.tls_ca:
+        qa.url = qa.url.replace("http:", "https:", 1)
+        qa.http.verify = args.tls_ca
     try:
         verify(qa)
     finally:

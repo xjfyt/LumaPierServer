@@ -101,11 +101,13 @@ impl Hub {
             ),
             _ => return,
         };
-        let Some(dest) = self
-            .peers
-            .get_mut(&target)
-            .filter(|p| target != from && p.owner == owner && p.v2 && p.available())
-        else {
+        let Some(dest) = self.peers.get_mut(&target).filter(|p| {
+            target != from
+                && p.owner == owner
+                && p.v2
+                && p.role != Role::MobileViewer
+                && p.available()
+        }) else {
             self.notify(from, json!({"type":ended,"reason":"unavailable"}));
             return;
         };

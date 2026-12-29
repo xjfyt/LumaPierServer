@@ -33,6 +33,7 @@ async fn fixture() -> AppState {
         .unwrap();
     }
     let first = Uuid::new_v4();
+    let phone = Uuid::new_v4();
     for (id, owner, uuid, os, client) in [
         (1, 1, first, "Windows", "client"),
         (2, 1, Uuid::new_v4(), "Windows", "client"),
@@ -42,8 +43,19 @@ async fn fixture() -> AppState {
         (6, 1, first, "Windows", "webclient"),
         (7, 1, Uuid::nil(), "Windows", "client"),
         (8, 1, first, "Android", "client"),
+        (9, 1, phone, "Android", "client"),
+        (10, 1, Uuid::new_v4(), "iOS", "client"),
+        (11, 1, Uuid::new_v4(), "Windows", "client"),
+        (12, 1, first, "Android", "client"),
+        (13, 1, phone, "Windows", "client"),
+        (14, 1, Uuid::new_v4(), "Android", "webclient"),
+        (15, 1, Uuid::new_v4(), "Android", "client"),
     ] {
-        let marker = "lumapier-desktop:Office";
+        let marker = match id {
+            9..=12 | 14 => "lumapier-viewer:Mobile",
+            15 => "legacy-android",
+            _ => "lumapier-desktop:Office",
+        };
         user_token::ActiveModel {
             id: Set(id),
             user_id: Set(owner),
@@ -95,6 +107,44 @@ async fn register(s: &AppState, actor: i32) -> String {
     assert_eq!(id.len(), 10);
     assert!(id.bytes().all(|b| b.is_ascii_digit()));
     id.to_owned()
+}
+
+#[tokio::test]
+async fn viewer_registration_is_separate_and_lists_only_owned_windows_targets() {
+    let s = fixture().await;
+    let windows = register(&s, 1).await;
+    register(&s, 3).await;
+    register(&s, 5).await;
+    for actor in [9, 10] {
+        call(&s, actor, "devices", Value::Null, 409).await;
+        let local = register(&s, actor).await;
+        assert_eq!(register(&s, actor).await, local);
+        let result = call(&s, actor, "devices", Value::Null, 200).await;
+        assert_eq!(result["local_id"], local);
+        assert_eq!(result["scope"], "owned");
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["data"][0]["id"], windows);
+        assert_eq!(result["data"][0]["info"]["os"], "Windows");
+        call(&s, actor, "remember", json!({}), 403).await;
+        for (caller, id) in [(actor, &windows), (1, &local)] {
+            call(
+                &s,
+                caller,
+                "preference",
+                json!({"id":id,"expected_version":0,"favorite":true}),
+                403,
+            )
+            .await;
+        }
+    }
+    let desktop = call(&s, 1, "devices", Value::Null, 200).await;
+    assert_eq!(desktop["total"], 2);
+    assert!(!desktop.to_string().contains("Mobile"));
+    // Wrong platform marker, existing installation of the other role,
+    // browser login and the original mobile identity are all ineligible.
+    for id in [8, 11, 12, 13, 14, 15] {
+        call(&s, id, "register", json!({}), 403).await;
+    }
 }
 
 #[tokio::test]
@@ -189,6 +239,24 @@ async fn visit(s: &AppState, key: &str, method: &str, uri: &str, status: u16) ->
     assert_eq!(response.status().as_u16(), status, "{method} {uri}");
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn desktop_can_revoke_mobile_login_but_viewer_cannot_manage_logins() {
+    let s = fixture().await;
+    register(&s, 9).await;
+    let inventory = visit(&s, "fixture-1", "GET", "/api/login-devices", 200).await;
+    let rows = inventory["data"].as_array().unwrap();
+    let mobile = rows.iter().find(|row| row["session_id"] == 9).unwrap();
+    assert_eq!(mobile["name"], "Mobile");
+    assert_eq!(mobile["platform"], "Android");
+    assert!(!rows
+        .iter()
+        .any(|row| row["session_id"] == 11 || row["session_id"] == 14));
+    visit(&s, "fixture-9", "GET", "/api/login-devices", 403).await;
+    visit(&s, "fixture-9", "POST", "/api/login-devices/1/revoke", 403).await;
+    visit(&s, "fixture-1", "POST", "/api/login-devices/9/revoke", 200).await;
+    call(&s, 9, "devices", Value::Null, 401).await;
 }
 
 #[tokio::test]

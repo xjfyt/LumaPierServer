@@ -1,6 +1,7 @@
 //! One live socket per installation, one offer or accepted session per socket.
 //! Mutations are synchronous; no network operation ever holds the registry lock.
 use super::protocol::{key, valid_candidate, Command, Video, VideoMode};
+use super::Role;
 use axum::extract::ws::Message;
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 #[path = "catalog.rs"]
 mod catalog;
+mod overview;
 #[path = "tasks.rs"]
 mod tasks;
 
@@ -34,6 +36,7 @@ pub(super) struct Identity {
     pub owner: i32,
     pub name: String,
     pub session: i32,
+    pub role: Role,
 }
 
 pub(super) struct Link {
@@ -59,6 +62,7 @@ pub(super) struct Extensions {
 }
 
 struct Peer {
+    role: Role,
     extensions: Extensions,
     v2: bool,
     catalog: bool,
@@ -86,6 +90,7 @@ struct Pair {
     viewer: String,
     host: String,
     watch: bool,
+    mobile_viewer: bool,
     offered: Instant,
     accepted: bool,
     stream: Option<Stream>,
@@ -265,8 +270,18 @@ impl Hub {
         extensions: Extensions,
     ) -> Option<(Link, mpsc::Receiver<Packet>)> {
         let Identity {
-            id, name, owner, ..
+            id,
+            name,
+            owner,
+            role,
+            ..
         } = identity;
+        let mobile = role == Role::MobileViewer;
+        if mobile && !v2 {
+            return None;
+        }
+        // Capability headers cannot expand a mobile viewer's role.
+        let catalog = !mobile && catalog;
         if self.online(&id) || (self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&id)) {
             return None;
         }
@@ -276,10 +291,19 @@ impl Hub {
         self.peers.insert(
             id.clone(),
             Peer {
-                extensions,
+                role,
+                extensions: if mobile {
+                    Extensions::default()
+                } else {
+                    extensions
+                },
                 v2,
                 catalog: v2 && catalog,
-                video: if v2 { video } else { VideoMode::Full },
+                video: if v2 && !mobile {
+                    video
+                } else {
+                    VideoMode::Full
+                },
                 last_catalog: None,
                 generation,
                 owner,
@@ -291,7 +315,9 @@ impl Hub {
                 last_call: None,
             },
         );
-        let ready = if v2 && catalog {
+        let ready = if mobile {
+            json!({"type":"ready","id":id,"viewer":true})
+        } else if v2 && catalog {
             json!({"type":"ready","id":id,"tools":true,"catalog":true})
         } else if v2 {
             json!({"type":"ready","id":id,"tools":true})
@@ -445,6 +471,7 @@ impl Hub {
         }
         caller.last_call = Some(Instant::now());
         let owner = caller.owner;
+        let mobile_viewer = caller.role == Role::MobileViewer;
         let viewer_v2 = caller.v2;
         let caller_catalog = caller.catalog;
         let caller_video = caller.video;
@@ -453,7 +480,10 @@ impl Hub {
         let Some(host) = self
             .peers
             .get_mut(id)
-            .filter(|p| id != from && p.available())
+            .filter(|p| id != from && p.available() && p.role != Role::MobileViewer)
+            .filter(|p| {
+                !mobile_viewer || (watch && p.v2 && p.owner == owner && p.role == Role::Windows)
+            })
         else {
             self.notify(from, json!({"type":"ended","reason":"unavailable"}));
             return;
@@ -462,6 +492,7 @@ impl Hub {
         let avc = extensions.avc && host.extensions.avc;
         let stream = (viewer_v2 && host.v2).then_some(Stream {
             same,
+            relayed: mobile_viewer,
             catalog: caller_catalog && host.catalog,
             video: caller_video.min(host.video),
             tailnet: same && extensions.tailnet && host.extensions.tailnet,
@@ -487,6 +518,7 @@ impl Hub {
                 viewer: from.into(),
                 host: id.into(),
                 watch,
+                mobile_viewer,
                 offered: Instant::now(),
                 accepted: false,
                 stream,
@@ -509,6 +541,26 @@ impl Hub {
             return false;
         }
         let from = &link.id;
+        if self
+            .peers
+            .get(from)
+            .is_some_and(|p| p.role == Role::MobileViewer)
+            && !matches!(
+                &command,
+                Command::Ping
+                    | Command::Call { .. }
+                    | Command::End { .. }
+                    | Command::Relay { .. }
+                    | Command::Profile {
+                        height: 540 | 720,
+                        fps: 5..=30,
+                        mbps: 0,
+                        ..
+                    }
+            )
+        {
+            return true;
+        }
         match command {
             Command::Ping => {
                 if let Some(peer) = self.peers.get_mut(from) {
@@ -525,6 +577,7 @@ impl Hub {
                     return true;
                 }
                 pair.accepted = true;
+                let mobile_viewer = pair.mobile_viewer;
                 let viewer = pair.viewer.clone();
                 let mut started = json!({"type":"started","sid":sid});
                 if let Some(stream) = &pair.stream {
@@ -555,6 +608,15 @@ impl Hub {
                 }
                 for to in [&viewer, from] {
                     self.send(to, started.to_string(), Some(sid.clone()));
+                }
+                if mobile_viewer {
+                    // Same-account desktop hosts normally probe LAN. Stop
+                    // probing without ever exchanging mobile candidates.
+                    self.send(
+                        from,
+                        json!({"type":"relay","sid":sid}).to_string(),
+                        Some(sid),
+                    );
                 }
             }
             Command::End { sid } => {
@@ -651,7 +713,12 @@ impl Hub {
         bytes: Vec<u8>,
         wait: &mut Option<oneshot::Receiver<()>>,
     ) -> bool {
-        if !self.tick(link, false) {
+        if !self.tick(link, false)
+            || self
+                .peers
+                .get(&link.id)
+                .is_some_and(|p| p.role == Role::MobileViewer)
+        {
             return false;
         }
         if bytes.starts_with(b"LPF1") {

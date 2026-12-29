@@ -1,6 +1,6 @@
 //! Account sign-ins only. A desktop label is untrusted presentation data.
 //! It must never be resolved against peers, used for routing, or grant access.
-use super::{desktop_sessions, user as sessions};
+use super::{desktop_devices::VIEWER_PREFIX, desktop_sessions, user as sessions};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use entity::{login_log as log, user, user_token as token};
 use sea_orm::{
@@ -70,7 +70,10 @@ impl Record {
         Entry {
             session_id: self.id,
             name: display(
-                self.device_id.strip_prefix(LABEL).unwrap_or(""),
+                self.device_id
+                    .strip_prefix(LABEL)
+                    .or_else(|| self.device_id.strip_prefix(VIEWER_PREFIX))
+                    .unwrap_or(""),
                 96,
                 "LumaPier",
             ),
@@ -87,12 +90,23 @@ impl Record {
     }
 }
 
-// Require a matching native login event as well as the desktop marker. A
+// Require a matching native login event as well as the installation marker. A
 // browser reporting an identical display name cannot appear in this list.
 // The allow-list projection deliberately omits IP, UUID and the bearer token.
-fn desktop(account: &user::Model, now: i64) -> Select<token::Entity> {
+fn installations(account: &user::Model, now: i64, include_viewers: bool) -> Select<token::Entity> {
     use log::Column as L;
     use token::Column as T;
+    // Desktops can revoke a lost mobile viewer. Viewers cannot manage sessions.
+    let mut devices = Condition::any()
+        .add(T::DeviceId.eq("lumapier-desktop"))
+        .add(T::DeviceId.starts_with(LABEL));
+    if include_viewers {
+        devices = devices.add(
+            Condition::all()
+                .add(T::DeviceId.starts_with(VIEWER_PREFIX))
+                .add(L::Platform.is_in(["Android", "iOS"])),
+        );
+    }
     let mut ordinary = Condition::all().add(T::AuthLevel.eq(if account.tfa_enabled {
         sessions::AUTH_TOTP
     } else {
@@ -117,11 +131,7 @@ fn desktop(account: &user::Model, now: i64) -> Select<token::Entity> {
         .filter(L::Client.eq(log::CLIENT_NATIVE))
         .filter(Expr::col((token::Entity, T::DeviceId)).equals((log::Entity, L::DeviceId)))
         .filter(Expr::col((token::Entity, T::DeviceUuid)).equals((log::Entity, L::Uuid)))
-        .filter(
-            Condition::any()
-                .add(T::DeviceId.eq("lumapier-desktop"))
-                .add(T::DeviceId.starts_with(LABEL)),
-        )
+        .filter(devices)
         .filter(T::CreatedAt.is_not_null())
         .filter(T::ExpiredAt.gt(now))
         .filter(
@@ -145,7 +155,7 @@ async fn caller(
     bearer: &str,
     now: i64,
 ) -> Result<Record, Error> {
-    desktop(account, now)
+    installations(account, now, false)
         .filter(token::Column::Token.eq(bearer))
         .into_model::<Record>()
         .one(db)
@@ -160,7 +170,7 @@ pub(crate) async fn list(
 ) -> Result<Page, Error> {
     let now = Utc::now().timestamp();
     let current = caller(db, account, bearer, now).await?;
-    let mut others = desktop(account, now)
+    let mut others = installations(account, now, true)
         .filter(token::Column::Id.ne(current.id))
         .order_by_desc(token::Column::Id)
         .limit(LIMIT as u64)
@@ -199,7 +209,7 @@ pub(crate) async fn revoke(
         return Err(Error::Current);
     }
     let now = Utc::now().timestamp();
-    desktop(&owner, now)
+    installations(&owner, now, true)
         .filter(token::Column::Id.eq(target))
         .into_model::<Record>()
         .one(&tx)

@@ -36,6 +36,7 @@ async fn overview_requires_admin_and_limits_requested_calendar_days() {
     ] {
         let (_, body) = json_request(&state, "GET", path, json!(null), token).await;
         assert_eq!(body["code"], denied, "{body}");
+        assert!(body["data"].is_null());
     }
 
     for (query, count) in [("", 7), ("?days=7", 7), ("?days=30", 30)] {
@@ -49,6 +50,17 @@ async fn overview_requires_admin_and_limits_requested_calendar_days() {
         .await;
         assert_eq!(body["code"], 0, "{body}");
         assert_eq!(body["data"]["activity"].as_array().unwrap().len(), count);
+        let live = body["data"]["desktop_live"].as_object().unwrap();
+        assert_eq!(live.len(), 5);
+        for name in [
+            "online_devices",
+            "active_sessions",
+            "watch_sessions",
+            "used_slots",
+            "slot_limit",
+        ] {
+            assert!(live[name].is_u64(), "{name}");
+        }
         let totals = &body["data"]["totals"];
         assert_eq!(totals["no_heartbeat_devices"], 1);
         assert_eq!(totals["ungrouped_devices"], 1);

@@ -64,7 +64,7 @@ pub(crate) async fn exchange(
         .one(&tx)
         .await?
         .ok_or(Error::Forbidden)?;
-    let (_, os) = identity(&tx, &owner, &login).await?;
+    let (_, os, _) = identity(&tx, &owner, &login).await?;
     if !matches!(os.as_str(), "Windows" | "macOS") {
         return Err(Error::Forbidden);
     }

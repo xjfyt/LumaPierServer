@@ -10,6 +10,33 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+const DESKTOP_OS: [&str; 3] = ["Windows", "macOS", "Linux"];
+pub(super) const VIEWER_PREFIX: &str = "lumapier-viewer:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Windows,
+    OtherDesktop,
+    MobileViewer,
+}
+
+impl Role {
+    fn for_platform(os: &str) -> Result<Self, Error> {
+        match os {
+            "Windows" => Ok(Self::Windows),
+            "macOS" | "Linux" => Ok(Self::OtherDesktop),
+            "Android" | "iOS" => Ok(Self::MobileViewer),
+            _ => Err(Error::Forbidden),
+        }
+    }
+}
+
+pub(crate) struct Registered {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("desktop session required")]
@@ -37,11 +64,17 @@ pub(super) async fn identity(
     db: &impl sea_orm::ConnectionTrait,
     account: &user::Model,
     token: &user_token::Model,
-) -> Result<(String, String), Error> {
+) -> Result<(String, String, Role), Error> {
     use login_log::Column as Log;
+    let viewer = token.device_id.starts_with(VIEWER_PREFIX);
+    let prefix = if viewer {
+        VIEWER_PREFIX
+    } else {
+        "lumapier-desktop:"
+    };
     let name = token
         .device_id
-        .strip_prefix("lumapier-desktop:")
+        .strip_prefix(prefix)
         .filter(|v| !v.trim().is_empty() && v.len() <= 96 && safe_label(v))
         .ok_or(Error::Forbidden)?;
     let installation = Uuid::parse_str(&token.device_uuid).map_err(|_| Error::Forbidden)?;
@@ -64,9 +97,13 @@ pub(super) async fn identity(
         .into_tuple::<String>()
         .one(db)
         .await?
-        .filter(|os| matches!(os.as_str(), "Windows" | "macOS" | "Linux"))
         .ok_or(Error::Forbidden)?;
-    Ok((name.trim().to_owned(), platform))
+    // Only an explicitly marked mobile installation may be a viewer.
+    let role = Role::for_platform(&platform)?;
+    if viewer != (role == Role::MobileViewer) {
+        return Err(Error::Forbidden);
+    }
+    Ok((name.trim().to_owned(), platform, role))
 }
 
 fn installation(token: &user_token::Model) -> sea_orm::Select<device::Entity> {
@@ -79,15 +116,17 @@ pub(crate) async fn current(
     db: &DatabaseConnection,
     account: &user::Model,
     token: &user_token::Model,
-) -> Result<String, Error> {
-    identity(db, account, token).await?;
-    installation(token)
+) -> Result<Registered, Error> {
+    let (name, platform, role) = identity(db, account, token).await?;
+    let id = installation(token)
+        .filter(device::Column::Platform.eq(platform))
         .select_only()
         .column(device::Column::Code)
         .into_tuple::<String>()
         .one(db)
         .await?
-        .ok_or(Error::NotRegistered)
+        .ok_or(Error::NotRegistered)?;
+    Ok(Registered { id, name, role })
 }
 
 pub(crate) async fn register(
@@ -95,11 +134,16 @@ pub(crate) async fn register(
     account: &user::Model,
     token: &user_token::Model,
 ) -> Result<String, Error> {
-    let (name, platform) = identity(db, account, token).await?;
+    let (name, platform, role) = identity(db, account, token).await?;
     // Separate unique indexes serialize concurrent first registration and
     // handle a generated code already taken by a different installation.
     for _ in 0..8 {
         if let Some(row) = installation(token).one(db).await? {
+            if (role == Role::MobileViewer)
+                != (Role::for_platform(&row.platform)? == Role::MobileViewer)
+            {
+                return Err(Error::Forbidden);
+            }
             if row.name != name || row.platform != platform {
                 device::ActiveModel {
                     row_id: Set(row.row_id),
@@ -145,9 +189,16 @@ pub(crate) async fn list(
     token: &user_token::Model,
     online: fn(&str) -> bool,
 ) -> Result<Value, Error> {
-    let local_id = current(db, account, token).await?;
+    let local = current(db, account, token).await?;
+    // Viewer registrations are stable caller IDs, never directory targets.
+    let targets = if local.role == Role::MobileViewer {
+        device::Column::Platform.eq("Windows")
+    } else {
+        device::Column::Platform.is_in(DESKTOP_OS)
+    };
     let rows = device::Entity::find()
         .filter(device::Column::UserId.eq(account.id))
+        .filter(targets)
         .order_by_asc(device::Column::RowId)
         .all(db)
         .await?;
@@ -162,7 +213,7 @@ pub(crate) async fn list(
             })
         })
         .collect();
-    Ok(json!({"code":0,"local_id":local_id,"scope":"owned","total":data.len(),"data":data}))
+    Ok(json!({"code":0,"local_id":local.id,"scope":"owned","total":data.len(),"data":data}))
 }
 
 #[derive(Deserialize)]
@@ -181,12 +232,15 @@ pub(crate) async fn save(
     change: Change,
 ) -> Result<Value, Error> {
     use device::Column as C;
-    current(db, account, token).await?;
+    if current(db, account, token).await?.role == Role::MobileViewer {
+        return Err(Error::Forbidden);
+    }
     if change.alias.is_none() && change.favorite.is_none() || change.expected_version < 0 {
         return Err(Error::Invalid);
     }
     let mut row = device::Entity::find()
         .filter(C::UserId.eq(account.id))
+        .filter(C::Platform.is_in(DESKTOP_OS))
         .filter(C::Code.eq(&change.id))
         .one(db)
         .await?

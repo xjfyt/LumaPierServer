@@ -6,6 +6,10 @@ mod atlas_tests;
 mod avc_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
+#[path = "mobile_tests.rs"]
+mod mobile_tests;
+#[path = "overview_tests.rs"]
+mod overview_tests;
 #[path = "regions_tests.rs"]
 mod regions_tests;
 #[path = "task_tests.rs"]
@@ -49,6 +53,7 @@ impl Desk {
         let (link, rx) = hub
             .join(
                 Identity {
+                    role: Role::Windows,
                     id: id.into(),
                     owner,
                     session: 1,
@@ -168,6 +173,7 @@ fn replacement_invalidates_old_socket_and_ends_active_session() {
     assert!(h
         .join(
             Identity {
+                role: Role::Windows,
                 id: b.0.id.clone(),
                 owner: 1,
                 session: 2,

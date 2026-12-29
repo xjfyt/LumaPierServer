@@ -996,6 +996,7 @@ pub async fn overview(
         state.version.as_str(),
         state.start_time.as_str(),
         query.days,
+        super::desktop_live::overview(),
     )
     .await
     {

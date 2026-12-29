@@ -13,6 +13,7 @@ fn join(id: &str) -> (Registration, mpsc::Receiver<hub::Packet>) {
     let (link, mut out) = hub()
         .join(
             Identity {
+                role: crate::services::desktop_devices::Role::Windows,
                 id: id.into(),
                 name: "desk".into(),
                 owner: 1,
@@ -145,6 +146,7 @@ mod relay_burst {
         let (link, mut rx) = hub()
             .join(
                 Identity {
+                    role: crate::services::desktop_devices::Role::Windows,
                     id: id.into(),
                     name: "relay".into(),
                     owner: 7,

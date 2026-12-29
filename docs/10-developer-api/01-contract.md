@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 0.1 系列<br>
 > **对应代码** — [路由](../../crates/server/src/http/router.rs)、[角色](../../crates/server/src/http/pro_roles.rs)、[客户端分发](../../crates/server/src/http/client_bundle.rs)、[接口测试](../../tools/smoke_console.py)、[浏览器测试](../../tools/console-smoke/run.mjs)<br>
 > **维护提示** — 升级原版应用、管理脚本、身份和权限时重新执行并记录。<br>
-> **最后验证** — 2026-12-26（复核桌面中转排队与恢复，历史验收按原日期）
+> **最后验证** — 2026-12-29（桌面设备 7 项、登录设备 4 项、实时通道 48 项 Rust 测试通过，含总览与移动观看。历史验收按原日期）
 
 ## 一、三组调用方
 
@@ -21,7 +21,7 @@
 | `GET /api/oidc/callback` | 企业身份源回调。服务端校验授权状态、身份和本站绑定。返回浏览器的页面不包含供客户端轮询的凭据 |
 | `GET /api/oidc/auth-query` | 查询参数 `code` 使用发起端保存的完整轮询码。等待期间保留旧版 `No authed oidc is found`，已确认的请求仅可兑换一次。网页授权兑换前再次检查来源会话。成功返回客户端会话，`user.is_admin` 为布尔值。原生单点登录需要补充验证时返回 `type=email_check`、`secret` 和 `tfa_type`，此时应停止轮询。过期或撤销时返回错误。禁止缓存响应 |
 | `POST /api/login` 补充验证 | 提交上一步的 `secret`。当 `tfa_type=tfa_check` 时提交 `tfaCode`，当 `tfa_type=email_check` 时提交 `verificationCode`。管理台发起的验证请求只能交给 `POST /api/admin/login`。签发会话前复核账号和身份绑定，禁用密码登录时仍可完成已绑定的企业登录验证 |
-| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话，见第六节 |
+| `/api/desktop/` | 桌面版 v0.1.2 和 v0.1.3 通过独立接口领取设备号、查询账号设备、保存偏好和建立实时会话。主分支另支持移动端发起观看，见第六节 |
 | `/api/users`、`/api/peers`、`/api/device-group/accessible` | 分页与 accessible 查询按访问范围过滤，空结果返回列表 |
 | `/api/admin-roles`、`/api/control-roles` | 角色和成员，含 15 个脚本操作。控制角色只接受当前信令可执行的三种限制 |
 | `/api/admin/connection-rules/{kind}/{id}` | GET 查询、PUT 变更有向规则。0 用户组、1 设备组、2 用户，编号指对应实体的内部数字 ID |
@@ -154,6 +154,15 @@
 
 总览 `activity` 以 `/api/admin/config/admin` 的 `audit_timezone` 划分自然日，部署默认上海，无效或缺失时区按 UTC。按日期升序返回截至查询时点的连续 7 或 30 天，包含今天，无事件的日期补零。每行含 `day`、`sessions`、`controllers`、`devices` 和 `logins`。旧服务可能始终返回 7 天，调用方需核对实际日期与长度。统计与导出规则见[管理台说明](../04-modules/01-console.md)。
 
+主分支的 `GET /api/admin/overview` 向完整管理员返回 `data.desktop_live`，只读[当前 API 进程的桌面通道计数](../../crates/server/src/http/desktop_live/hub/overview.rs)。它与既有 `totals`、`activity` 独立，切换 `days` 不改变统计范围。旧站点可能缺少此字段，暂时无法读取时返回 `null`。两种情况都不能按零处理。
+
+| 字段 | 统计口径 |
+| --- | --- |
+| `online_devices` | 发送通道仍打开、心跳及授权复查均有效的在线终端数 |
+| `active_sessions` | 被控端已接受且双方均在线的桌面会话数，不含待确认邀请和工具请求 |
+| `watch_sessions` | 进行中会话里仅观看的数量，已计入 `active_sessions` |
+| `used_slots`、`slot_limit` | 当前占用和上限。待确认邀请、进行中会话、文件或电源任务、应用目录交换共用名额，释放后扣减 |
+
 最近登录和最近连接各返回至多 6 行。登录总数、趋势及最近登录均排除已删除记录。`recent_logins[].display_name` 优先用当前昵称，回退到用户名。`recent_connections[].peer_name` 和 `from_name` 是当前目标及来源设备的别名或主机名，缺失时为空，不能用作历史身份依据。`end_status` 和 `duration_seconds` 与连接审计共用口径，结束状态为 `closed`、`active` 或 `unknown`，无法确认的耗时为 null。上述查询没有写入副作用，无需新增数据库迁移。
 
 ## 三、重现原版脚本联调
@@ -193,6 +202,8 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 ## 六、LumaPier 桌面设备与协助
 
 ### 1、身份与目录
+
+本节前四小节说明电脑之间的连接。主分支新增的移动观看端只使用下文第 5 小节列出的能力。
 
 使用[原生登录](../03-config/03-sign-in.md)返回的会话，只传一个 `Authorization: Bearer <登录令牌>`。不接受 `api-token`。登录时提供 `id=lumapier-desktop:<设备名>`、按站点持久化的随机 UUID v4 和 `deviceInfo.os`（Windows、macOS 或 Linux）。服务端复核当前账号、登录令牌及对应的原生登录记录。密码和 SSO 登录走同一登记路径。
 
@@ -301,7 +312,23 @@ LUMAPIER_CONSOLE_QA=1 LUMAPIER_QA_MAILPIT=1 node tools/console-smoke/run.mjs
 2. 接收端用 `file_ack` 携带 `sid` 和 `offset`，表示累计接收字节数。服务端核对进度、转发确认。接收端校验文件摘要并保存成功后才确认最后一块。最终确认后双方收到 `file_ended`，原因为 `completed`。
 3. 双方可发送带任务 `sid` 的 `file_end` 或 `power_end`。终态为 `file_ended` 或 `power_ended`，`reason` 区分 `completed`、`failed`、`closed`、`declined`、`timeout` 和 `invalid`。未建立任务时仅发起方收到不带 `sid` 的终态，原因可能是 `busy`、`unavailable` 或 `invalid`。
 
-### 5、独立空库联调
+### 5、同账号手机观看 Windows
+
+本节仅适用于主分支服务端和配套移动客户端。先升级服务端。旧版 Android、iOS 客户端与浏览器不会自动得到新通道的访问资格。新增角色约束作用于桌面目录、登录设备管理和实时通道，登录沿用站点原生账号规则。
+
+| 步骤 | 请求和结果 |
+| --- | --- |
+| 登录 | `POST /api/login` 使用 `type=account`、账号密码、`id=lumapier-viewer:<显示名>`、独立的按站点保存的规范小写 UUID v4（`uuid`）和 `deviceInfo`。其中 `type=client`，`os` 为 `Android` 或 `iOS`。显示名非空、最长 96 字节。按站点要求完成验证，后续使用同一 Bearer 会话，不调用 `remember` |
+| 登记 | `POST /api/desktop/register` 提交 `{}`。十位字符串 `id` 用于发起邀请。重复登记保留编号，不能把同一安装标识在电脑与移动观看角色之间转换 |
+| 目录 | `GET /api/desktop/devices` 返回本人 Windows 电脑，沿用第 1 小节的行格式。`local_id` 应匹配移动端登记编号，`data` 中不含手机自身。电脑目录不显示手机。移动端不能写偏好 |
+| 上线 | `GET /api/desktop/live` 采用同源 WSS，须带唯一的 `X-LumaPier-Desktop: 2`。收到 `ready` 时核对 `viewer=true` 和本机编号，保持第 2 小节的心跳。缺少观看标记时停止连接。登记返回 403 或 404 时核对身份及站点版本 |
+| 邀请 | `call` 须带目标编号与 `watch=true`。只接受同账号且在线的 Windows v2 目标。只支持 v1、其他账号、其他平台或请求控制时返回 `ended`，原因 `unavailable`。目标端仍须按本机确认策略发送 `accept` |
+| 接收画面 | 核对 `started` 的 `sid`、`v=2` 和 `same=true`。服务端随即通知电脑 `relay`，只转发当前会话的 36 字节编号和完整 JPEG。移动端可发送 `profile`，仅支持高度上限 540 或 720、每秒 5 至 30 帧、质量 30 至 95、自动带宽。首帧可能早于画质请求到达 |
+| 退出 | `end` 结束邀请或观看。断线、收到 `ended` 或撤销生效时须清空画面和待解码数据。手机可通过 `POST /api/logout` 退出登录，桌面端可[查看并撤销手机登录](../03-config/03-sign-in.md)。移动观看身份不能查询或撤销其他登录 |
+
+即使声明了扩展，服务端也不为移动观看交换直连候选、传输区域帧或 H.264。手机不能接听、发送输入、传输文件、请求电源操作或启动应用。相关行为见[目录测试](../../crates/server/src/http/desktop_devices/tests.rs)和[实时会话测试](../../crates/server/src/http/desktop_live/mobile_tests.rs)。
+
+### 6、独立空库联调
 
 另外准备一个**未初始化、可丢弃**的 PostgreSQL 部署，将 API 仅映射到回环高端口。确认测试网络与外部邮件、回调及真实设备隔离。以下命令在独立的 Python 环境中执行，不能复用第三或第四节已初始化的库。
 
@@ -311,5 +338,7 @@ LUMAPIER_DESKTOP_QA=isolated-postgresql python3 -B tools/smoke_desktop.py --empt
 ```
 
 [联调脚本](../../tools/smoke_desktop.py)初始化测试管理员、创建另一账号，用同名的两台模拟 Windows 电脑、一台模拟 macOS 电脑和另一账号的测试客户端，检查重复登记、目录、偏好、在线状态、自连拒绝、邀请确认、跨账号拒绝、观看、撤销及下线。另验 v1 与 v2 混用、画质参数、往返探测、同账号混合候选、Tailscale 保留地址拒绝、主控接收反馈、回退通知、区域帧和拼图协商、垂直滚动复用、手动带宽配置、确认方向和旧底图编号丢弃。H.264 使用模拟封装，核对协商、连续转发、主控回退、迟到帧丢弃及 JPEG 恢复，不验证真实视频解码。工具检查使用合成应用目录、内存文件和模拟启动、电源消息，不操作本机桌面。画面、输入和直连候选也使用合成数据。真实 QUIC、另存为、应用启动和系统电源窗口需在测试机单独验证。脚本直连回环 HTTP 和 WS，需另验[真实代理升级](../03-config/02-proxy.md)与[端侧权限](../11-hosts/01-support.md)。
+
+移动观看部分使用模拟 Android、iOS 和 Windows 客户端，核对目录、拒绝、撤销、JPEG 中转及管理台计数。通过带有 `127.0.0.1` 证书 SAN 的隔离回环代理时，可加 `--tls-ca <测试根证书路径>` 验证 HTTPS 和 WSS。协议联调不覆盖手机解码、系统权限或后台行为。
 
 [返回文档中心](../README.md)
