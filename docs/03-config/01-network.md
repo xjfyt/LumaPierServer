@@ -33,13 +33,13 @@ ssh -N -T -o ExitOnForwardFailure=yes \
 
 在受信内网或 VPN 上部署同机代理，请按[HTTPS 和 WSS 操作手册](02-proxy.md)设置域名、三条 WebSocket 路由、受信网段和证书。示例同时包含初始化限制与回退顺序。
 
-LumaPier 桌面版 v0.1.2 和 v0.1.3 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并原样透传 `Authorization`、`X-LumaPier-Desktop` 和 `X-LumaPier-Catalog`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
+LumaPier 桌面版 v0.1.2 至 v0.1.4 通过站点 HTTPS 和同源 WSS 访问 API。把 `/api/desktop/` 下的请求转交给**同一个 API 进程**，其中 `/api/desktop/live` 需允许升级，并原样透传 `Authorization`、`X-LumaPier-Desktop` 和 `X-LumaPier-Catalog`。数据库共享不能同步在线状态。浏览器和原有 hbbs 客户端继续使用各自的端口。
 
-同账号桌面设备在授权后优先尝试同一私有 IPv4 子网内的 QUIC 直连。两端为 v0.1.3 时，还能在私网 IPv4 前 16 位相同、子网间可互相路由时从两端尝试握手。跨子网还需系统路由匹配、对端临时端口不低于 49152、端间 UDP 可达且会话证书校验通过。若双方已使用 Tailscale，也可协商相应的虚拟网络路径。控制中心显示实际选中的路径。
+同账号桌面设备在授权后优先尝试同一私有 IPv4 子网内的 QUIC 直连。两端均为 v0.1.3 或 v0.1.4 时，还能在私网 IPv4 前 16 位相同、子网间可互相路由时从两端尝试握手。跨子网还需系统路由匹配、对端临时端口不低于 49152、端间 UDP 可达且会话证书校验通过。若双方已使用 Tailscale，也可协商相应的虚拟网络路径。控制中心显示实际选中的路径。
 
 直连期间站点 WSS 仍须在线。无需在服务器新增公网 UDP 端口或设置路由器端口映射。网络隔离、UDP 不通或握手超时会回到 WSS 中转。跨账号协助和与 v0.1.1 混用均走中转。若能连接但始终收到逐张图片，请核对两端和服务端版本，以及[反向代理转发的能力声明](02-proxy.md)。
 
-主分支的[移动会话](../10-developer-api/01-contract.md)复用上述 HTTPS 和同源 WSS。手机与同账号 Windows 电脑均支持移动直连时，由电脑提供私网 IPv4 和临时 TLS 证书，手机尝试直连电脑。电脑需允许受信局域网内相应的入站 TCP 连接，无需将临时端口暴露到公网。
+v0.1.4 的[移动会话](https://github.com/xjfyt/LumaPierServer/blob/v0.1.4/docs/10-developer-api/01-contract.md)复用上述 HTTPS 和同源 WSS。手机与同账号 Windows 电脑均支持移动直连时，由电脑提供私网 IPv4 和临时 TLS 证书，手机尝试直连电脑。电脑需允许受信局域网内相应的入站 TCP 连接，无需将临时端口暴露到公网。
 
 移动直连使用独立的能力声明。协商期间可经 WSS 中转，直连成功后站点暂停中转新的画面和键鼠事件。直连不可用时回到站点中转。授权、心跳和已确认文本继续经过 WSS，WSS 断开即结束会话。请评估站点出口带宽和转发内容的可见范围。
 

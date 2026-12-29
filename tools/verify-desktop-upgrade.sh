@@ -218,7 +218,11 @@ docker exec "$db" createdb -U postgres -O lumapier desktops
 start_api "$work/current" ./rustdesk-console "$revision" 25117 desktops
 LUMAPIER_DESKTOP_QA=isolated-postgresql "$python" -B "$repo/tools/smoke_desktop.py" --empty-qa-port 25117
 stop_api
-sql desktops "SELECT count(*)=4 AND count(DISTINCT code)=4 AND count(DISTINCT user_id)=2
+sql desktops "SELECT count(*)=6 AND count(DISTINCT code)=6 AND count(DISTINCT user_id)=2
+    AND count(*) FILTER (WHERE platform='Windows')=3
+    AND count(*) FILTER (WHERE platform='macOS')=1
+    AND count(*) FILTER (WHERE platform='iOS')=1
+    AND count(*) FILTER (WHERE platform='Android')=1
     AND count(*) FILTER (WHERE favorite AND version=2)=1 FROM desktop_devices" | grep -qx t
 desktop_digest() {
     sql "$1" 'SELECT jsonb_agg(to_jsonb(d) ORDER BY row_id) FROM desktop_devices d' | sha256sum
@@ -229,4 +233,4 @@ start_api "$work/current" ./rustdesk-console "$revision" 25118 restored
 restored=$(desktop_digest restored)
 [[ $restored == "$saved" ]]
 stop_api
-echo 'PASS  packaged server, desktop protocol, 4 registered installations and restored preferences'
+echo 'PASS  packaged server, desktop protocol, 4 desktop and 2 mobile installations and restored preferences'

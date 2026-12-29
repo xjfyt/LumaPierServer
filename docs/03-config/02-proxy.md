@@ -39,7 +39,7 @@ LP_WS_ID=wss://desk.example.org/ws/id
 LP_WS_RELAY=wss://desk.example.org/ws/relay
 ```
 
-API 地址使用站点根地址，不带 `/api`、`/_admin/` 或内部 21114 端口。网页的两个 WSS 地址需分别填写完整路径。桌面版 v0.1.2 和 v0.1.3 从登录站点推导同源的 `/api/desktop/live`，不读取网页的 WSS 配置。浏览器若已手动覆盖本地配置，请在独立浏览器资料中核对新下发值。
+API 地址使用站点根地址，不带 `/api`、`/_admin/` 或内部 21114 端口。网页的两个 WSS 地址需分别填写完整路径。桌面版 v0.1.2 至 v0.1.4 从登录站点推导同源的 `/api/desktop/live`，不读取网页的 WSS 配置。浏览器若已手动覆盖本地配置，请在独立浏览器资料中核对新下发值。
 
 ## 三、配置代理
 
@@ -64,7 +64,7 @@ curl -fsS http://127.0.0.1:21114/health
 
 以上命令假定 Nginx 正在运行且采用系统默认配置路径。使用服务管理器时按实际站点生效方式重载。请单独核对代理的上传体积和超时设置是否适合录像与文件场景。
 
-主分支的[移动会话](../10-developer-api/01-contract.md)还会按需发送 `X-LumaPier-Mobile-Control`、`X-LumaPier-Android-Host`、`X-LumaPier-Display` 和 `X-LumaPier-Mobile-Lan`。仅透传客户端实际发送的头。缺少相应声明时，控制、接听或副屏请求不能建立，局域网直连不可用时仍可使用站点中转。
+v0.1.4 的[移动会话](https://github.com/xjfyt/LumaPierServer/blob/v0.1.4/docs/10-developer-api/01-contract.md)还会按需发送 `X-LumaPier-Mobile-Control`、`X-LumaPier-Android-Host`、`X-LumaPier-Display` 和 `X-LumaPier-Mobile-Lan`。仅透传客户端实际发送的头。缺少相应声明时，控制、接听或副屏请求不能建立，局域网直连不可用时仍可使用站点中转。
 
 ## 四、验收与回退
 
